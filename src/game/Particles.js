@@ -18,6 +18,27 @@ function getSmokeTexture() {
   return sharedSmokeTex;
 }
 
+let sharedSkidTex = null;
+function getSkidTexture() {
+  if (sharedSkidTex) return sharedSkidTex;
+  const c = document.createElement('canvas');
+  c.width = 32;
+  c.height = 32;
+  const ctx = c.getContext('2d');
+  // Dual-rib tire tread band with soft feathered outer edges
+  const grad = ctx.createLinearGradient(0, 0, 32, 0);
+  grad.addColorStop(0, 'rgba(255,255,255,0)');
+  grad.addColorStop(0.18, 'rgba(255,255,255,0.88)');
+  grad.addColorStop(0.42, 'rgba(255,255,255,0.68)');
+  grad.addColorStop(0.58, 'rgba(255,255,255,0.68)');
+  grad.addColorStop(0.82, 'rgba(255,255,255,0.88)');
+  grad.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 32, 32);
+  sharedSkidTex = new THREE.CanvasTexture(c);
+  return sharedSkidTex;
+}
+
 const CONFETTI_PALETTE = [
   0xfacc15, // gold
   0x22d3ee, // cyan
@@ -30,8 +51,9 @@ const CONFETTI_PALETTE = [
 
 export class ParticleFX {
   constructor(scene) {
-    this.poolSize = 180;
+    this.poolSize = 96;
     this.particles = [];
+    this._activeSprites = 0;
     const tex = getSmokeTexture();
 
     for (let i = 0; i < this.poolSize; i++) {
@@ -94,6 +116,55 @@ export class ParticleFX {
     this.confettiCursor = 0;
     this._dummy = new THREE.Object3D();
     this._zeroScaleMatrix = new THREE.Matrix4().makeScale(0, 0, 0);
+
+    // 3D Ground Tire Drift / Skid Marks Pool (single InstancedMesh draw call)
+    this.skidCount = 600;
+    const skidGeo = new THREE.PlaneGeometry(1, 1);
+    skidGeo.rotateX(-Math.PI / 2);
+    const skidMat = new THREE.MeshBasicMaterial({
+      map: getSkidTexture(),
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.24,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -4,
+      polygonOffsetUnits: -4
+    });
+    this.skidMesh = new THREE.InstancedMesh(skidGeo, skidMat, this.skidCount);
+    this.skidMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.skidMesh.frustumCulled = false;
+    this.skidMesh.renderOrder = 2;
+    this.skidMesh.visible = false;
+    scene.add(this.skidMesh);
+
+    this.skids = [];
+    const defaultSkidCol = new THREE.Color(0x353942);
+    for (let i = 0; i < this.skidCount; i++) {
+      this.skidMesh.setMatrixAt(i, this._zeroScaleMatrix);
+      this.skidMesh.setColorAt(i, defaultSkidCol);
+      this.skids.push({
+        active: false,
+        pos: new THREE.Vector3(),
+        quat: new THREE.Quaternion(),
+        width: 0.28,
+        len: 0.4,
+        life: 0,
+        maxLife: 14.0
+      });
+    }
+    this.skidMesh.instanceMatrix.needsUpdate = true;
+    if (this.skidMesh.instanceColor) this.skidMesh.instanceColor.needsUpdate = true;
+    this.skidCursor = 0;
+    this._prevSkidPts = [new THREE.Vector3(), new THREE.Vector3()];
+    this._hasPrevSkid = [false, false];
+    this._skidCurPt = new THREE.Vector3();
+    this._skidDir = new THREE.Vector3();
+    this._skidUp = new THREE.Vector3(0, 1, 0);
+    this._skidRight = new THREE.Vector3();
+    this._skidBasisUp = new THREE.Vector3();
+    this._skidMat4 = new THREE.Matrix4();
+    this._skidColor = new THREE.Color();
   }
 
   emit(pos, colorHex, count = 2, speedSpread = 1.6, options = null) {
@@ -132,6 +203,7 @@ export class ParticleFX {
       p.sprite.material.color.setHex(colorHex);
       p.sprite.material.opacity = opacity;
       p.sprite.scale.setScalar(scaleStart);
+      if (!p.sprite.visible) this._activeSprites++;
       p.sprite.visible = true;
     }
   }
@@ -196,21 +268,138 @@ export class ParticleFX {
     this.confettiMesh.visible = false;
   }
 
-  update(dt) {
-    for (let i = 0; i < this.poolSize; i++) {
-      const p = this.particles[i];
-      if (!p.sprite.visible) continue;
-      p.life += dt;
-      if (p.life >= p.maxLife) {
-        p.sprite.visible = false;
+  breakSkidStroke() {
+    this._hasPrevSkid[0] = false;
+    this._hasPrevSkid[1] = false;
+  }
+
+  clearSkids() {
+    this.breakSkidStroke();
+    for (let i = 0; i < this.skidCount; i++) {
+      this.skids[i].active = false;
+      this.skidMesh.setMatrixAt(i, this._zeroScaleMatrix);
+    }
+    this.skidMesh.instanceMatrix.needsUpdate = true;
+    this.skidMesh.visible = false;
+  }
+
+  updateSkidMarks(tireContacts, isDrifting, track, colorHex = 0x353942) {
+    if (!isDrifting || !tireContacts || !tireContacts.length) {
+      this.breakSkidStroke();
+      return;
+    }
+
+    let added = false;
+    const count = Math.min(2, tireContacts.length);
+    for (let i = 0; i < count; i++) {
+      const c = tireContacts[i];
+      const g = track?.sampleGround ? track.sampleGround(c.x, c.y + 1.5, c.z) : null;
+      const groundY = (g ? g.y : c.y) + 0.032;
+      this._skidCurPt.set(c.x, groundY, c.z);
+
+      if (!this._hasPrevSkid[i]) {
+        this._prevSkidPts[i].copy(this._skidCurPt);
+        this._hasPrevSkid[i] = true;
         continue;
       }
-      const t = p.life / p.maxLife;
-      if (p.gravity) p.vel.y -= p.gravity * dt;
-      p.sprite.position.addScaledVector(p.vel, dt);
-      p.vel.multiplyScalar(0.95);
-      p.sprite.scale.setScalar(THREE.MathUtils.lerp(p.scaleStart, p.scaleEnd, t));
-      p.sprite.material.opacity = p.baseOpacity * (1 - t);
+
+      const prev = this._prevSkidPts[i];
+      this._skidDir.subVectors(this._skidCurPt, prev);
+      const dist = this._skidDir.length();
+      if (dist < 0.24) continue;
+      if (dist > 4.0) {
+        prev.copy(this._skidCurPt);
+        continue;
+      }
+
+      this._skidDir.divideScalar(dist);
+      this._skidRight.crossVectors(this._skidUp, this._skidDir);
+      if (this._skidRight.lengthSq() < 1e-4) {
+        this._skidRight.set(1, 0, 0);
+      } else {
+        this._skidRight.normalize();
+      }
+      this._skidBasisUp.crossVectors(this._skidDir, this._skidRight).normalize();
+      this._skidMat4.makeBasis(this._skidRight, this._skidBasisUp, this._skidDir);
+
+      const idx = this.skidCursor;
+      this.skidCursor = (this.skidCursor + 1) % this.skidCount;
+      const slot = this.skids[idx];
+      slot.active = true;
+      slot.life = 0;
+      slot.maxLife = 14.0;
+      slot.width = 0.28;
+      slot.len = dist + 0.06;
+      slot.pos.copy(prev).lerp(this._skidCurPt, 0.5);
+      slot.quat.setFromRotationMatrix(this._skidMat4);
+
+      this._dummy.position.copy(slot.pos);
+      this._dummy.quaternion.copy(slot.quat);
+      this._dummy.scale.set(slot.width, 1, slot.len);
+      this._dummy.updateMatrix();
+      this.skidMesh.setMatrixAt(idx, this._dummy.matrix);
+      this._skidColor.setHex(colorHex);
+      this.skidMesh.setColorAt(idx, this._skidColor);
+
+      prev.copy(this._skidCurPt);
+      added = true;
+    }
+
+    if (added) {
+      this.skidMesh.visible = true;
+      this.skidMesh.instanceMatrix.needsUpdate = true;
+      if (this.skidMesh.instanceColor) this.skidMesh.instanceColor.needsUpdate = true;
+    }
+  }
+
+  update(dt) {
+    if (this.skidMesh.visible) {
+      let anySkid = false;
+      let skidDirty = false;
+      for (let i = 0; i < this.skidCount; i++) {
+        const s = this.skids[i];
+        if (!s.active) continue;
+        s.life += dt;
+        if (s.life >= s.maxLife) {
+          s.active = false;
+          this.skidMesh.setMatrixAt(i, this._zeroScaleMatrix);
+          skidDirty = true;
+          continue;
+        }
+        anySkid = true;
+        if (s.life > s.maxLife * 0.75) {
+          const fade = Math.max(0, 1 - (s.life - s.maxLife * 0.75) / (s.maxLife * 0.25));
+          this._dummy.position.copy(s.pos);
+          this._dummy.quaternion.copy(s.quat);
+          this._dummy.scale.set(s.width * fade, 1, s.len);
+          this._dummy.updateMatrix();
+          this.skidMesh.setMatrixAt(i, this._dummy.matrix);
+          skidDirty = true;
+        }
+      }
+      if (skidDirty) this.skidMesh.instanceMatrix.needsUpdate = true;
+      if (!anySkid) this.skidMesh.visible = false;
+    }
+    if (this._activeSprites > 0) {
+      const dragFactor = Math.exp(-3.0 * dt);
+      let activeNow = 0;
+      for (let i = 0; i < this.poolSize; i++) {
+        const p = this.particles[i];
+        if (!p.sprite.visible) continue;
+        p.life += dt;
+        if (p.life >= p.maxLife) {
+          p.sprite.visible = false;
+          continue;
+        }
+        activeNow++;
+        const t = p.life / p.maxLife;
+        if (p.gravity) p.vel.y -= p.gravity * dt;
+        p.sprite.position.addScaledVector(p.vel, dt);
+        p.vel.multiplyScalar(dragFactor);
+        p.sprite.scale.setScalar(THREE.MathUtils.lerp(p.scaleStart, p.scaleEnd, t));
+        p.sprite.material.opacity = p.baseOpacity * (1 - t);
+      }
+      this._activeSprites = activeNow;
     }
 
     if (!this.confettiMesh.visible) return;

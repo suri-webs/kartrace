@@ -4,7 +4,14 @@ import { decimateGeometry } from './GeometryOptimizer.js';
 import { getCarMeta } from '../data/carCatalog.js';
 
 const cachedCars = new Map();
+const pendingCarLoads = new Map();
+const aiDecimatedGeoCache = new Map();
+let carTextureAnisotropy = 4;
 let sharedShadowTex = null;
+
+export function setCarTextureAnisotropy(val) {
+  carTextureAnisotropy = Math.max(1, Math.min(8, Number(val) || 4));
+}
 let sharedGlassMat = null;
 let sharedFlameTex = null;
 let sharedCoreTex = null;
@@ -127,33 +134,52 @@ function getSharedGlassMaterial() {
   sharedGlassMat = new THREE.MeshLambertMaterial({
     color: 0x162436,
     transparent: true,
-    opacity: 0.28,
+    opacity: 0.20,
     side: THREE.DoubleSide,
     depthWrite: false
   });
   return sharedGlassMat;
 }
 
-export async function preloadCarModel(carIdOrMeta = 'cartoon_coupe', onProgress = null) {
+function computeVisibleBox(rootObj, hideMats = []) {
+  const box = new THREE.Box3();
+  const hideSet = new Set(hideMats);
+  const meshBox = new THREE.Box3();
+  rootObj.traverse((obj) => {
+    if (!obj.isMesh || !obj.geometry) return;
+    const matName = (obj.material?.name || '').toLowerCase();
+    if (hideSet.has(matName)) return;
+    if (!obj.geometry.boundingBox) obj.geometry.computeBoundingBox();
+    meshBox.copy(obj.geometry.boundingBox).applyMatrix4(obj.matrixWorld);
+    box.union(meshBox);
+  });
+  return box;
+}
+
+export async function preloadCarModel(carIdOrMeta = 'cartoon_sports', onProgress = null) {
   const meta = typeof carIdOrMeta === 'string' ? getCarMeta(carIdOrMeta) : carIdOrMeta;
   if (cachedCars.has(meta.id)) {
     if (onProgress) onProgress(1);
     return cachedCars.get(meta.id);
   }
+  if (pendingCarLoads.has(meta.id)) {
+    return pendingCarLoads.get(meta.id);
+  }
 
-  const loader = new GLTFLoader();
-  const gltf = await new Promise((resolve, reject) => {
-    loader.load(
-      meta.file,
-      resolve,
-      (xhr) => {
-        if (xhr.lengthComputable && onProgress) {
-          onProgress(xhr.loaded / xhr.total);
-        }
-      },
-      reject
-    );
-  });
+  const loadPromise = (async () => {
+    const loader = new GLTFLoader();
+    const gltf = await new Promise((resolve, reject) => {
+      loader.load(
+        meta.file,
+        resolve,
+        (xhr) => {
+          if (xhr.lengthComputable && onProgress) {
+            onProgress(xhr.loaded / xhr.total);
+          }
+        },
+        reject
+      );
+    });
 
   // Restore KHR_materials_pbrSpecularGlossiness colors dropped by Three.js GLTFLoader (e.g. Cartoon GT)
   const jsonMats = gltf.parser?.json?.materials;
@@ -164,11 +190,35 @@ export async function preloadCarModel(carIdOrMeta = 'cartoon_coupe', onProgress 
       if (sg && jm.name) specGlossByName.set(jm.name, sg);
     }
     if (specGlossByName.size > 0) {
+      const texTasks = [];
+      const texCache = new Map();
+      const loadSgTex = (texIdx) => {
+        if (!texCache.has(texIdx)) {
+          texCache.set(
+            texIdx,
+            gltf.parser.getDependency('texture', texIdx).then((tex) => {
+              if (tex) tex.colorSpace = THREE.SRGBColorSpace;
+              return tex;
+            })
+          );
+        }
+        return texCache.get(texIdx);
+      };
       gltf.scene.traverse((obj) => {
         if (!obj.isMesh || !obj.material) return;
         const m = obj.material;
         const sg = specGlossByName.get(m.name);
         if (!sg) return;
+        if (sg.diffuseTexture && typeof sg.diffuseTexture.index === 'number' && !m.map) {
+          texTasks.push(
+            loadSgTex(sg.diffuseTexture.index).then((tex) => {
+              if (tex) {
+                m.map = tex;
+                m.needsUpdate = true;
+              }
+            })
+          );
+        }
         if (Array.isArray(sg.diffuseFactor)) {
           const [r, g, b, a] = sg.diffuseFactor;
           m.color.setRGB(r, g, b);
@@ -184,31 +234,94 @@ export async function preloadCarModel(carIdOrMeta = 'cartoon_coupe', onProgress 
         }
         m.needsUpdate = true;
       });
+      if (texTasks.length) await Promise.all(texTasks);
     }
   }
 
+  // Downscale oversized 2K/4K textures (eliminates GPU VRAM stutter) & set anisotropy for crisp angles
+  const hasDomCanvas = typeof document !== 'undefined' && typeof document.createElement === 'function';
+  const resizedTexCache = new Map();
+  const shrinkCarTexture = (tex, maxDim) => {
+    if (!tex || !tex.image || !hasDomCanvas) return tex;
+    const w = tex.image.width || 0;
+    const h = tex.image.height || 0;
+    if (w <= maxDim && h <= maxDim) {
+      tex.anisotropy = carTextureAnisotropy;
+      tex.needsUpdate = true;
+      return tex;
+    }
+    const cacheKey = `${tex.uuid}_${maxDim}`;
+    if (resizedTexCache.has(cacheKey)) return resizedTexCache.get(cacheKey);
+    try {
+      const scale = maxDim / Math.max(w, h);
+      const nw = Math.max(16, Math.round(w * scale));
+      const nh = Math.max(16, Math.round(h * scale));
+      const c = document.createElement('canvas');
+      c.width = nw;
+      c.height = nh;
+      const ctx = c.getContext('2d');
+      if (!ctx) return tex;
+      ctx.drawImage(tex.image, 0, 0, nw, nh);
+      const out = new THREE.CanvasTexture(c);
+      out.colorSpace = tex.colorSpace;
+      out.wrapS = tex.wrapS;
+      out.wrapT = tex.wrapT;
+      out.flipY = tex.flipY;
+      out.anisotropy = carTextureAnisotropy;
+      out.needsUpdate = true;
+      resizedTexCache.set(cacheKey, out);
+      tex.dispose();
+      return out;
+    } catch {
+      return tex;
+    }
+  };
+
+  gltf.scene.traverse((obj) => {
+    if (!obj.isMesh || !obj.material) return;
+    const m = obj.material;
+    if (m.map) m.map = shrinkCarTexture(m.map, 1024);
+    if (m.emissiveMap) m.emissiveMap = shrinkCarTexture(m.emissiveMap, 1024);
+    for (const pbrKey of ['roughnessMap', 'metalnessMap', 'normalMap', 'aoMap']) {
+      if (m[pbrKey]) m[pbrKey] = shrinkCarTexture(m[pbrKey], 512);
+    }
+    m.needsUpdate = true;
+  });
+
   // Compute raw scale so we can decimate ultra-dense meshes cleanly ONCE at load time
   gltf.scene.updateMatrixWorld(true);
-  const rawBox = new THREE.Box3().setFromObject(gltf.scene);
+  const rawBox = computeVisibleBox(gltf.scene, meta.hideAlwaysMats);
   const rawSize = new THREE.Vector3();
   rawBox.getSize(rawSize);
-  const normScale = meta.targetLength / (rawSize.z || 1);
+  const rawLength = Math.abs(Math.sin(meta.modelRotY || 0)) > 0.5 ? rawSize.x : rawSize.z;
+  const normScale = meta.targetLength / (rawLength || 1);
 
   if (meta.decimateCell > 0) {
     const rawCell = meta.decimateCell / normScale;
+    const worldScale = new THREE.Vector3();
     gltf.scene.traverse((obj) => {
       if (!obj.isMesh || !obj.geometry) return;
       const triCount = obj.geometry.index
         ? obj.geometry.index.count / 3
         : obj.geometry.attributes.position.count / 3;
       if (triCount > 5000) {
-        obj.geometry = decimateGeometry(obj.geometry, rawCell);
+        obj.matrixWorld.decompose(new THREE.Vector3(), new THREE.Quaternion(), worldScale);
+        const nodeScale = Math.max(Math.abs(worldScale.x), Math.abs(worldScale.y), Math.abs(worldScale.z)) || 1;
+        obj.geometry = decimateGeometry(obj.geometry, rawCell / nodeScale);
       }
     });
   }
 
   cachedCars.set(meta.id, gltf);
   return gltf;
+  })();
+
+  pendingCarLoads.set(meta.id, loadPromise);
+  try {
+    return await loadPromise;
+  } finally {
+    pendingCarLoads.delete(meta.id);
+  }
 }
 
 function buildWheelParts(meshes, toChassisFn, filterBucketFn, chassisPivot, isFront, wheelAlignments, isPlayer) {
@@ -325,7 +438,7 @@ function buildWheelParts(meshes, toChassisFn, filterBucketFn, chassisPivot, isFr
   return created;
 }
 
-function optimizeCarMaterial(obj, meta, liveryColor, isPlayer) {
+function optimizeCarMaterial(obj, meta, liveryColor, isPlayer, cleanObjName = '', parentCleanName = '') {
   const mat = obj.material;
   if (!mat) return null;
   const matName = (mat.name || '').toLowerCase();
@@ -338,10 +451,22 @@ function optimizeCarMaterial(obj, meta, liveryColor, isPlayer) {
     return null;
   }
 
-  if ((mat.transmission && mat.transmission > 0) || meta.glassMats.includes(matName)) {
+  const isGlassNode =
+    Array.isArray(meta.glassNodes) &&
+    (meta.glassNodes.includes(cleanObjName) || meta.glassNodes.includes(parentCleanName));
+  if (isGlassNode || (mat.transmission && mat.transmission > 0) || meta.glassMats.includes(matName)) {
     obj.material = getSharedGlassMaterial();
     obj.material.name = mat.name;
     return null;
+  }
+
+  if (Array.isArray(meta.forceOpaqueMats) && meta.forceOpaqueMats.includes(matName)) {
+    const opaqueMat = mat.clone();
+    opaqueMat.transparent = false;
+    opaqueMat.depthWrite = true;
+    opaqueMat.alphaTest = 0.2;
+    opaqueMat.name = mat.name;
+    obj.material = opaqueMat;
   }
 
   if (matName === meta.paintMat) {
@@ -350,10 +475,17 @@ function optimizeCarMaterial(obj, meta, liveryColor, isPlayer) {
       : new THREE.MeshPhongMaterial({
           map: mat.map || null,
           color: liveryColor ?? (mat.color ? mat.color.getHex() : 0xffffff),
-          shininess: 55
+          shininess: 65
         });
-    if (isPlayer && liveryColor) paintMat.color.set(liveryColor);
-    if (isPlayer && paintMat.envMapIntensity !== undefined) paintMat.envMapIntensity = 0.85;
+    if (isPlayer) {
+      if (liveryColor) paintMat.color.set(liveryColor);
+      if (paintMat.envMapIntensity !== undefined) paintMat.envMapIntensity = 1.25;
+      if (typeof paintMat.roughness === 'number') paintMat.roughness = Math.min(paintMat.roughness, 0.28);
+      if ('clearcoat' in paintMat) {
+        paintMat.clearcoat = Math.max(paintMat.clearcoat || 0, 0.65);
+        paintMat.clearcoatRoughness = 0.14;
+      }
+    }
     paintMat.name = mat.name;
     obj.material = paintMat;
     return null;
@@ -368,22 +500,24 @@ function optimizeCarMaterial(obj, meta, liveryColor, isPlayer) {
 
   // Keep player's original materials & textures intact so all factory colors/details match 100%;
   // simplify AI non-paint parts to fast Lambert (while preserving original color & texture map!)
+  const activeMat = obj.material;
   if (!isPlayer) {
     const lambert = new THREE.MeshLambertMaterial({
-      map: mat.map || null,
-      color: mat.color ? mat.color.clone() : new THREE.Color(0xffffff),
-      transparent: Boolean(mat.transparent),
-      opacity: mat.opacity ?? 1
+      map: activeMat.map || null,
+      color: activeMat.color ? activeMat.color.clone() : new THREE.Color(0xffffff),
+      transparent: Boolean(activeMat.transparent),
+      opacity: activeMat.opacity ?? 1,
+      alphaTest: activeMat.alphaTest ?? 0
     });
-    lambert.name = mat.name;
+    lambert.name = activeMat.name;
     obj.material = lambert;
-  } else if (mat.envMapIntensity !== undefined) {
-    mat.envMapIntensity = 0.75;
+  } else if (activeMat.envMapIntensity !== undefined) {
+    activeMat.envMapIntensity = 0.95;
   }
   return null;
 }
 
-export function createCarInstance({ carId = 'cartoon_coupe', liveryColor = null, isPlayer = false } = {}) {
+export function createCarInstance({ carId = 'cartoon_sports', liveryColor = null, isPlayer = false } = {}) {
   const meta = getCarMeta(carId);
   const gltf = cachedCars.get(meta.id);
   if (!gltf) throw new Error(`Car GLB "${meta.id}" must be preloaded first`);
@@ -393,9 +527,10 @@ export function createCarInstance({ carId = 'cartoon_coupe', liveryColor = null,
   carRoot.add(chassisPivot);
 
   const model = gltf.scene.clone(true);
+  if (meta.modelRotY) model.rotation.y = meta.modelRotY;
   model.updateMatrixWorld(true);
 
-  const rawBox = new THREE.Box3().setFromObject(model);
+  const rawBox = computeVisibleBox(model, meta.hideAlwaysMats);
   const rawSize = new THREE.Vector3();
   const rawCenter = new THREE.Vector3();
   rawBox.getSize(rawSize);
@@ -410,7 +545,7 @@ export function createCarInstance({ carId = 'cartoon_coupe', liveryColor = null,
   );
 
   model.updateMatrixWorld(true);
-  const preScaledBox = new THREE.Box3().setFromObject(model);
+  const preScaledBox = computeVisibleBox(model, meta.hideAlwaysMats);
   const halfW = (preScaledBox.max.x - preScaledBox.min.x) * 0.5;
   const halfH = (preScaledBox.max.y - preScaledBox.min.y) * 0.5;
   const halfL = (preScaledBox.max.z - preScaledBox.min.z) * 0.5;
@@ -423,11 +558,16 @@ export function createCarInstance({ carId = 'cartoon_coupe', liveryColor = null,
   rollPivot.add(model);
 
   let rearLightMat = null;
+  const paintMaterials = [];
   let frontAxleNode = null;
   let rearAxleNode = null;
   let flNode = null;
   let frNode = null;
   const wheelMeshesQuad = [];
+  const wheelNodeSet = meta.wheelStrategy === 'node_quadrants' && Array.isArray(meta.wheelNodes)
+    ? new Set(meta.wheelNodes)
+    : null;
+  const wheelMeshSeen = new Set();
 
   model.traverse((obj) => {
     const cleanName = (obj.name || '').replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
@@ -438,19 +578,49 @@ export function createCarInstance({ carId = 'cartoon_coupe', liveryColor = null,
       if (cleanName === 'frontleftwheel14') flNode = obj;
       if (cleanName === 'frontrightwheel16') frNode = obj;
       if (cleanName === 'rearwheels58') rearAxleNode = obj;
+    } else if (wheelNodeSet && wheelNodeSet.has(cleanName)) {
+      obj.traverse((c) => {
+        if (c.isMesh && !wheelMeshSeen.has(c)) {
+          wheelMeshSeen.add(c);
+          wheelMeshesQuad.push(c);
+        }
+      });
     }
 
     if (!obj.isMesh) return;
     const origMatName = (obj.material?.name || '').toLowerCase();
-    obj.castShadow = isPlayer && origMatName === meta.paintMat;
+    obj.castShadow = isPlayer;
     obj.receiveShadow = false;
+
+    // Decimate ultra-dense AI meshes once & cache by geometry UUID so 3 AI rivals never lag GPU
+    if (!isPlayer && obj.geometry) {
+      const triCount = obj.geometry.index
+        ? obj.geometry.index.count / 3
+        : obj.geometry.attributes.position.count / 3;
+      if (triCount > 6000) {
+        let decGeo = aiDecimatedGeoCache.get(obj.geometry.uuid);
+        if (!decGeo) {
+          const wScale = new THREE.Vector3();
+          obj.matrixWorld.decompose(new THREE.Vector3(), new THREE.Quaternion(), wScale);
+          const objWorldScale = Math.max(Math.abs(wScale.x), Math.abs(wScale.y), Math.abs(wScale.z)) || 1;
+          decGeo = decimateGeometry(obj.geometry, 0.016 / objWorldScale);
+          aiDecimatedGeoCache.set(obj.geometry.uuid, decGeo);
+        }
+        obj.geometry = decGeo;
+      }
+    }
 
     if (meta.wheelStrategy === 'quadrants' && origMatName.includes('wheel')) {
       wheelMeshesQuad.push(obj);
     }
 
-    const rMat = optimizeCarMaterial(obj, meta, liveryColor, isPlayer);
+    const parentCleanName = (obj.parent?.name || '').replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
+    const rMat = optimizeCarMaterial(obj, meta, liveryColor, isPlayer, cleanName, parentCleanName);
     if (rMat) rearLightMat = rMat;
+    if (origMatName === meta.paintMat && obj.material && !paintMaterials.includes(obj.material)) {
+      obj.material.userData.origColorHex = obj.material.color.getHex();
+      paintMaterials.push(obj.material);
+    }
   });
 
   carRoot.updateMatrixWorld(true);
@@ -481,7 +651,7 @@ export function createCarInstance({ carId = 'cartoon_coupe', liveryColor = null,
       ...buildWheelParts(collectMeshes(frNode), getRelMat, () => 'FR', rollPivot, true, wheelAlign, isPlayer),
       ...buildWheelParts(collectMeshes(rearAxleNode), getRelMat, (v) => (v.x >= 0 ? 'RL' : 'RR'), rollPivot, false, wheelAlign, isPlayer)
     ];
-  } else if (meta.wheelStrategy === 'quadrants' && wheelMeshesQuad.length) {
+  } else if ((meta.wheelStrategy === 'quadrants' || meta.wheelStrategy === 'node_quadrants') && wheelMeshesQuad.length) {
     wheels = buildWheelParts(
       wheelMeshesQuad,
       getRelMat,
@@ -619,6 +789,58 @@ export function createCarInstance({ carId = 'cartoon_coupe', liveryColor = null,
     }
   }
 
+  // Roof-top Weapon Turret Mount & Recoil Pivot (sits flush directly atop the car cabin roof)
+  const roofY = meta.roofY ?? Math.max(0.45, halfH - 0.08);
+  const roofZ = meta.roofZ ?? -0.10;
+  const roofMountPivot = new THREE.Group();
+  roofMountPivot.position.set(0, roofY, roofZ);
+  roofMountPivot.visible = false;
+  const turretBase = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.11, 0.14, 0.022, 12),
+    new THREE.MeshLambertMaterial({ color: 0x1e293b })
+  );
+  turretBase.position.y = 0.008;
+  roofMountPivot.add(turretBase);
+  const weaponSocket = new THREE.Group();
+  weaponSocket.position.y = 0.015;
+  roofMountPivot.add(weaponSocket);
+  rollPivot.add(roofMountPivot);
+
+  // Translucent 3D Ice Crystal Freeze Prison (shown on AI cars hit by Snowball Cannon)
+  const freezeShellGroup = new THREE.Group();
+  freezeShellGroup.visible = false;
+  const iceMat = new THREE.MeshPhongMaterial({
+    color: 0xbae6fd,
+    emissive: 0x0284c7,
+    emissiveIntensity: 0.42,
+    transparent: true,
+    opacity: 0.56,
+    shininess: 95,
+    flatShading: true
+  });
+  const iceCoreBlock = new THREE.Mesh(new THREE.DodecahedronGeometry(1.15, 0), iceMat);
+  iceCoreBlock.scale.set(1.05, 0.72, 1.55);
+  iceCoreBlock.position.set(0, 0.12, 0);
+  freezeShellGroup.add(iceCoreBlock);
+  const shardCoords = [
+    [-0.58, 0.35, 0.55, 0.25, -0.35],
+    [0.58, 0.32, -0.45, -0.2, 0.38],
+    [0.0, 0.58, -0.15, -0.35, 0.0],
+    [-0.45, 0.28, -0.78, -0.4, -0.25],
+    [0.45, 0.28, 0.85, 0.42, 0.2]
+  ];
+  for (const [sx, sy, sz, rx, rz] of shardCoords) {
+    const shard = new THREE.Mesh(new THREE.ConeGeometry(0.28, 0.85, 5), iceMat);
+    shard.position.set(sx, sy, sz);
+    shard.rotation.set(rx, 0, rz);
+    freezeShellGroup.add(shard);
+  }
+  rollPivot.add(freezeShellGroup);
+
+  let equippedWeaponObj = null;
+  let weaponMuzzleLocal = new THREE.Vector3(0, 0.22, 0.65);
+  let weaponRecoil = 0;
+
   let wheelSpinAccum = 0;
   let flameTimer = 0;
   let flameMaxDur = 0.25;
@@ -627,8 +849,64 @@ export function createCarInstance({ carId = 'cartoon_coupe', liveryColor = null,
   return {
     root: carRoot,
     chassisPivot,
-    getTireContactPositions(outPositions, rearOnly = true) {
+    equipWeapon(weaponObj, muzzleOffset = null) {
+      while (weaponSocket.children.length) {
+        weaponSocket.remove(weaponSocket.children[0]);
+      }
+      equippedWeaponObj = weaponObj || null;
+      if (equippedWeaponObj) {
+        weaponSocket.add(equippedWeaponObj);
+        roofMountPivot.visible = true;
+        if (muzzleOffset) weaponMuzzleLocal.copy(muzzleOffset);
+        else weaponMuzzleLocal.set(0, 0.22, 0.68);
+        weaponRecoil = 0;
+        weaponSocket.position.z = 0;
+      } else {
+        roofMountPivot.visible = false;
+      }
+    },
+    clearWeapon() {
+      while (weaponSocket.children.length) {
+        weaponSocket.remove(weaponSocket.children[0]);
+      }
+      equippedWeaponObj = null;
+      roofMountPivot.visible = false;
+    },
+    triggerWeaponRecoil() {
+      weaponRecoil = 0.16;
+    },
+    getWeaponMuzzleWorldPos(outVec) {
       carRoot.updateMatrixWorld(true);
+      outVec.copy(weaponMuzzleLocal);
+      weaponSocket.localToWorld(outVec);
+      return outVec;
+    },
+    setWrecked(isWrecked) {
+      if (isWrecked) freezeShellGroup.visible = false;
+      for (const pm of paintMaterials) {
+        if (isWrecked) {
+          pm.color.setHex(0x23272f);
+          if (pm.emissive) pm.emissive.setHex(0x2a0800);
+        } else {
+          pm.color.setHex(pm.userData.origColorHex ?? 0xffffff);
+          if (pm.emissive) pm.emissive.setHex(0x000000);
+        }
+      }
+    },
+    setFrozen(isFrozen) {
+      freezeShellGroup.visible = Boolean(isFrozen);
+      for (const pm of paintMaterials) {
+        if (isFrozen) {
+          pm.color.setHex(0x7dd3fc);
+          if (pm.emissive) pm.emissive.setHex(0x0c4a6e);
+        } else {
+          pm.color.setHex(pm.userData.origColorHex ?? 0xffffff);
+          if (pm.emissive) pm.emissive.setHex(0x000000);
+        }
+      }
+    },
+    getTireContactPositions(outPositions, rearOnly = true) {
+      chassisPivot.updateMatrixWorld(true);
       let idx = 0;
       for (const w of wheels) {
         if (rearOnly && w.isFront) continue;
@@ -657,11 +935,21 @@ export function createCarInstance({ carId = 'cartoon_coupe', liveryColor = null,
       braking,
       continuousFlame = 0
     }) {
-      const dAngle = (speed / 0.26) * dt;
-      wheelSpinAccum += dAngle;
+      // Clamp per-frame angular step below spoke Nyquist limit so wheels never appear frozen at speed
+      const rawStep = (speed / 0.32) * dt;
+      const maxStep = 0.34;
+      const dAngle = Math.abs(rawStep) > maxStep ? Math.sign(rawStep) * maxStep : rawStep;
+      wheelSpinAccum = (wheelSpinAccum + dAngle) % (Math.PI * 2);
       for (const w of wheels) {
         w.spinPivot.rotation.x = wheelSpinAccum;
         if (w.isFront) w.steerPivot.rotation.y = steerAngle;
+      }
+
+      if (weaponRecoil > 0.001) {
+        weaponRecoil = Math.max(0, weaponRecoil - dt * 1.15);
+        weaponSocket.position.z = -weaponRecoil;
+      } else if (weaponSocket.position.z !== 0) {
+        weaponSocket.position.z = 0;
       }
 
       if (Math.abs(flipRoll) > 0.04 || Math.abs(flipPitch) > 0.04 || airHeight > 0.01) {

@@ -44,8 +44,8 @@
             <label>Select Map / Track</label>
             <div class="segmented segmented-wrap" id="track-select">
               <button data-val="gp" class="active">Grand Prix</button>
-              <button data-val="city">City Speedway</button>
-              <button data-val="lowpoly">Stunt Circuit</button>
+              <button data-val="city">Lotus Valley</button>
+              <button data-val="lowpoly">Oasis Circuit</button>
               <button data-val="hd">Coastal HD</button>
               <button data-val="njxz">Sakura GP</button>
             </div>
@@ -53,10 +53,13 @@
 
           <div class="setup-group setup-wide">
             <label>Select Car</label>
-            <div class="segmented" id="car-select">
-              <button data-val="cartoon_coupe" class="active">Retro Coupe</button>
-              <button data-val="cartoon_sports">Cartoon GT</button>
+            <div class="segmented segmented-wrap" id="car-select">
+              <button data-val="cartoon_sports" class="active">Cartoon GT</button>
               <button data-val="awesome_jdm">Widebody JDM</button>
+              <button data-val="fennec">Fennec RL</button>
+              <button data-val="cyberpunk">Cyberpunk GT</button>
+              <button data-val="modern_sports">488 Cartoon</button>
+              <button data-val="cartoon_racer">Aero Racer</button>
             </div>
           </div>
 
@@ -64,8 +67,8 @@
             <div class="setup-group">
               <label>Mode</label>
               <div class="segmented" id="mode-select">
-                <button data-val="race" class="active">GP Race (vs 3 AI)</button>
-                <button data-val="timeattack">Time Attack (Solo)</button>
+                <button data-val="race" class="active">GP Race (3 AI)</button>
+                <button data-val="timeattack">Time Attack</button>
               </div>
             </div>
             <div class="setup-group" id="laps-group">
@@ -99,8 +102,8 @@
             <div><kbd>A</kbd><kbd>D</kbd> Steer</div>
             <div><kbd>Space</kbd> Handbrake</div>
             <div><kbd>Shift</kbd> Nitro Fire</div>
+            <div><kbd>F</kbd><kbd>Click</kbd> Fire Weapon</div>
             <div><kbd>C</kbd> Camera</div>
-            <div><kbd>R</kbd> Reset</div>
             <div><kbd>M</kbd> Audio</div>
           </div>
 
@@ -155,7 +158,6 @@
         <div class="hud-actions">
           <button class="hud-btn" id="btn-cam" title="Switch Camera (C)">CAM [C]</button>
           <button class="hud-btn" id="btn-mute" title="Toggle Audio (M)">SFX [M]</button>
-          <button class="hud-btn" id="btn-reset" title="Reset Car (R)">RESET [R]</button>
           <button class="hud-btn" id="btn-pause" title="Pause / Menu (Esc)">MENU [ESC]</button>
         </div>
       </div>
@@ -174,6 +176,21 @@
 
       <div id="wrong-way" class="wrong-way hidden">WRONG WAY — TURN AROUND</div>
       <div id="lap-banner" class="lap-banner hidden"></div>
+
+      <!-- Bottom-Left: Equipped Roof Weapon HUD -->
+      <div id="weapon-panel" class="hud-panel weapon-panel hidden">
+        <div class="weapon-row">
+          <span id="weapon-icon" class="weapon-icon">🚀</span>
+          <div class="weapon-info">
+            <div id="weapon-name" class="weapon-name">ROCKET LAUNCHER</div>
+            <div class="weapon-sub">
+              <span>AMMO <strong id="weapon-ammo">5/5</strong></span>
+              <span class="weapon-hint">FIRE [F / CLICK]</span>
+            </div>
+          </div>
+          <div id="weapon-kills" class="weapon-kills hidden">💥 0</div>
+        </div>
+      </div>
 
       <!-- Bottom-Right: Tachometer / Speedometer Cluster -->
       <div class="hud-panel speedo-panel">
@@ -203,6 +220,7 @@
           <button id="t-right">▶</button>
         </div>
         <div class="touch-right">
+          <button id="t-fire" class="fire hidden">FIRE</button>
           <button id="t-brake" class="brake">BRK</button>
           <button id="t-gas" class="gas">GAS</button>
         </div>

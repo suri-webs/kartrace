@@ -1,15 +1,16 @@
 import * as THREE from 'three';
 import './style.css';
 import { loadRaceTrack, buildOutdoorEnvironment, SURFACE } from './game/TrackLoader.js';
-import { preloadCarModel, createCarInstance } from './game/CarModel.js';
+import { preloadCarModel, createCarInstance, setCarTextureAnisotropy } from './game/CarModel.js';
 import { TRACK_CATALOG, getTrackMeta } from './data/trackCatalog.js';
-import { CAR_CATALOG } from './data/carCatalog.js';
+import { CAR_CATALOG, getCarMeta } from './data/carCatalog.js';
 import { TrackProgress } from './game/TrackProgress.js';
 import { CarPhysics } from './game/CarPhysics.js';
 import { AIRacer } from './game/AIRacer.js';
 import { ParticleFX } from './game/Particles.js';
 import { AudioEngine } from './game/AudioEngine.js';
 import { CameraRig } from './game/CameraRig.js';
+import { WeaponSystem } from './game/WeaponSystem.js';
 import { HUD, formatTime } from './ui/HUD.js';
 
 const canvas = document.getElementById('game-canvas');
@@ -17,16 +18,17 @@ const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPrefere
 renderer.setPixelRatio(1);
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.12;
+renderer.toneMappingExposure = 1.15;
 renderer.shadowMap.enabled = false;
 renderer.shadowMap.type = THREE.PCFShadowMap;
+setCarTextureAnisotropy(renderer.capabilities.getMaxAnisotropy());
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x8bb6e2);
 scene.fog = new THREE.FogExp2(0xa7c4e3, 0.00055);
 scene.environment = buildOutdoorEnvironment(renderer);
 
-const camera = new THREE.PerspectiveCamera(64, window.innerWidth / window.innerHeight, 0.35, 700);
+const camera = new THREE.PerspectiveCamera(64, window.innerWidth / window.innerHeight, 0.14, 700);
 
 // Pre-baked sky dome texture (single texture lookup instead of per-frame 4-octave FBM noise -> huge FPS win!)
 function createSkyTexture() {
@@ -106,6 +108,7 @@ const hud = new HUD(trackProgress);
 const audio = new AudioEngine();
 const cameraRig = new CameraRig(camera);
 const particles = new ParticleFX(scene);
+const weapons = new WeaponSystem({ scene, particles, audio });
 
 let track = null;
 let playerCar = null;
@@ -115,7 +118,7 @@ const preloadedCarIds = new Set();
 
 const config = {
   trackId: 'gp',
-  carId: 'cartoon_coupe',
+  carId: 'cartoon_sports',
   mode: 'race',
   totalLaps: 3,
   gearbox: 'auto',
@@ -220,6 +223,8 @@ async function switchCar(carId) {
     if (playerCar && playerCar.root) scene.remove(playerCar.root);
     playerCar = createCarInstance({ carId, isPlayer: true });
     scene.add(playerCar.root);
+    audio.setCarProfile(carId);
+    cameraRig.setCockpitConfig(getCarMeta(carId).cockpit);
     if (playerPhysics) {
       playerCar.root.position.copy(playerPhysics.position);
       playerCar.root.rotation.set(0, playerPhysics.yaw, 0);
@@ -281,8 +286,9 @@ function bindSegmented(id, key, parseVal = (v) => v) {
 }
 
 function applyQuality() {
+  const dpr = window.devicePixelRatio || 1;
   if (config.quality === 'high') {
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.3));
+    renderer.setPixelRatio(Math.min(dpr, 1.4));
     renderer.shadowMap.enabled = true;
     sunLight.castShadow = true;
     camera.far = 900;
@@ -326,7 +332,33 @@ if ('ontouchstart' in window || navigator.maxTouchPoints > 0) {
   bindTouch('t-right', 'right');
   bindTouch('t-gas', 'throttle');
   bindTouch('t-brake', 'brake');
+  const fireTouchEl = document.getElementById('t-fire');
+  if (fireTouchEl) {
+    fireTouchEl.addEventListener('touchstart', (e) => {
+      e.preventDefault();
+      tryFireWeapon();
+    });
+  }
 }
+
+function tryFireWeapon() {
+  if (state !== 'racing' || !playerCar || !playerPhysics) return;
+  const fired = weapons.firePlayerWeapon({
+    playerCar,
+    playerPhysics,
+    aiCars: aiRacers,
+    onHitBanner: (msg, dur) => hud.showBanner(msg, dur)
+  });
+  if (fired) {
+    cameraRig.shake = Math.max(cameraRig.shake, 0.22);
+  }
+}
+
+canvas.addEventListener('pointerdown', (e) => {
+  if (e.button === 0 && state === 'racing') {
+    tryFireWeapon();
+  }
+});
 
 // Keyboard listeners
 window.addEventListener('keydown', (e) => {
@@ -362,14 +394,14 @@ window.addEventListener('keydown', (e) => {
     case 'KeyQ':
       if (playerPhysics && state === 'racing') playerPhysics.shiftDown();
       break;
+    case 'KeyF':
+      tryFireWeapon();
+      break;
     case 'KeyC':
       if (state === 'racing' || state === 'countdown') {
         const modeName = cameraRig.cycleMode();
         hud.showBanner(`CAMERA: ${modeName.toUpperCase()}`, 1.4);
       }
-      break;
-    case 'KeyR':
-      if (state === 'racing') resetPlayerToNearestTrack();
       break;
     case 'KeyM':
       {
@@ -421,9 +453,6 @@ document.getElementById('btn-mute').addEventListener('click', () => {
   const muted = audio.toggleMute();
   hud.showBanner(muted ? 'AUDIO MUTED' : 'AUDIO UNMUTED', 1.2);
 });
-document.getElementById('btn-reset').addEventListener('click', () => {
-  if (state === 'racing') resetPlayerToNearestTrack();
-});
 document.getElementById('btn-pause').addEventListener('click', () => {
   if (state === 'racing') pauseGame();
 });
@@ -446,14 +475,6 @@ document.getElementById('btn-mainmenu').addEventListener('click', () => {
   state = 'menu';
   setupGridAndCars();
 });
-
-function resetPlayerToNearestTrack() {
-  const proj = trackProgress.project(playerPhysics.position, hintIndex);
-  hintIndex = proj.index;
-  const yaw = Math.atan2(proj.tangent.x, proj.tangent.z);
-  playerPhysics.resetToPose(proj.point, yaw);
-  hud.showBanner('CAR RESET TO TRACK', 1.4);
-}
 
 function pauseGame() {
   state = 'paused';
@@ -478,6 +499,9 @@ function resumeGame() {
 function finishRace() {
   state = 'finished';
   clearInputs();
+  weapons.clearProjectiles();
+  weapons.equipped = null;
+  if (playerCar?.clearWeapon) playerCar.clearWeapon();
   finishModalShown = false;
   finishElapsed = 0;
   finishBurstTimer = 0;
@@ -570,9 +594,9 @@ function setupGridAndCars() {
     const loadedCarList = CAR_CATALOG.filter((c) => preloadedCarIds.has(c.id)).map((c) => c.id);
     const aiPool = loadedCarList.length ? loadedCarList : [config.carId];
     const aiConfigs = [
-      { id: 1, name: 'Horizon #2', color: 0x2563eb, slot: 0, pace: 0.94, lane: -2.2 * laneScale },
-      { id: 2, name: 'Scuderia #7', color: 0xdc2626, slot: 1, pace: 0.90, lane: 2.2 * laneScale },
-      { id: 3, name: 'Apex #14', color: 0x059669, slot: 2, pace: 0.86, lane: -1.4 * laneScale }
+      { id: 1, name: 'Horizon #2', color: 0x2563eb, slot: 0, pace: 1.04, lane: -2.2 * laneScale },
+      { id: 2, name: 'Scuderia #7', color: 0xdc2626, slot: 1, pace: 0.99, lane: 2.2 * laneScale },
+      { id: 3, name: 'Apex #14', color: 0x059669, slot: 2, pace: 0.94, lane: -1.4 * laneScale }
     ];
     for (let i = 0; i < aiConfigs.length; i++) {
       const cfg = aiConfigs[i];
@@ -594,11 +618,17 @@ function setupGridAndCars() {
   }
 
   cameraRig.snap(playerPhysics.position, playerPhysics.yaw);
+  particles.clearSkids();
+  if (weapons && track && trackProgress) {
+    weapons.resetSession(playerCar, track, trackProgress, aiRacers);
+  }
+  if (playerCar?.setFrozen) playerCar.setFrozen(false);
 }
 
 function startSession() {
   clearCelebrationUI();
   audio.init();
+  audio.setCarProfile(config.carId);
   audio.setActive(true);
   elMenuOverlay.classList.add('hidden');
   elModalOverlay.classList.add('hidden');
@@ -651,6 +681,8 @@ async function init() {
   };
 
   try {
+    // Start streaming lootbox & weapon GLBs sequentially (pausing heavy assets during active racing)
+    weapons.preloadAssets(renderer, camera, () => state === 'menu' || state === 'loading');
     const [loadedTrack] = await Promise.all([
       loadRaceTrack(scene, renderer, config.trackId, (p) => {
         trackProg = p;
@@ -670,6 +702,7 @@ async function init() {
 
     playerCar = createCarInstance({ carId: config.carId, isPlayer: true });
     scene.add(playerCar.root);
+    cameraRig.setCockpitConfig(getCarMeta(config.carId).cockpit);
 
     playerPhysics = new CarPhysics({ track, trackProgress, gearbox: config.gearbox });
     setupGridAndCars();
@@ -681,12 +714,23 @@ async function init() {
     elSetupPanel.classList.remove('hidden');
     state = 'menu';
 
-    // Quietly warm up remaining car models in background for instant garage switching
-    for (const c of CAR_CATALOG) {
-      if (!preloadedCarIds.has(c.id)) {
-        preloadCarModel(c.id).then(() => preloadedCarIds.add(c.id)).catch(() => {});
+    // Sequentially warm up up to 2 extra car models ONLY while idle in menu so racing never lags
+    (async () => {
+      let warmed = 0;
+      for (const c of CAR_CATALOG) {
+        if (warmed >= 2) break;
+        while (state !== 'menu' || isSwitchingAsset) {
+          await new Promise((r) => setTimeout(r, 450));
+        }
+        if (preloadedCarIds.has(c.id)) continue;
+        try {
+          await preloadCarModel(c.id);
+          preloadedCarIds.add(c.id);
+          warmed++;
+        } catch {}
+        await new Promise((r) => setTimeout(r, 250));
       }
-    }
+    })();
   } catch (err) {
     console.error('Asset load failed:', err);
     elLoadingDetail.textContent = `Error loading 3D assets: ${err.message}`;
@@ -701,8 +745,10 @@ window.addEventListener('resize', () => {
 
 // Main Animation Loop
 let prevTime = performance.now();
+let smoothDt = 1 / 60;
 let prevGear = 1;
 let prevThrottle = false;
+let prevPlayerFrozen = false;
 let menuOrbitAngle = 0.7;
 let fpsAccum = 0;
 let fpsFrames = 0;
@@ -736,9 +782,10 @@ const _dustOptions = {
 
 function animate(now) {
   requestAnimationFrame(animate);
-  const rawDt = Math.min(0.066, Math.max(0.002, (now - prevTime) / 1000));
+  const rawDt = Math.min(0.05, Math.max(0.002, (now - prevTime) / 1000));
   prevTime = now;
-  const dt = rawDt;
+  smoothDt = THREE.MathUtils.lerp(smoothDt, rawDt, 0.28);
+  const dt = smoothDt;
 
   fpsAccum += rawDt;
   fpsFrames++;
@@ -749,11 +796,11 @@ function animate(now) {
   }
 
   if (state === 'menu' && playerCar) {
-    menuOrbitAngle += dt * 0.55;
+    menuOrbitAngle += dt * 0.22;
     const p = playerPhysics.position;
     // Gently sway inside the open road corridor so cliffs/walls never block the car,
     // and shift lookAt slightly left so the hero car frames cleanly on the right of the menu!
-    const angle = playerPhysics.yaw + Math.PI + 0.38 + Math.sin(menuOrbitAngle) * 0.24;
+    const angle = playerPhysics.yaw + Math.PI + 0.38 + Math.sin(menuOrbitAngle) * 0.22;
     const camX = p.x + Math.sin(angle) * 5.8;
     const camZ = p.z + Math.cos(angle) * 5.8;
     camera.position.set(camX, p.y + 2.05, camZ);
@@ -807,7 +854,7 @@ function animate(now) {
       braking: input.brake || input.handbrake,
       continuousFlame: input.boost ? 0.9 : input.throttle ? 0.45 : 0
     });
-    audio.update({ rpm: revRpm, throttle: input.throttle || input.boost, slip: 0, curbRumble: 0, wallImpact: 0 });
+    audio.update({ rpm: revRpm, throttle: input.throttle || input.boost, boost: input.boost, slip: 0, curbRumble: 0, wallImpact: 0 });
     for (const ai of aiRacers) ai.step(dt, false);
 
     hud.update({
@@ -829,7 +876,10 @@ function animate(now) {
       wrongWay: false,
       playerPos: playerPhysics.position,
       aiCars: aiRacers,
-      fps: currentFps
+      fps: currentFps,
+      weapon: weapons.equipped,
+      kills: weapons.kills,
+      lootboxes: weapons.lootboxes
     });
     cameraRig.update({ dt, carPos: playerPhysics.position, yaw: playerPhysics.yaw, speedMs: 0, curbRumble: 0, wallImpact: 0 });
   } else if (state === 'racing') {
@@ -841,6 +891,23 @@ function animate(now) {
 
     // Step Player
     const telem = playerPhysics.step(dt, input, aiRacers);
+    const isPlayerFrozen = playerPhysics.frozenTimer > 0;
+    if (isPlayerFrozen !== prevPlayerFrozen) {
+      prevPlayerFrozen = isPlayerFrozen;
+      if (playerCar.setFrozen) playerCar.setFrozen(isPlayerFrozen);
+    }
+    if (isPlayerFrozen && Math.random() < 0.55) {
+      particles.emit(playerPhysics.position, 0xbae6fd, 1, 1.3, {
+        scaleStart: 0.25,
+        scaleEnd: 1.1,
+        upMin: 0.6,
+        upMax: 1.8,
+        maxLife: 0.6,
+        yOffset: 0.55,
+        posJitter: 0.5,
+        opacity: 0.78
+      });
+    }
     if (telem.gear > prevGear && prevGear >= 1) {
       playerCar.triggerBackfire(0.28);
     } else if (telem.gear < prevGear && telem.rpm > 3800) {
@@ -879,7 +946,7 @@ function animate(now) {
       });
     } else if (telem.airHeight < 0.15) {
       const wantDust = telem.surface === SURFACE.OFFTRACK && telem.speedMs > 4.5;
-      const wantDriftSmoke = (telem.slip > 0.12 || input.handbrake) && telem.speedMs > 4.5;
+      const wantDriftSmoke = (telem.slip > 0.10 || input.handbrake) && telem.speedMs > 4.0;
       if (wantDust || wantDriftSmoke) {
         playerCar.getTireContactPositions(_rearTireContacts, true);
         const fx = Math.sin(playerPhysics.yaw);
@@ -890,10 +957,34 @@ function animate(now) {
         opts.baseVelZ = fz * kickBack;
         const color = wantDust ? 0xc2a878 : 0xf4f7fb;
         for (let i = 0; i < _rearTireContacts.length; i++) {
-          particles.emit(_rearTireContacts[i], color, 2, 0.75, opts);
+          particles.emit(_rearTireContacts[i], color, 1, 0.75, opts);
         }
+        const skidColor = telem.surface === SURFACE.OFFTRACK ? 0x7c684e : 0x353942;
+        particles.updateSkidMarks(
+          _rearTireContacts,
+          wantDriftSmoke && Math.abs(telem.flipRoll) < 0.85,
+          track,
+          skidColor
+        );
+      } else {
+        particles.breakSkidStroke();
       }
+    } else {
+      particles.breakSkidStroke();
     }
+    weapons.update({
+      dt,
+      playerCar,
+      playerPhysics,
+      aiCars: aiRacers,
+      track,
+      trackProgress,
+      onPickupBanner: (msg, dur) => hud.showBanner(msg, dur),
+      onHitBanner: (msg, dur) => {
+        hud.showBanner(msg, dur);
+        cameraRig.shake = Math.max(cameraRig.shake, 0.42);
+      }
+    });
     particles.update(dt);
 
     // Track progress, sectors & lap crossing
@@ -961,6 +1052,7 @@ function animate(now) {
     audio.update({
       rpm: telem.rpm,
       throttle: input.throttle,
+      boost: input.boost,
       slip: telem.slip,
       curbRumble: telem.curbRumble,
       wallImpact: telem.wallImpact
@@ -969,6 +1061,7 @@ function animate(now) {
     cameraRig.update({
       dt,
       carPos: playerPhysics.position,
+      airHeight: playerPhysics.airHeight,
       yaw: playerPhysics.yaw,
       velX: playerPhysics.velocity.x,
       velZ: playerPhysics.velocity.z,
@@ -997,7 +1090,10 @@ function animate(now) {
       wrongWay,
       playerPos: playerPhysics.position,
       aiCars: aiRacers,
-      fps: currentFps
+      fps: currentFps,
+      weapon: weapons.equipped,
+      kills: weapons.kills,
+      lootboxes: weapons.lootboxes
     });
   } else if (state === 'finished') {
     finishElapsed += dt;
@@ -1009,6 +1105,19 @@ function animate(now) {
       particles.launchCelebration(playerPhysics.position, 32);
       if (Math.random() < 0.55) playerCar.triggerBackfire();
     }
+    weapons.update({
+      dt,
+      playerCar,
+      playerPhysics,
+      aiCars: aiRacers,
+      track,
+      trackProgress,
+      onPickupBanner: (msg, dur) => hud.showBanner(msg, dur),
+      onHitBanner: (msg, dur) => {
+        hud.showBanner(msg, dur);
+        cameraRig.shake = Math.max(cameraRig.shake, 0.42);
+      }
+    });
     particles.update(dt);
 
     // Continue parking AI & player cleanly past the finish line without running extra laps
@@ -1050,6 +1159,7 @@ function animate(now) {
         cameraRig.update({
           dt,
           carPos: playerPhysics.position,
+          airHeight: playerPhysics.airHeight,
           yaw: playerPhysics.yaw,
           velX: playerPhysics.velocity.x,
           velZ: playerPhysics.velocity.z,
@@ -1079,7 +1189,10 @@ function animate(now) {
         wrongWay: false,
         playerPos: playerPhysics.position,
         aiCars: aiRacers,
-        fps: currentFps
+        fps: currentFps,
+        weapon: null,
+        kills: weapons.kills,
+        lootboxes: []
       });
     }
   }

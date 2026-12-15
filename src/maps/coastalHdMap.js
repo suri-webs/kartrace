@@ -37,8 +37,8 @@ export const COASTAL_HD_MAP = createStandardMapConfig({
   gridFirstBack: 6.5,
   gridRowStep: 6.2,
   bucketCellSize: 180,
-  speedScale: 0.48,
-  accelScale: 0.60,
+  speedScale: 0.42,
+  accelScale: 0.50,
   maxCorridorWidth: 11.2,
   getMaxCorridorWidth(idx) {
     // Allow driving on BOTH the West sand road and East Pirate-Ship road around the Blue Whale split

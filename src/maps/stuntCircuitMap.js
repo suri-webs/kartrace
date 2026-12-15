@@ -1,62 +1,77 @@
 import { EXTRACTED_TRACK_PATHS } from '../data/extractedTrackPaths.js';
-import { createStandardMapConfig } from './mapBase.js';
-
-const ROAD_NODES = [
-  'Object_480', 'Object_488', 'Object_490', 'Object_492', 'Object_494',
-  'Object_496', 'Object_498', 'Object_500', 'Object_502', 'Object_504',
-  'Object_506', 'Object_510', 'Object_512', 'Object_514', 'Object_516',
-  'Object_518', 'Object_526'
-];
-
-const OFFTRACK_NODES = ['Object_432', 'Object_444'];
-
-// Stunt Circuit relies strictly on tangent-filtered side guardrails from BOUNDARY_NODES
-// (omitting Object_424..484 decorative fences that cross intersections & jump paths)
-const WALL_NODES = [];
-
-const BOUNDARY_NODES = [
-  'Object_480', 'Object_488', 'Object_490', 'Object_492', 'Object_494',
-  'Object_496', 'Object_498', 'Object_500', 'Object_502', 'Object_510',
-  'Object_512', 'Object_514', 'Object_526'
-];
+import {
+  createStandardMapConfig,
+  matchesAny,
+  rotateLoopPoints,
+  buildTangentFilteredBoundaryWalls
+} from './mapBase.js';
 
 export const STUNT_CIRCUIT_MAP = createStandardMapConfig({
   id: 'lowpoly',
-  name: 'Stunt Circuit',
-  tag: 'STUNT CIRCUIT',
-  file: '/low_poly_race_track.glb',
-  scale: 4.0,
-  laneSpread: 2.0,
-  gridFirstBack: 10.2,
-  gridRowStep: 7.4,
-  speedScale: 0.48,
-  accelScale: 0.60,
-  maxCorridorWidth: 8.2,
-  offtrackWallDist: 6.6,
-  points: EXTRACTED_TRACK_PATHS.low_poly.pts,
+  name: 'Oasis Circuit',
+  tag: 'OASIS CIRCUIT',
+  file: '/map_xs02.glb',
+  scale: 54,
+  laneSpread: 2.2,
+  gridFirstBack: 5.8,
+  gridRowStep: 4.8,
+  bucketCellSize: 180,
+  isPointToPoint: false,
+  speedScale: 0.42,
+  accelScale: 0.50,
+  maxCorridorWidth: 16.5,
+  getMaxCorridorWidth(index) {
+    // Prevent cutting across the unfenced grass hairpin divider around idx 159..169
+    if (index >= 159 && index <= 169) return 9.5;
+    return 16.5;
+  },
+  offtrackWallDist: 16.0,
+  points: rotateLoopPoints(EXTRACTED_TRACK_PATHS.map_xs02.pts, 171),
   hasGantryLights: false,
   autoBoundaryWalls: true,
-  boundarySourceNodes: BOUNDARY_NODES,
-  boundaryMinTangentDot: 0.72,
-  boundaryMinCenterDist: 5.6,
-  hideNodeCleanPrefixes: ['car1', 'car2', 'car3', 'car4', 'car5', 'car6', 'wheelcar6', 'wheelcar001', 'wheelcar002', 'wheelcar003', 'wheelcar004', 'wheelcar005'],
-  roadNodeExact: ROAD_NODES,
-  offtrackNodeExact: OFFTRACK_NODES,
-  wallNodeExact: WALL_NODES,
-  skipBoundaryEdge(mx, my, mz) {
-    // Keep the mid-air stunt jump ramp opening unblocked
-    return mx > -29 && mx < 12 && mz > 18 && mz < 33 && my > 3.5;
+  boundarySourceMats: ['road_xs_001__0'],
+  boundaryMinTangentDot: 0.62,
+  boundaryMinCenterDist: 7.4,
+  buildBoundaryWalls(boundaryEntries, trackProgress) {
+    // Only extrude invisible cliff guardrails on high elevated bridge sections (y >= 3.5),
+    // leaving flat ground free to hit the actual visual walls/fences and keeping the jump open.
+    return buildTangentFilteredBoundaryWalls(boundaryEntries, trackProgress, {
+      minTangentDot: this.boundaryMinTangentDot ?? 0.62,
+      minCenterDist: this.boundaryMinCenterDist ?? 7.4,
+      maxYDelta: 5.5,
+      skipEdge(mx, my, mz) {
+        // Keep the bridge jump takeoff/landing zone completely open
+        if (mx < -24 && mz > -136 && mz < -108) return true;
+        // Keep cliff guardrails on elevated sections AND hairpin divider (mx > 32, mz > 62)
+        if (my >= 3.5) return false;
+        if (mx > 32 && mz > 62) return false;
+        return true;
+      }
+    });
   },
-  classifyObject(objName) {
-    if (WALL_NODES.includes(objName)) return 'wall';
-    if (ROAD_NODES.includes(objName)) return 'road';
-    if (OFFTRACK_NODES.includes(objName)) return 'offtrack';
+  hideNodeCleanPrefixes: ['minimaproad', 'daoju02'],
+  hideMatPatterns: ['minimap', 'sky_xs02', 'map_daoju'],
+  collisionOnlyMats: ['road_xs_001__0'],
+  roadPatterns: ['road_xs_001__0', 'road_xs02_06', 'road_xs_03'],
+  curbPatterns: ['road_xs02_07'],
+  offtrackPatterns: ['xs02_08', 'xs02_11', 'xs02_water'],
+  wallPatterns: ['xs02_02', 'xs02_03', 'xs02_04', 'xs02_05', 'xs02_09', 'xs02_10'],
+  classifyObject(objName, matName) {
+    const o = (objName || '').toLowerCase();
+    const m = (matName || '').toLowerCase();
+    if (o.startsWith('daoju_')) return 'visual';
+    // Only actual road_xs_* meshes / road textures form drivable asphalt
+    if (o.startsWith('road_xs_')) return 'road';
+    if (m.includes('road_xs_001') || m.includes('road_xs02_06') || m.includes('road_xs_03')) return 'road';
+    if (o.startsWith('polysurface103862') || matchesAny(m, this.curbPatterns)) return 'curb';
+    if (matchesAny(m, this.offtrackPatterns)) return 'offtrack';
+    if (matchesAny(m, this.wallPatterns)) return 'wall';
     return 'visual';
   },
   environment: {
-    skyColor: 0x8bc7f5,
-    fogNear: 190,
-    fogFar: 580,
-    sunIntensity: 1.5
+    skyColor: 0xa0dcff,
+    fogNear: 240,
+    fogFar: 720,
+    sunIntensity: 1.65
   }
 });

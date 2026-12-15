@@ -4,14 +4,21 @@ import path from 'path';
 
 function serveRootAssets() {
   const assetFiles = new Set([
-    '/cartoon_car.glb',
     '/cartoon_sports_car.glb',
     '/3d_awesome_cartoon_car.glb',
+    '/fennec_-_rocket_league_car.glb',
+    '/cyberpunk_car.glb',
+    '/modern_cartoon_sports_car.glb',
+    '/car.glb',
     '/race_track.glb',
-    '/city_speedway_v2.glb',
-    '/low_poly_race_track.glb',
+    '/map_slsg.glb',
+    '/map_xs02.glb',
     '/map_hd.glb',
-    '/map_njxz.glb'
+    '/map_njxz.glb',
+    '/super_mario_box.glb',
+    '/ultrakill_rocket_launcher_remake_fixed_fan_art.glb',
+    '/snow_conversor_snowball_launcher.glb',
+    '/energy_gun.glb'
   ]);
   const attachMiddleware = (middlewares) => {
     middlewares.use((req, res, next) => {

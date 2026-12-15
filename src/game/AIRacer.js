@@ -42,6 +42,12 @@ export class AIRacer {
     this.flipPitchVel = 0;
     this.upsideDownTimer = 0;
 
+    // Weapon destruction / wreck / freeze state
+    this.destroyed = false;
+    this.destroyTimer = 0;
+    this.frozen = false;
+    this.freezeTimer = 0;
+
     this.resetToGrid();
   }
 
@@ -71,6 +77,12 @@ export class AIRacer {
     this.flipPitch = 0;
     this.flipPitchVel = 0;
     this.upsideDownTimer = 0;
+    this.destroyed = false;
+    this.destroyTimer = 0;
+    this.frozen = false;
+    this.freezeTimer = 0;
+    if (this.car.setWrecked) this.car.setWrecked(false);
+    if (this.car.setFrozen) this.car.setFrozen(false);
     const proj = this.trackProgress.project(this.position, -1);
     this.hintIndex = proj.index;
     this.progress = proj.progress;
@@ -106,9 +118,117 @@ export class AIRacer {
     }
   }
 
+  destroy(dirX = 0, dirZ = 1, weaponId = 'rocket') {
+    if (this.finished || this.destroyed) return false;
+    this.frozen = false;
+    this.freezeTimer = 0;
+    if (this.car.setFrozen) this.car.setFrozen(false);
+    this.destroyed = true;
+    this.destroyTimer = 4.5;
+    if (this.car.setWrecked) this.car.setWrecked(true);
+
+    const len = Math.hypot(dirX, dirZ) || 1;
+    const nx = dirX / len;
+    const nz = dirZ / len;
+    const impulse = weaponId === 'rocket' ? 14 : weaponId === 'energy' ? 12 : 9;
+    this.knockVel.set(nx * impulse, 0, nz * impulse);
+    this.speed *= 0.25;
+    this.airVelY = Math.max(this.airVelY, weaponId === 'rocket' ? 7.5 : 5.8);
+    this.flipRollVel += (Math.random() > 0.5 ? 1 : -1) * (6.2 + Math.random() * 2.5);
+    this.flipPitchVel += (Math.random() - 0.5) * 4.5;
+    this.yawWobble += (Math.random() - 0.5) * 0.9;
+    return true;
+  }
+
+  freeze(duration = 4.5) {
+    if (this.finished || this.destroyed) return false;
+    this.frozen = true;
+    this.freezeTimer = duration;
+    this.speed *= 0.15;
+    this.knockVel.multiplyScalar(0.15);
+    if (this.car.setFrozen) this.car.setFrozen(true);
+    return true;
+  }
+
   step(dt, raceStarted, totalLaps = 3, raceTimeMs = 0) {
     if (!raceStarted) {
       this.syncVisual(dt);
+      return;
+    }
+
+    if (this.frozen) {
+      this.freezeTimer -= dt;
+      this.speed *= Math.exp(-5.5 * dt);
+      this.knockVel.multiplyScalar(Math.exp(-5.5 * dt));
+      this.steerAngle = 0;
+      this.position.x += (Math.sin(this.yaw) * this.speed + this.knockVel.x) * dt;
+      this.position.z += (Math.cos(this.yaw) * this.speed + this.knockVel.z) * dt;
+
+      const fProj = this.trackProgress.project(this.position, this.hintIndex);
+      this.hintIndex = fProj.index;
+      const ground = this.track.sampleGround(this.position.x, Math.max(this.position.y + 2, fProj.roadRefY + 3), this.position.z);
+      if (ground && ground.y >= fProj.roadRefY - 3.0) {
+        this.position.y = THREE.MathUtils.lerp(this.position.y, ground.y, 1 - Math.exp(-16 * dt));
+      }
+      if (this.freezeTimer <= 0) {
+        this.frozen = false;
+        this.freezeTimer = 0;
+        if (this.car.setFrozen) this.car.setFrozen(false);
+      }
+      this.syncVisual(dt, false);
+      return;
+    }
+
+    if (this.destroyed) {
+      this.destroyTimer -= dt;
+      this.speed *= Math.exp(-3.4 * dt);
+      this.knockVel.multiplyScalar(Math.exp(-2.8 * dt));
+      this.position.x += (Math.sin(this.yaw) * this.speed + this.knockVel.x) * dt;
+      this.position.z += (Math.cos(this.yaw) * this.speed + this.knockVel.z) * dt;
+
+      const dProj = this.trackProgress.project(this.position, this.hintIndex);
+      this.hintIndex = dProj.index;
+      if (dProj.distanceFromCenter > 9.5) {
+        const pull = (dProj.distanceFromCenter - 9.5) * 0.5;
+        const dx = dProj.point.x - this.position.x;
+        const dz = dProj.point.z - this.position.z;
+        const dl = Math.hypot(dx, dz) || 1;
+        this.position.x += (dx / dl) * pull;
+        this.position.z += (dz / dl) * pull;
+      }
+
+      if (this.airHeight > 0 || this.airVelY > 0) {
+        this.airVelY -= 22.0 * dt;
+        this.airHeight += this.airVelY * dt;
+        if (this.airHeight <= 0) {
+          this.airHeight = 0;
+          this.airVelY = this.airVelY < -4.0 ? -this.airVelY * 0.25 : 0;
+          this.flipRollVel *= 0.6;
+          this.flipPitchVel *= 0.5;
+        }
+      } else {
+        this.flipRollVel *= Math.exp(-4.0 * dt);
+        this.flipPitchVel *= Math.exp(-5.0 * dt);
+      }
+      this.flipRoll += this.flipRollVel * dt;
+      this.flipPitch += this.flipPitchVel * dt;
+
+      if (this.destroyTimer <= 0) {
+        this.destroyed = false;
+        this.destroyTimer = 0;
+        this.airHeight = 0;
+        this.airVelY = 0;
+        this.flipRoll = 0;
+        this.flipRollVel = 0;
+        this.flipPitch = 0;
+        this.flipPitchVel = 0;
+        this.yawWobble = 0;
+        this.speed = 6;
+        this.yaw = Math.atan2(dProj.tangent.x, dProj.tangent.z);
+        this.position.copy(dProj.point);
+        if (this.car.setWrecked) this.car.setWrecked(false);
+      }
+      this.syncVisual(dt, true);
       return;
     }
 
@@ -226,10 +346,10 @@ export class AIRacer {
     const mapCfg = this.trackProgress?.mapConfig;
     const mapSpeedScale = mapCfg?.speedScale ?? 1.0;
     const curv = this.trackProgress.getLookaheadCurvature(proj.index, 8);
-    const cornerSpeed = THREE.MathUtils.clamp(64 - curv * 58, 18, 62) * this.paceFactor * mapSpeedScale;
+    const cornerSpeed = THREE.MathUtils.clamp(43 - curv * 17, 22, 43) * this.paceFactor * mapSpeedScale;
 
-    const accel = this.speed < cornerSpeed ? 14.5 * this.paceFactor * (mapCfg?.accelScale ?? 1.0) : -24.0;
-    this.speed = THREE.MathUtils.clamp(this.speed + accel * dt, 0, 64 * this.paceFactor * mapSpeedScale);
+    const accel = this.speed < cornerSpeed ? 15.0 * this.paceFactor * (mapCfg?.accelScale ?? 1.0) : -24.0;
+    this.speed = THREE.MathUtils.clamp(this.speed + accel * dt, 0, 43 * this.paceFactor * mapSpeedScale);
 
     const fx = Math.sin(this.yaw);
     const fz = Math.cos(this.yaw);

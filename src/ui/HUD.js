@@ -28,6 +28,12 @@ export class HUD {
     this.elBrk = document.getElementById('bar-brk');
     this.elWrongWay = document.getElementById('wrong-way');
     this.elLapBanner = document.getElementById('lap-banner');
+    this.elWeaponPanel = document.getElementById('weapon-panel');
+    this.elWeaponIcon = document.getElementById('weapon-icon');
+    this.elWeaponName = document.getElementById('weapon-name');
+    this.elWeaponAmmo = document.getElementById('weapon-ammo');
+    this.elWeaponKills = document.getElementById('weapon-kills');
+    this.elTouchFire = document.getElementById('t-fire');
     this.elStartLights = document.getElementById('start-lights');
     this.elLightsText = document.getElementById('lights-text');
     this.lightPods = Array.from(document.querySelectorAll('#start-lights .light-pod'));
@@ -42,6 +48,7 @@ export class HUD {
     this.elTrackTag = document.querySelector('.track-tag');
     this.bannerTimer = 0;
     this._minimapFrame = 0;
+    this._cache = {};
 
     this.trackBg = document.createElement('canvas');
     this.trackBg.width = this.minimap.width;
@@ -139,40 +146,103 @@ export class HUD {
     wrongWay,
     playerPos,
     aiCars,
-    fps
+    fps,
+    weapon,
+    kills = 0,
+    lootboxes = []
   }) {
-    this.elSpeed.textContent = speedKmh;
-    this.elGear.textContent = gear === -1 ? 'R' : gear === 0 ? 'N' : String(gear);
-    this.elRpmFill.style.width = `${Math.min(100, (rpm / 7400) * 100).toFixed(1)}%`;
-    this.elThr.style.width = throttle ? '100%' : '0%';
-    this.elBrk.style.width = brake ? '100%' : '0%';
+    if (this._cache.speed !== speedKmh) {
+      this._cache.speed = speedKmh;
+      this.elSpeed.textContent = speedKmh;
+    }
+    const gearText = gear === -1 ? 'R' : gear === 0 ? 'N' : String(gear);
+    if (this._cache.gear !== gearText) {
+      this._cache.gear = gearText;
+      this.elGear.textContent = gearText;
+    }
+    const rpmPct = `${Math.min(100, (rpm / 7400) * 100).toFixed(0)}%`;
+    if (this._cache.rpmPct !== rpmPct) {
+      this._cache.rpmPct = rpmPct;
+      this.elRpmFill.style.width = rpmPct;
+    }
+    const thrW = throttle ? '100%' : '0%';
+    if (this._cache.thrW !== thrW) {
+      this._cache.thrW = thrW;
+      this.elThr.style.width = thrW;
+    }
+    const brkW = brake ? '100%' : '0%';
+    if (this._cache.brkW !== brkW) {
+      this._cache.brkW = brkW;
+      this.elBrk.style.width = brkW;
+    }
 
-    this.elSurface.textContent =
-      surface === SURFACE.ROAD ? 'TARMAC' : surface === SURFACE.CURB ? 'KERB' : 'GRAVEL / GRASS';
-    if (this.elFps && fps !== undefined) this.elFps.textContent = String(fps);
+    const surfText = surface === SURFACE.ROAD ? 'TARMAC' : surface === SURFACE.CURB ? 'KERB' : 'GRAVEL / GRASS';
+    if (this._cache.surfText !== surfText) {
+      this._cache.surfText = surfText;
+      this.elSurface.textContent = surfText;
+    }
+    if (this.elFps && fps !== undefined && this._cache.fps !== fps) {
+      this._cache.fps = fps;
+      this.elFps.textContent = String(fps);
+    }
 
-    this.elLap.textContent = isRaceMode ? `${Math.min(lap, totalLaps)} / ${totalLaps}` : `${lap}`;
+    const lapText = isRaceMode ? `${Math.min(lap, totalLaps)} / ${totalLaps}` : `${lap}`;
+    if (this._cache.lapText !== lapText) {
+      this._cache.lapText = lapText;
+      this.elLap.textContent = lapText;
+    }
     if (isRaceMode) {
-      this.elPos.textContent = `P${position}/${totalCars}`;
+      const posText = `P${position}/${totalCars}`;
+      if (this._cache.posText !== posText) {
+        this._cache.posText = posText;
+        this.elPos.textContent = posText;
+      }
     }
 
     this.elCurLap.textContent = formatTime(currentLapMs);
-    this.elBestLap.textContent = formatTime(bestLapMs);
-
-    for (let i = 0; i < 3; i++) {
-      this.sectors[i].classList.toggle('done', Boolean(sectorMask & (1 << i)));
+    const bestText = formatTime(bestLapMs);
+    if (this._cache.bestText !== bestText) {
+      this._cache.bestText = bestText;
+      this.elBestLap.textContent = bestText;
     }
 
-    this.elWrongWay.classList.toggle('hidden', !wrongWay);
+    if (this._cache.sectorMask !== sectorMask) {
+      this._cache.sectorMask = sectorMask;
+      for (let i = 0; i < 3; i++) {
+        this.sectors[i].classList.toggle('done', Boolean(sectorMask & (1 << i)));
+      }
+    }
+
+    if (this._cache.wrongWay !== wrongWay) {
+      this._cache.wrongWay = wrongWay;
+      this.elWrongWay.classList.toggle('hidden', !wrongWay);
+    }
+
+    if (this.elWeaponPanel) {
+      if (weapon) {
+        this.elWeaponPanel.classList.remove('hidden');
+        this.elWeaponIcon.textContent = weapon.def.icon;
+        this.elWeaponName.textContent = weapon.def.name;
+        this.elWeaponAmmo.textContent = weapon.ammo > 0 ? `${weapon.ammo}/${weapon.maxAmmo}` : 'FIRING!';
+        if (this.elTouchFire) this.elTouchFire.classList.toggle('hidden', weapon.ammo <= 0);
+      } else {
+        this.elWeaponPanel.classList.add('hidden');
+        if (this.elTouchFire) this.elTouchFire.classList.add('hidden');
+      }
+      if (this.elWeaponKills) {
+        this.elWeaponKills.classList.toggle('hidden', kills <= 0);
+        if (kills > 0) this.elWeaponKills.textContent = `💥 ${kills}`;
+      }
+    }
 
     if (this.bannerTimer > 0) {
       this.bannerTimer -= dt;
       if (this.bannerTimer <= 0) this.elLapBanner.classList.add('hidden');
     }
 
-    this._minimapFrame = (this._minimapFrame + 1) & 1;
+    this._minimapFrame = (this._minimapFrame + 1) & 3;
     if (this._minimapFrame === 0) {
-      this.drawMinimap(playerPos, aiCars);
+      this.drawMinimap(playerPos, aiCars, lootboxes);
     }
   }
 
@@ -183,17 +253,28 @@ export class HUD {
     ];
   }
 
-  drawMinimap(playerPos, aiCars) {
+  drawMinimap(playerPos, aiCars, lootboxes = []) {
     const ctx = this.mctx;
     ctx.clearRect(0, 0, this.minimap.width, this.minimap.height);
     ctx.drawImage(this.trackBg, 0, 0);
 
-    // AI dots
+    // Active ? Lootboxes on minimap
+    for (const lb of lootboxes) {
+      if (!lb.active) continue;
+      const [bx, by] = this.toMap(lb.pos.x, lb.pos.z);
+      ctx.fillStyle = '#facc15';
+      ctx.fillRect(bx - 3.5, by - 3.5, 7, 7);
+      ctx.strokeStyle = '#78350f';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(bx - 3.5, by - 3.5, 7, 7);
+    }
+
+    // AI dots (grey if destroyed, frost-blue if frozen, cyan if active)
     for (const ai of aiCars) {
       const [ax, ay] = this.toMap(ai.position.x, ai.position.z);
       ctx.beginPath();
       ctx.arc(ax, ay, 4.5, 0, Math.PI * 2);
-      ctx.fillStyle = '#38bdf8';
+      ctx.fillStyle = ai.destroyed ? '#64748b' : ai.frozen ? '#bae6fd' : '#38bdf8';
       ctx.fill();
     }
 

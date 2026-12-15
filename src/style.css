@@ -68,11 +68,12 @@ body {
 }
 
 #menu-overlay .menu-card {
-  max-width: 448px;
+  max-width: 492px;
   max-height: calc(100vh - 28px);
   overflow-y: auto;
-  padding: 18px 22px;
-  background: rgba(18, 30, 52, 0.68);
+  scrollbar-width: thin;
+  padding: 16px 20px;
+  background: rgba(16, 26, 46, 0.74);
   border: 3px solid rgba(255, 255, 255, 0.85);
   border-radius: 24px;
   backdrop-filter: none;
@@ -83,28 +84,30 @@ body {
 }
 
 #menu-overlay .game-title {
-  font-size: clamp(24px, 3vw, 33px);
+  font-size: clamp(24px, 2.8vw, 31px);
 }
 
 #menu-overlay .game-subtitle {
   font-size: 12px;
-  margin-top: 4px;
+  line-height: 1.35;
+  margin-top: 3px;
 }
 
 #menu-overlay .segmented button {
   font-size: 11px;
-  padding: 6px 7px;
+  padding: 7px 6px;
+  white-space: nowrap;
 }
 
 #menu-overlay .controls-strip {
   margin-top: 10px;
   padding: 8px 11px;
-  gap: 6px 10px;
+  gap: 5px 10px;
   font-size: 11px;
 }
 
 #menu-overlay .btn-primary {
-  margin-top: 12px;
+  margin-top: 11px;
   padding: 11px 18px;
   font-size: 16px;
 }
@@ -125,7 +128,7 @@ body {
   display: flex;
   gap: 8px;
   flex-wrap: wrap;
-  margin-bottom: 10px;
+  margin-bottom: 8px;
 }
 
 .badge {
@@ -209,19 +212,21 @@ body {
 }
 
 .setup-panel {
-  margin-top: 14px;
+  margin-top: 11px;
 }
 
 .setup-wide {
-  margin-bottom: 10px;
+  margin-bottom: 9px;
 }
 
 .segmented-wrap {
-  flex-wrap: wrap;
+  display: grid !important;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
 }
 
 .segmented-wrap button {
-  min-width: 96px;
+  min-width: 0;
 }
 
 .setup-grid {
@@ -420,25 +425,25 @@ kbd {
 
 .timing-panel {
   position: absolute;
-  top: 14px;
-  left: 14px;
-  padding: 12px 16px;
-  min-width: 240px;
+  top: 16px;
+  left: 16px;
+  padding: 15px 20px;
+  min-width: 290px;
 }
 
 .timing-top {
   display: flex;
   align-items: center;
-  gap: 14px;
-  padding-bottom: 9px;
-  margin-bottom: 7px;
+  gap: 16px;
+  padding-bottom: 10px;
+  margin-bottom: 8px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.16);
 }
 
 .pos-box .label,
 .lap-box .label {
   display: block;
-  font-size: 9.5px;
+  font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.08em;
   color: #cbd5e1;
@@ -447,7 +452,7 @@ kbd {
 
 .pos-box .val {
   font-family: 'Orbitron', sans-serif;
-  font-size: 20px;
+  font-size: 24px;
   font-weight: 900;
   color: #facc15;
   text-shadow: 0 2px 4px rgba(0, 0, 0, 0.85), 0 0 10px rgba(250, 204, 21, 0.35);
@@ -455,7 +460,7 @@ kbd {
 
 .lap-box .val {
   font-family: 'Orbitron', sans-serif;
-  font-size: 19px;
+  font-size: 22px;
   font-weight: 800;
   color: #ffffff;
   text-shadow: 0 2px 4px rgba(0, 0, 0, 0.85);
@@ -464,15 +469,15 @@ kbd {
 .sector-pills {
   margin-left: auto;
   display: flex;
-  gap: 5px;
+  gap: 6px;
 }
 
 .sector {
   font-family: 'Orbitron', sans-serif;
-  font-size: 10px;
+  font-size: 11.5px;
   font-weight: 700;
-  padding: 4px 7px;
-  border-radius: 7px;
+  padding: 5px 9px;
+  border-radius: 8px;
   border: 1px solid transparent;
   background:
     linear-gradient(180deg, rgba(50, 62, 82, 0.82), rgba(22, 30, 44, 0.92)) padding-box,
@@ -502,7 +507,7 @@ kbd {
 }
 
 .time-row .t-label {
-  font-size: 10.5px;
+  font-size: 12px;
   font-weight: 700;
   letter-spacing: 0.04em;
   color: #cbd5e1;
@@ -511,7 +516,7 @@ kbd {
 
 .time-row .t-val {
   font-family: 'Orbitron', sans-serif;
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
   color: #f8fafc;
@@ -525,7 +530,7 @@ kbd {
 
 .time-row.small .t-val {
   font-family: 'Inter', sans-serif;
-  font-size: 11px;
+  font-size: 12.5px;
   font-weight: 700;
   letter-spacing: 0.04em;
   color: #22d3ee;
@@ -535,29 +540,29 @@ kbd {
 /* Top-Right Minimap & Beveled Action Buttons */
 .hud-top-right {
   position: absolute;
-  top: 14px;
-  right: 14px;
+  top: 16px;
+  right: 16px;
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  gap: 8px;
+  gap: 10px;
 }
 
 .minimap-panel {
-  padding: 10px 12px 8px;
+  padding: 12px 14px 10px;
   display: flex;
   flex-direction: column;
   align-items: center;
 }
 
 #minimap-canvas {
-  width: 148px;
-  height: 148px;
+  width: 176px;
+  height: 176px;
 }
 
 .track-tag {
-  margin-top: 2px;
-  font-size: 10.5px;
+  margin-top: 3px;
+  font-size: 12px;
   font-weight: 700;
   letter-spacing: 0.14em;
   color: #cbd5e1;
@@ -566,7 +571,7 @@ kbd {
 
 .hud-actions {
   display: flex;
-  gap: 6px;
+  gap: 8px;
   pointer-events: auto;
 }
 
@@ -577,11 +582,11 @@ kbd {
     linear-gradient(160deg, rgba(255, 255, 255, 0.65) 0%, rgba(148, 163, 184, 0.3) 45%, rgba(34, 211, 238, 0.92) 100%) border-box;
   color: #f8fafc;
   font-family: 'Inter', sans-serif;
-  font-size: 10px;
+  font-size: 11.5px;
   font-weight: 800;
   letter-spacing: 0.04em;
-  padding: 6px 9px;
-  border-radius: 9px;
+  padding: 8px 12px;
+  border-radius: 10px;
   box-shadow:
     inset 0 1px 1px rgba(255, 255, 255, 0.32),
     0 3px 0 rgba(10, 15, 26, 0.92),
@@ -608,15 +613,15 @@ kbd {
 /* Bottom-Right: Glossy 3D Speedometer & Tachometer Cluster */
 .speedo-panel {
   position: absolute;
-  bottom: 16px;
-  right: 16px;
-  padding: 13px 16px;
-  width: 248px;
+  bottom: 18px;
+  right: 18px;
+  padding: 16px 20px;
+  width: 292px;
 }
 
 .rpm-bar-wrap {
   width: 100%;
-  height: 11px;
+  height: 13px;
   border-radius: 999px;
   background: rgba(6, 10, 18, 0.85);
   border: 1.5px solid rgba(255, 255, 255, 0.28);
@@ -624,7 +629,7 @@ kbd {
     inset 0 2px 5px rgba(0, 0, 0, 0.9),
     0 1px 0 rgba(255, 255, 255, 0.14);
   overflow: hidden;
-  margin-bottom: 10px;
+  margin-bottom: 12px;
 }
 
 .rpm-bar-fill {
@@ -643,9 +648,9 @@ kbd {
 }
 
 .gear-circle {
-  width: 58px;
-  height: 54px;
-  border-radius: 13px;
+  width: 68px;
+  height: 64px;
+  border-radius: 14px;
   border: 1.5px solid transparent;
   background:
     linear-gradient(165deg, rgba(52, 66, 90, 0.88), rgba(20, 28, 44, 0.95)) padding-box,
@@ -661,7 +666,7 @@ kbd {
 }
 
 .gear-label {
-  font-size: 9px;
+  font-size: 10.5px;
   font-weight: 800;
   letter-spacing: 0.08em;
   color: #cbd5e1;
@@ -669,7 +674,7 @@ kbd {
 
 #hud-gear {
   font-family: 'Orbitron', sans-serif;
-  font-size: 22px;
+  font-size: 26px;
   font-weight: 900;
   color: #facc15;
   line-height: 1.05;
@@ -682,7 +687,7 @@ kbd {
 
 #hud-speed {
   font-family: 'Orbitron', sans-serif;
-  font-size: 38px;
+  font-size: 46px;
   font-weight: 900;
   font-style: italic;
   line-height: 0.95;
@@ -692,25 +697,25 @@ kbd {
 
 .speed-readout .unit {
   display: block;
-  margin-top: 2px;
-  font-size: 10px;
+  margin-top: 3px;
+  font-size: 11.5px;
   font-weight: 800;
   letter-spacing: 0.1em;
   color: #cbd5e1;
 }
 
 .telemetry-bars {
-  margin-top: 10px;
+  margin-top: 12px;
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 10px;
+  gap: 12px;
 }
 
 .t-bar {
   display: flex;
   align-items: center;
-  gap: 6px;
-  font-size: 10px;
+  gap: 7px;
+  font-size: 11.5px;
   font-weight: 800;
   letter-spacing: 0.04em;
   color: #cbd5e1;
@@ -718,7 +723,7 @@ kbd {
 
 .t-bar div {
   flex: 1;
-  height: 7px;
+  height: 9px;
   background: rgba(6, 10, 18, 0.85);
   border: 1px solid rgba(255, 255, 255, 0.24);
   box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.9);
@@ -783,10 +788,10 @@ kbd {
 
 .lights-text {
   font-family: 'Orbitron', 'Inter', sans-serif;
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 800;
   letter-spacing: 0.08em;
-  padding: 9px 24px;
+  padding: 11px 28px;
   border-radius: 999px;
   border: 2px solid transparent;
   background:
@@ -830,10 +835,10 @@ kbd {
   left: 50%;
   transform: translateX(-50%);
   font-family: 'Orbitron', sans-serif;
-  font-size: 16px;
+  font-size: 18px;
   font-weight: 900;
   letter-spacing: 0.08em;
-  padding: 10px 24px;
+  padding: 12px 28px;
   border-radius: 999px;
   border: 2px solid transparent;
   background:
@@ -852,10 +857,10 @@ kbd {
   left: 50%;
   transform: translateX(-50%);
   font-family: 'Orbitron', sans-serif;
-  font-size: 16px;
+  font-size: 18px;
   font-weight: 800;
   letter-spacing: 0.08em;
-  padding: 10px 24px;
+  padding: 12px 28px;
   border-radius: 999px;
   border: 2px solid transparent;
   background:
@@ -964,6 +969,92 @@ kbd {
   background:
     linear-gradient(165deg, rgba(220, 38, 38, 0.85), rgba(127, 29, 29, 0.92)) padding-box,
     linear-gradient(145deg, rgba(255, 255, 255, 0.75), rgba(251, 113, 133, 0.95)) border-box;
+}
+
+.touch-controls button.fire {
+  background:
+    linear-gradient(165deg, rgba(245, 158, 11, 0.9), rgba(180, 83, 9, 0.95)) padding-box,
+    linear-gradient(145deg, rgba(255, 255, 255, 0.85), rgba(253, 224, 71, 0.98)) border-box;
+  font-size: 13px;
+}
+
+/* Equipped Roof Weapon HUD Panel (Bottom-Left) */
+.weapon-panel {
+  position: absolute;
+  left: 18px;
+  bottom: 18px;
+  min-width: 295px;
+  padding: 14px 18px;
+  border: 2px solid transparent;
+  background:
+    linear-gradient(165deg, rgba(24, 34, 52, 0.82), rgba(10, 16, 28, 0.9)) padding-box,
+    linear-gradient(145deg, rgba(255, 255, 255, 0.72), rgba(250, 204, 21, 0.95), rgba(249, 115, 22, 0.9)) border-box;
+  box-shadow:
+    inset 0 2px 2px rgba(255, 255, 255, 0.34),
+    0 5px 0 rgba(12, 18, 30, 0.94),
+    0 0 18px rgba(250, 204, 21, 0.38);
+}
+
+.weapon-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.weapon-icon {
+  font-size: 32px;
+  line-height: 1;
+  filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.7));
+}
+
+.weapon-info {
+  flex: 1;
+}
+
+.weapon-name {
+  font-family: 'Orbitron', sans-serif;
+  font-size: 14px;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  color: #fde047;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
+}
+
+.weapon-sub {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 4px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #e2e8f0;
+}
+
+.weapon-sub strong {
+  font-family: 'Orbitron', sans-serif;
+  color: #67e8f9;
+  font-size: 15px;
+}
+
+.weapon-hint {
+  font-size: 11.5px;
+  padding: 3px 8px;
+  border-radius: 7px;
+  background: rgba(250, 204, 21, 0.16);
+  border: 1px solid rgba(250, 204, 21, 0.45);
+  color: #fef08a;
+}
+
+.weapon-kills {
+  font-family: 'Orbitron', sans-serif;
+  font-size: 15px;
+  font-weight: 900;
+  color: #fca5a5;
+  padding: 5px 10px;
+  border-radius: 10px;
+  background: rgba(220, 38, 38, 0.25);
+  border: 1px solid rgba(248, 113, 113, 0.55);
 }
 
 /* =====================================================================
