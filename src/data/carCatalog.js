@@ -16,8 +16,10 @@ export const CAR_CATALOG = [
     hideAiMats: ['dash', 'grill'],
     rearLightMat: 'rear_lights',
     decimateCell: 0.014,
-    exhaustRatioX: 0.34,
-    exhaustY: 0.23
+    exhaustTips: [
+      [0.255, -0.43, -1.59],
+      [-0.255, -0.43, -1.59]
+    ]
   },
   {
     id: 'cartoon_sports',
@@ -33,8 +35,12 @@ export const CAR_CATALOG = [
     rearLightMat: 'light',
     decimateCell: 0,
     exhaustNode: 'exeost',
-    exhaustRatioX: 0.30,
-    exhaustY: 0.24
+    exhaustTips: [[0.355, -0.360, -1.582]],
+    exhaustTipYaw: -0.14,
+    brakeLightLenses: [
+      { x: 0.46, y: 0.058, z: -1.524, w: 0.37, h: 0.10 },
+      { x: -0.46, y: 0.058, z: -1.524, w: 0.37, h: 0.10 }
+    ]
   },
   {
     id: 'awesome_jdm',
@@ -56,8 +62,12 @@ export const CAR_CATALOG = [
     rearLightMat: null,
     decimateCell: 0.014,
     exhaustNode: 'exhaust',
-    exhaustRatioX: 0.24,
-    exhaustY: 0.26
+    exhaustTips: [[0.322, -0.377, -1.598]],
+    exhaustTipYaw: -0.14,
+    brakeLightLenses: [
+      { x: 0.46, y: 0.056, z: -1.523, w: 0.39, h: 0.10 },
+      { x: -0.46, y: 0.056, z: -1.523, w: 0.39, h: 0.10 }
+    ]
   }
 ];
 

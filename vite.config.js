@@ -11,7 +11,6 @@ function serveRootAssets() {
     '/city_speedway_v2.glb',
     '/low_poly_race_track.glb',
     '/map_hd.glb',
-    '/map_xsbn_2cs.glb',
     '/map_njxz.glb'
   ]);
   const attachMiddleware = (middlewares) => {
@@ -38,6 +37,16 @@ function serveRootAssets() {
     },
     configurePreviewServer(server) {
       attachMiddleware(server.middlewares);
+    },
+    writeBundle(options) {
+      const outDir = path.resolve(process.cwd(), options.dir || 'dist');
+      for (const rel of assetFiles) {
+        const src = path.resolve(process.cwd(), '.' + rel);
+        const dest = path.resolve(outDir, '.' + rel);
+        if (fs.existsSync(src)) {
+          fs.copyFileSync(src, dest);
+        }
+      }
     }
   };
 }

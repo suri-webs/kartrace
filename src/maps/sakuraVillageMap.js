@@ -1,5 +1,10 @@
 import { EXTRACTED_TRACK_PATHS } from '../data/extractedTrackPaths.js';
-import { createStandardMapConfig, matchesAny } from './mapBase.js';
+import {
+  createStandardMapConfig,
+  matchesAny,
+  buildTangentFilteredBoundaryWalls,
+  buildCombinedBarrierWalls
+} from './mapBase.js';
 
 export const SAKURA_GP_MAP = createStandardMapConfig({
   id: 'njxz',
@@ -12,16 +17,30 @@ export const SAKURA_GP_MAP = createStandardMapConfig({
   gridRowStep: 6.2,
   bucketCellSize: 180,
   isPointToPoint: false,
-  speedScale: 0.47,
-  accelScale: 0.58,
-  maxCorridorWidth: 11.2,
-  offtrackWallDist: 9.2,
+  speedScale: 0.48,
+  accelScale: 0.60,
+  maxCorridorWidth: 8.2,
+  offtrackWallDist: 8.0,
   points: EXTRACTED_TRACK_PATHS.map_njxz.pts,
   hasGantryLights: false,
   autoBoundaryWalls: true,
-  boundarySourceMats: ['road_njxz_001__0'],
+  boundarySourceMats: ['road_njxz_001__0', 'road_njxz_04', 'njxz_08', 'njxz_05'],
   boundaryMinTangentDot: 0.62,
-  boundaryMinCenterDist: 4.8,
+  boundaryMinCenterDist: 7.4,
+  buildBoundaryWalls(boundaryEntries, trackProgress) {
+    const ribbonEntries = boundaryEntries.filter((e) => !e.matName || e.matName.includes('njxz_001'));
+    const barrierEntries = boundaryEntries.filter((e) => e.matName && !e.matName.includes('njxz_001'));
+    const ribbonGeo = buildTangentFilteredBoundaryWalls(ribbonEntries, trackProgress, {
+      minTangentDot: this.boundaryMinTangentDot ?? 0.62,
+      minCenterDist: this.boundaryMinCenterDist ?? 7.4,
+      maxYDelta: 7.5
+    });
+    return buildCombinedBarrierWalls(barrierEntries, trackProgress, {
+      ribbonGeo,
+      minCenterDist: 6.8,
+      maxYDiff: 4.5
+    });
+  },
   hideNodeCleanPrefixes: ['minimaproad'],
   hideMatPatterns: ['minimap', 'sky_njxz'],
   collisionOnlyMats: ['road_njxz_001__0'],

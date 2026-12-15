@@ -37,7 +37,7 @@ export class CameraRig {
     this.initialized = true;
   }
 
-  update({ dt, carPos, yaw, velX = 0, velZ = 0, speedMs, curbRumble, wallImpact }) {
+  update({ dt, carPos, yaw, velX = 0, velZ = 0, speedMs, curbRumble, wallImpact, resolveCameraPos = null }) {
     if (!this.initialized) {
       this.snap(carPos, yaw);
       return;
@@ -88,10 +88,16 @@ export class CameraRig {
       this.smoothPos.copy(this._desiredPos);
       this.smoothLook.copy(this._desiredLook);
     } else {
+      if (resolveCameraPos) {
+        resolveCameraPos(carPos, this._desiredPos);
+      }
       const posAlpha = 1 - Math.exp(-10.5 * dt);
       const lookAlpha = 1 - Math.exp(-7.5 * dt);
       this.smoothPos.lerp(this._desiredPos, posAlpha);
       this.smoothLook.lerp(this._desiredLook, lookAlpha);
+      if (resolveCameraPos) {
+        resolveCameraPos(carPos, this.smoothPos);
+      }
     }
 
     if (wallImpact > 0.1) this.shake = Math.max(this.shake, wallImpact * 0.25);

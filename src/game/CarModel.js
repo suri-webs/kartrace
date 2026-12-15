@@ -6,6 +6,106 @@ import { getCarMeta } from '../data/carCatalog.js';
 const cachedCars = new Map();
 let sharedShadowTex = null;
 let sharedGlassMat = null;
+let sharedFlameTex = null;
+let sharedCoreTex = null;
+let sharedNozzleGlowTex = null;
+let sharedBrakeGlowTex = null;
+
+function getSharedBrakeGlowTexture() {
+  if (sharedBrakeGlowTex) return sharedBrakeGlowTex;
+  const c = document.createElement('canvas');
+  c.width = 64;
+  c.height = 64;
+  const ctx = c.getContext('2d');
+  const g = ctx.createRadialGradient(32, 32, 3, 32, 32, 32);
+  g.addColorStop(0, 'rgba(255, 65, 65, 0.95)');
+  g.addColorStop(0.45, 'rgba(255, 18, 18, 0.55)');
+  g.addColorStop(1, 'rgba(220, 0, 0, 0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 64, 64);
+  sharedBrakeGlowTex = new THREE.CanvasTexture(c);
+  sharedBrakeGlowTex.colorSpace = THREE.SRGBColorSpace;
+  return sharedBrakeGlowTex;
+}
+
+function getSharedFlameTexture() {
+  if (sharedFlameTex) return sharedFlameTex;
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 256;
+  const ctx = c.getContext('2d');
+  ctx.clearRect(0, 0, 128, 256);
+
+  // Soft outer turbulent orange-amber plume (base at top y=12, tip fades smoothly to y=248)
+  const drawLobe = (cx, cy, rx, ry, innerCol, outerCol) => {
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale(rx / 64, ry / 128);
+    const g = ctx.createRadialGradient(0, 0, 2, 0, 0, 128);
+    g.addColorStop(0, innerCol);
+    g.addColorStop(0.45, outerCol);
+    g.addColorStop(1, 'rgba(255,40,0,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(0, 0, 128, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  };
+
+  drawLobe(64, 108, 42, 118, 'rgba(255, 195, 70, 0.92)', 'rgba(255, 75, 0, 0.55)');
+  drawLobe(56, 138, 30, 96, 'rgba(255, 150, 35, 0.78)', 'rgba(255, 50, 0, 0.42)');
+  drawLobe(73, 146, 26, 92, 'rgba(255, 130, 25, 0.72)', 'rgba(235, 40, 0, 0.35)');
+  drawLobe(64, 62, 34, 52, 'rgba(255, 245, 190, 0.95)', 'rgba(255, 130, 20, 0.65)');
+  // Feathered blue-violet combustion collar right at tailpipe exit
+  drawLobe(64, 24, 32, 22, 'rgba(210, 245, 255, 0.92)', 'rgba(85, 175, 255, 0.48)');
+
+  sharedFlameTex = new THREE.CanvasTexture(c);
+  sharedFlameTex.colorSpace = THREE.SRGBColorSpace;
+  return sharedFlameTex;
+}
+
+function getSharedCoreTexture() {
+  if (sharedCoreTex) return sharedCoreTex;
+  const c = document.createElement('canvas');
+  c.width = 96;
+  c.height = 192;
+  const ctx = c.getContext('2d');
+  ctx.clearRect(0, 0, 96, 192);
+  ctx.save();
+  ctx.translate(48, 72);
+  ctx.scale(0.62, 1.35);
+  const g = ctx.createRadialGradient(0, 0, 2, 0, 0, 62);
+  g.addColorStop(0, 'rgba(255, 255, 255, 1.0)');
+  g.addColorStop(0.32, 'rgba(215, 245, 255, 0.92)');
+  g.addColorStop(0.68, 'rgba(110, 195, 255, 0.55)');
+  g.addColorStop(1, 'rgba(70, 130, 255, 0)');
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.arc(0, 0, 62, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+  sharedCoreTex = new THREE.CanvasTexture(c);
+  sharedCoreTex.colorSpace = THREE.SRGBColorSpace;
+  return sharedCoreTex;
+}
+
+function getSharedNozzleGlowTexture() {
+  if (sharedNozzleGlowTex) return sharedNozzleGlowTex;
+  const c = document.createElement('canvas');
+  c.width = 64;
+  c.height = 64;
+  const ctx = c.getContext('2d');
+  const g = ctx.createRadialGradient(32, 32, 2, 32, 32, 32);
+  g.addColorStop(0, 'rgba(255, 248, 220, 0.98)');
+  g.addColorStop(0.35, 'rgba(255, 155, 45, 0.72)');
+  g.addColorStop(0.7, 'rgba(255, 70, 0, 0.25)');
+  g.addColorStop(1, 'rgba(255, 40, 0, 0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 64, 64);
+  sharedNozzleGlowTex = new THREE.CanvasTexture(c);
+  sharedNozzleGlowTex.colorSpace = THREE.SRGBColorSpace;
+  return sharedNozzleGlowTex;
+}
 
 function getSharedShadowTexture() {
   if (sharedShadowTex) return sharedShadowTex;
@@ -328,7 +428,6 @@ export function createCarInstance({ carId = 'cartoon_coupe', liveryColor = null,
   let flNode = null;
   let frNode = null;
   const wheelMeshesQuad = [];
-  let exhaustNodeObj = null;
 
   model.traverse((obj) => {
     const cleanName = (obj.name || '').replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
@@ -339,10 +438,6 @@ export function createCarInstance({ carId = 'cartoon_coupe', liveryColor = null,
       if (cleanName === 'frontleftwheel14') flNode = obj;
       if (cleanName === 'frontrightwheel16') frNode = obj;
       if (cleanName === 'rearwheels58') rearAxleNode = obj;
-    }
-
-    if (meta.exhaustNode && cleanName.includes(meta.exhaustNode)) {
-      exhaustNodeObj = obj;
     }
 
     if (!obj.isMesh) return;
@@ -407,41 +502,32 @@ export function createCarInstance({ carId = 'cartoon_coupe', liveryColor = null,
   shadowPlane.position.y = 0.03;
   carRoot.add(shadowPlane);
 
-  // Measure exhaust silencer tip positions in rollPivot space for accurate dual exhaust fire!
-  let exhaustYLocal = (meta.exhaustY ?? 0.24) - halfH;
-  let exhaustZLocal = -halfL - 0.02;
-  let exhaustSpanX = halfW * (meta.exhaustRatioX ?? 0.34);
+  // Realistic volumetric multi-fin exhaust afterburner flames positioned at exact silencer tip(s)
+  const tipCoords =
+    Array.isArray(meta.exhaustTips) && meta.exhaustTips.length
+      ? meta.exhaustTips
+      : [[halfW * (meta.exhaustRatioX ?? 0.34), (meta.exhaustY ?? 0.24) - halfH, -halfL - 0.02]];
 
-  if (exhaustNodeObj) {
-    const exBox = new THREE.Box3();
-    const tmpV = new THREE.Vector3();
-    exhaustNodeObj.traverse((c) => {
-      if (!c.isMesh || !c.geometry) return;
-      const pos = c.geometry.attributes.position;
-      const rel = getRelMat(c);
-      for (let i = 0; i < pos.count; i++) {
-        tmpV.fromBufferAttribute(pos, i).applyMatrix4(rel);
-        exBox.expandByPoint(tmpV);
-      }
-    });
-    if (!exBox.isEmpty()) {
-      exhaustYLocal = (exBox.min.y + exBox.max.y) * 0.5;
-      exhaustZLocal = exBox.min.z - 0.01;
-      exhaustSpanX = Math.max(0.18, Math.min(halfW * 0.5, (exBox.max.x - exBox.min.x) * 0.38));
-    }
-  }
-
-  // Vivid 2-layer Silencer Fire Plumes (Outer bright orange/red + Inner blue-gold jet core)
   const outerFlameMat = new THREE.MeshBasicMaterial({
-    color: 0xff5e00,
+    map: getSharedFlameTexture(),
     transparent: true,
     opacity: 0,
+    side: THREE.DoubleSide,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
     toneMapped: false
   });
   const innerFlameMat = new THREE.MeshBasicMaterial({
-    color: 0x7be0ff,
+    map: getSharedCoreTexture(),
+    transparent: true,
+    opacity: 0,
+    side: THREE.DoubleSide,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    toneMapped: false
+  });
+  const nozzleGlowMat = new THREE.SpriteMaterial({
+    map: getSharedNozzleGlowTexture(),
     transparent: true,
     opacity: 0,
     blending: THREE.AdditiveBlending,
@@ -449,25 +535,89 @@ export function createCarInstance({ carId = 'cartoon_coupe', liveryColor = null,
     toneMapped: false
   });
 
-  const outerGeo = new THREE.ConeGeometry(0.11, 0.72, 10);
-  outerGeo.rotateX(-Math.PI / 2);
-  outerGeo.translate(0, 0, -0.34);
+  // Plane lies along -Z (from z=0 at pipe exit to z=-0.82 backward) and rotates cleanly into 4 intersecting fins
+  const buildStarFlameGeo = (width, length) => {
+    const finGeos = [];
+    for (let i = 0; i < 4; i++) {
+      const p = new THREE.PlaneGeometry(width, length);
+      // Map top of canvas texture (uv.y=1, hot nozzle base) to z~0 at pipe exit and bottom (uv.y=0, faded tip) to z=-length
+      p.rotateX(Math.PI / 2);
+      p.translate(0, 0, -length * 0.48);
+      p.rotateZ((i * Math.PI) / 4);
+      finGeos.push(p);
+    }
+    const merged = new THREE.BufferGeometry();
+    const pos = [];
+    const uv = [];
+    for (const fg of finGeos) {
+      const pa = fg.attributes.position;
+      const ua = fg.attributes.uv;
+      const idx = fg.index;
+      for (let k = 0; k < idx.count; k++) {
+        const vi = idx.getX(k);
+        pos.push(pa.getX(vi), pa.getY(vi), pa.getZ(vi));
+        uv.push(ua.getX(vi), ua.getY(vi));
+      }
+      fg.dispose();
+    }
+    merged.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    merged.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    return merged;
+  };
 
-  const innerGeo = new THREE.ConeGeometry(0.06, 0.48, 8);
-  innerGeo.rotateX(-Math.PI / 2);
-  innerGeo.translate(0, 0, -0.22);
+  const outerGeo = buildStarFlameGeo(0.24, 0.78);
+  const innerGeo = buildStarFlameGeo(0.14, 0.46);
 
-  const makePipeFlame = (xPos) => {
+  const makePipeFlame = (tip) => {
     const g = new THREE.Group();
-    g.position.set(xPos, exhaustYLocal, exhaustZLocal);
+    g.position.set(tip[0], tip[1], tip[2]);
+    if (meta.exhaustTipYaw) g.rotation.y = meta.exhaustTipYaw;
     const outer = new THREE.Mesh(outerGeo, outerFlameMat);
     const inner = new THREE.Mesh(innerGeo, innerFlameMat);
-    g.add(outer, inner);
+    const glow = new THREE.Sprite(nozzleGlowMat);
+    glow.position.set(0, 0, -0.02);
+    glow.scale.set(0.24, 0.24, 1);
+    g.add(outer, inner, glow);
+    g.userData = { outer, inner, glow };
     rollPivot.add(g);
     return g;
   };
 
-  const pipeFlames = [makePipeFlame(exhaustSpanX), makePipeFlame(-exhaustSpanX)];
+  const pipeFlames = tipCoords.map(makePipeFlame);
+
+  // Bright red glowing brake light lenses & halos for every car model
+  let brakeLensMat = null;
+  let brakeHaloMat = null;
+  const brakeLightObjs = [];
+  if (Array.isArray(meta.brakeLightLenses) && meta.brakeLightLenses.length) {
+    brakeLensMat = new THREE.MeshBasicMaterial({
+      color: 0xff2424,
+      transparent: true,
+      opacity: 0,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false
+    });
+    brakeHaloMat = new THREE.SpriteMaterial({
+      map: getSharedBrakeGlowTexture(),
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false
+    });
+    for (const lens of meta.brakeLightLenses) {
+      const strip = new THREE.Mesh(new THREE.PlaneGeometry(lens.w, lens.h), brakeLensMat);
+      strip.rotation.y = Math.PI;
+      strip.position.set(lens.x, lens.y, lens.z);
+      const halo = new THREE.Sprite(brakeHaloMat);
+      halo.position.set(lens.x, lens.y, lens.z - 0.04);
+      halo.scale.set(lens.w * 1.45, lens.h * 3.0, 1);
+      rollPivot.add(strip, halo);
+      brakeLightObjs.push(strip, halo);
+    }
+  }
 
   let wheelSpinAccum = 0;
   let flameTimer = 0;
@@ -524,11 +674,23 @@ export function createCarInstance({ carId = 'cartoon_coupe', liveryColor = null,
       } else {
         rollPivot.rotation.x = THREE.MathUtils.lerp(rollPivot.rotation.x, pitch, 1 - Math.exp(-10 * dt));
         rollPivot.rotation.z = THREE.MathUtils.lerp(rollPivot.rotation.z, roll, 1 - Math.exp(-10 * dt));
-        rollPivot.position.y = THREE.MathUtils.lerp(rollPivot.position.y, halfH, 1 - Math.exp(-16 * dt));
+        const tiltLift =
+          Math.abs(Math.sin(rollPivot.rotation.z)) * halfW * 0.18 +
+          Math.abs(Math.sin(rollPivot.rotation.x)) * halfL * 0.12 +
+          0.025;
+        rollPivot.position.y = THREE.MathUtils.lerp(rollPivot.position.y, halfH + tiltLift, 1 - Math.exp(-16 * dt));
       }
 
-      if (rearLightMat && rearLightMat.emissiveIntensity !== undefined) {
-        rearLightMat.emissiveIntensity = braking ? 3.5 : 0.7;
+      if (rearLightMat) {
+        if (rearLightMat.emissive) rearLightMat.emissive.setHex(0xff1414);
+        if (rearLightMat.emissiveIntensity !== undefined) {
+          rearLightMat.emissiveIntensity = braking ? 4.2 : 0.65;
+        }
+      }
+      if (brakeLensMat && brakeHaloMat) {
+        brakeLensMat.opacity = braking ? 0.92 : 0;
+        brakeHaloMat.opacity = braking ? 0.85 : 0;
+        for (const obj of brakeLightObjs) obj.visible = Boolean(braking);
       }
 
       if (flameTimer > 0) flameTimer = Math.max(0, flameTimer - dt);
@@ -536,18 +698,23 @@ export function createCarInstance({ carId = 'cartoon_coupe', liveryColor = null,
       const fireStrength = Math.max(pulseAlpha, continuousFlame);
 
       if (fireStrength > 0.02) {
-        const flicker = 0.78 + Math.random() * 0.58;
-        outerFlameMat.opacity = Math.min(0.95, fireStrength * 0.95);
-        innerFlameMat.opacity = Math.min(1.0, fireStrength * 1.15);
-        const xy = 0.75 + fireStrength * 0.45;
-        const zLen = (0.6 + fireStrength * 0.85) * flicker;
+        const flicker = 0.72 + Math.random() * 0.58;
+        const pulseW = 0.85 + Math.random() * 0.25;
+        outerFlameMat.opacity = Math.min(0.95, fireStrength * (0.82 + Math.random() * 0.22));
+        innerFlameMat.opacity = Math.min(1.0, fireStrength * (0.9 + Math.random() * 0.25));
+        nozzleGlowMat.opacity = Math.min(0.9, fireStrength * 0.85);
+        const xy = (0.72 + fireStrength * 0.42) * pulseW;
+        const zLen = (0.55 + fireStrength * 0.92) * flicker;
         for (const pf of pipeFlames) {
           pf.visible = true;
           pf.scale.set(xy, xy, zLen);
+          pf.userData.outer.rotation.z += dt * 19.0;
+          pf.userData.inner.rotation.z -= dt * 24.0;
         }
       } else {
         outerFlameMat.opacity = 0;
         innerFlameMat.opacity = 0;
+        nozzleGlowMat.opacity = 0;
         for (const pf of pipeFlames) pf.visible = false;
       }
     }

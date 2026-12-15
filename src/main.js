@@ -804,7 +804,7 @@ function animate(now) {
       steerAngle: playerPhysics.steerAngle,
       pitch: 0,
       roll: 0,
-      braking: input.brake,
+      braking: input.brake || input.handbrake,
       continuousFlame: input.boost ? 0.9 : input.throttle ? 0.45 : 0
     });
     audio.update({ rpm: revRpm, throttle: input.throttle || input.boost, slip: 0, curbRumble: 0, wallImpact: 0 });
@@ -865,7 +865,7 @@ function animate(now) {
       flipPitch: telem.flipPitch,
       flipRoll: telem.flipRoll,
       airHeight: telem.airHeight,
-      braking: playerPhysics.braking,
+      braking: playerPhysics.braking || input.brake || input.handbrake,
       continuousFlame
     });
 
@@ -974,7 +974,8 @@ function animate(now) {
       velZ: playerPhysics.velocity.z,
       speedMs: telem.speedMs,
       curbRumble: telem.curbRumble,
-      wallImpact: telem.wallImpact
+      wallImpact: telem.wallImpact,
+      resolveCameraPos: track?.resolveCameraPos
     });
 
     hud.update({
@@ -1054,7 +1055,8 @@ function animate(now) {
           velZ: playerPhysics.velocity.z,
           speedMs: Math.hypot(playerPhysics.velocity.x, playerPhysics.velocity.z),
           curbRumble: 0,
-          wallImpact: 0
+          wallImpact: 0,
+          resolveCameraPos: track?.resolveCameraPos
         });
       }
       const spdMs = Math.hypot(playerPhysics.velocity.x, playerPhysics.velocity.z);

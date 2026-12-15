@@ -198,13 +198,79 @@ export function buildTangentFilteredBoundaryWalls(entries, trackProgress, opts =
   return wallGeo;
 }
 
+/**
+ * Extracts solid vertical barrier/rock/cliff triangles outside the clear road lane
+ * and merges them with optional tangent-filtered road-edge ribbon walls.
+ */
+export function buildCombinedBarrierWalls(entries, trackProgress, opts = {}) {
+  const minDy = opts.minDy ?? 0.35;
+  const maxNormalY = opts.maxNormalY ?? 0.45;
+  const minCenterDist = opts.minCenterDist ?? 4.8;
+  const maxYDiff = opts.maxYDiff ?? 4.2;
+  const ribbonGeo = opts.ribbonGeo ?? null;
+  const skipTriangle = opts.skipTriangle ?? null;
+
+  const wallVerts = [];
+  if (ribbonGeo) {
+    const rPos = ribbonGeo.attributes.position;
+    for (let i = 0; i < rPos.count; i++) {
+      wallVerts.push(rPos.getX(i), rPos.getY(i), rPos.getZ(i));
+    }
+  }
+
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
+  const e1 = new THREE.Vector3(), e2 = new THREE.Vector3(), nr = new THREE.Vector3();
+  const mid = new THREE.Vector3();
+
+  for (const e of entries) {
+    const g = e.geometry;
+    const posAttr = g.attributes.position;
+    const idx = g.index;
+    const mw = e.matrixWorld;
+    const triCount = idx ? Math.floor(idx.count / 3) : Math.floor(posAttr.count / 3);
+
+    for (let t = 0; t < triCount; t++) {
+      const i0 = idx ? idx.getX(t * 3) : t * 3;
+      const i1 = idx ? idx.getX(t * 3 + 1) : t * 3 + 1;
+      const i2 = idx ? idx.getX(t * 3 + 2) : t * 3 + 2;
+      a.fromBufferAttribute(posAttr, i0).applyMatrix4(mw);
+      b.fromBufferAttribute(posAttr, i1).applyMatrix4(mw);
+      c.fromBufferAttribute(posAttr, i2).applyMatrix4(mw);
+
+      const dy = Math.max(a.y, b.y, c.y) - Math.min(a.y, b.y, c.y);
+      if (dy < minDy) continue;
+
+      e1.subVectors(b, a);
+      e2.subVectors(c, a);
+      nr.crossVectors(e1, e2);
+      const len = nr.length();
+      if (len < 1e-5 || Math.abs(nr.y / len) >= maxNormalY) continue;
+
+      let pr = null;
+      if (trackProgress) {
+        mid.set((a.x + b.x + c.x) / 3, (a.y + b.y + c.y) / 3, (a.z + b.z + c.z) / 3);
+        pr = trackProgress.project(mid, -1);
+        if (pr.distanceFromCenter < minCenterDist && Math.abs(mid.y - pr.roadRefY) < maxYDiff) continue;
+      }
+      if (skipTriangle && skipTriangle({ a, b, c, nr, len, mid, pr })) continue;
+
+      wallVerts.push(a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z);
+    }
+  }
+
+  if (!wallVerts.length) return null;
+  const merged = new THREE.BufferGeometry();
+  merged.setAttribute('position', new THREE.Float32BufferAttribute(wallVerts, 3));
+  return merged;
+}
+
 export function createStandardMapConfig(def) {
   return {
     isPointToPoint: false,
     hasGantryLights: false,
     autoBoundaryWalls: false,
-    speedScale: 1.0,
-    accelScale: 1.0,
+    speedScale: 0.48,
+    accelScale: 0.60,
     maxCorridorWidth: 24,
     offtrackWallDist: 0,
     gridLateralOffset: 0,

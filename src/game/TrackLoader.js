@@ -403,7 +403,12 @@ export async function loadRaceTrack(scene, renderer, trackIdOrMeta = 'gp', onPro
       const matchMat = meta.boundarySourceMats && matchesAny(lowerName, meta.boundarySourceMats);
       const matchNode = meta.boundarySourceNodes && meta.boundarySourceNodes.includes(obj.name);
       if (matchMat || matchNode) {
-        boundaryEntries.push({ geometry: obj.geometry, matrixWorld: obj.matrixWorld });
+        boundaryEntries.push({
+          geometry: obj.geometry,
+          matrixWorld: obj.matrixWorld,
+          matName: lowerName,
+          objName: (obj.name || '').toLowerCase()
+        });
       }
     }
 
@@ -530,6 +535,30 @@ export async function loadRaceTrack(scene, renderer, trackIdOrMeta = 'gp', onPro
     return hits[0];
   }
 
+  const camRaycaster = new THREE.Raycaster();
+  camRaycaster.firstHitOnly = true;
+  const _camOrigin = new THREE.Vector3();
+  const _camVec = new THREE.Vector3();
+  const _camMeshes = [wallData.mesh, surfaceData.mesh];
+
+  function resolveCameraPos(carPos, desiredPos) {
+    _camOrigin.set(carPos.x, carPos.y + 0.92, carPos.z);
+    _camVec.subVectors(desiredPos, _camOrigin);
+    const fullDist = _camVec.length();
+    if (fullDist < 1.2) return desiredPos;
+    _camVec.divideScalar(fullDist);
+
+    camRaycaster.set(_camOrigin, _camVec);
+    camRaycaster.near = 0.6;
+    camRaycaster.far = fullDist;
+    const hits = camRaycaster.intersectObjects(_camMeshes, false);
+    if (hits.length && hits[0].distance < fullDist - 0.15) {
+      const safeDist = Math.max(1.15, hits[0].distance - 0.38);
+      desiredPos.copy(_camOrigin).addScaledVector(_camVec, safeDist);
+    }
+    return desiredPos;
+  }
+
   function setGantryLights(stage, go = false) {
     if (!meta.hasGantryLights) return;
     const offColor = 0x1c1e24;
@@ -547,6 +576,7 @@ export async function loadRaceTrack(scene, renderer, trackIdOrMeta = 'gp', onPro
     root: optimizedTrack,
     sampleGround,
     probeWall,
+    resolveCameraPos,
     setGantryLights
   };
   loadedTracksCache.set(meta.id, trackObj);
