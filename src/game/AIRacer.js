@@ -1,0 +1,321 @@
+import * as THREE from 'three';
+
+export class AIRacer {
+  constructor({ id, name, carModel, track, trackProgress, gridSlot, paceFactor, laneOffset }) {
+    this.id = id;
+    this.name = name;
+    this.car = carModel;
+    this.track = track;
+    this.trackProgress = trackProgress;
+    this.gridSlot = gridSlot;
+    this.paceFactor = paceFactor;
+    this.laneOffset = laneOffset;
+
+    this.position = new THREE.Vector3();
+    this.velocity = new THREE.Vector3();
+    this.knockVel = new THREE.Vector3();
+    this.yaw = 0;
+    this.yawWobble = 0;
+    this.speed = 0;
+    this.steerAngle = 0;
+
+    this.lap = 1;
+    this.crossedStartLine = false;
+    this.passedHalfLap = false;
+    this.progress = 0;
+    this.lastProgress = 0;
+    this.hintIndex = 0;
+    this.totalProgress = 0;
+    this.finished = false;
+    this.parked = false;
+    this.finishTimeMs = 0;
+    this.frameCount = gridSlot;
+    this.targetGroundY = 0;
+    this._right = new THREE.Vector3();
+
+    // Crash flip state for AI cars
+    this.airHeight = 0;
+    this.airVelY = 0;
+    this.flipRoll = 0;
+    this.flipRollVel = 0;
+    this.flipPitch = 0;
+    this.flipPitchVel = 0;
+    this.upsideDownTimer = 0;
+
+    this.resetToGrid();
+  }
+
+  resetToGrid() {
+    const pose = this.trackProgress.getGridPose(this.gridSlot);
+    this.position.copy(pose.pos);
+    const ground = this.track.sampleGround(pose.pos.x, pose.pos.y + 4, pose.pos.z);
+    if (ground) {
+      this.position.y = ground.y;
+      this.targetGroundY = ground.y;
+    }
+    this.yaw = pose.yaw;
+    this.yawWobble = 0;
+    this.speed = 0;
+    this.velocity.set(0, 0, 0);
+    this.knockVel.set(0, 0, 0);
+    this.lap = 1;
+    this.crossedStartLine = false;
+    this.passedHalfLap = false;
+    this.finished = false;
+    this.parked = false;
+    this.finishTimeMs = 0;
+    this.airHeight = 0;
+    this.airVelY = 0;
+    this.flipRoll = 0;
+    this.flipRollVel = 0;
+    this.flipPitch = 0;
+    this.flipPitchVel = 0;
+    this.upsideDownTimer = 0;
+    const proj = this.trackProgress.project(this.position, -1);
+    this.hintIndex = proj.index;
+    this.progress = proj.progress;
+    this.lastProgress = proj.progress;
+    this.totalProgress = proj.progress - 1;
+    this.syncVisual(0.016);
+  }
+
+  applyImpact(dirX, dirZ, strength, hitSpeed = 10) {
+    if (this.finished) return;
+    this.knockVel.x += dirX * strength;
+    this.knockVel.z += dirZ * strength;
+    this.speed *= Math.max(0.35, 1 - strength * 0.03);
+    this.yawWobble += (Math.random() > 0.5 ? 1 : -1) * Math.min(0.65, strength * 0.045);
+
+    if (hitSpeed >= 10.0 && this.airHeight < 0.25) {
+      const fx = Math.sin(this.yaw);
+      const fz = Math.cos(this.yaw);
+      const rx = fz;
+      const rz = -fx;
+      const fwdDot = dirX * fx + dirZ * fz;
+      const sideSign = (dirX * rx + dirZ * rz) >= 0 ? 1 : -1;
+      const sev = THREE.MathUtils.clamp((hitSpeed - 10) / 35, 0.2, 1.0);
+
+      this.airVelY = Math.max(this.airVelY, 2.2 + sev * 3.2);
+      if (Math.abs(fwdDot) > 0.65) {
+        this.flipPitchVel += (fwdDot > 0 ? 1 : -1) * (3.2 + sev * 3.5);
+        this.flipRollVel += sideSign * (1.8 + sev * 2.2);
+      } else {
+        this.flipRollVel += sideSign * (3.6 + sev * 4.2);
+        this.flipPitchVel += (Math.random() - 0.5) * 1.4;
+      }
+    }
+  }
+
+  step(dt, raceStarted, totalLaps = 3, raceTimeMs = 0) {
+    if (!raceStarted) {
+      this.syncVisual(dt);
+      return;
+    }
+
+    // If finished all laps, drive smoothly to dedicated parking spot past the finish line & stop!
+    if (this.finished) {
+      if (!this.parked) {
+        const parkProg = this.trackProgress.isPointToPoint
+          ? Math.min(0.995, 0.97 + this.id * 0.006)
+          : 0.025 + this.id * 0.011;
+        const { pos: parkPt, tangent } = this.trackProgress.sampleAtProgress(parkProg);
+        this._right.set(-tangent.z, 0, tangent.x);
+        const sideOffset = this.id % 2 === 0 ? -3.4 : 3.4;
+        const aimX = parkPt.x + this._right.x * sideOffset;
+        const aimZ = parkPt.z + this._right.z * sideOffset;
+
+        const dx = aimX - this.position.x;
+        const dz = aimZ - this.position.z;
+        const dist = Math.hypot(dx, dz);
+
+        if (dist < 1.2) {
+          this.speed = 0;
+          this.velocity.set(0, 0, 0);
+          this.steerAngle = 0;
+          this.parked = true;
+        } else {
+          const desiredYaw = Math.atan2(dx, dz);
+          let yawDiff = desiredYaw - this.yaw;
+          while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+          while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+          this.steerAngle = THREE.MathUtils.clamp(yawDiff * 1.2, -0.45, 0.45);
+          this.yaw += THREE.MathUtils.clamp(yawDiff * 5.0 * dt, -3.0 * dt, 3.0 * dt);
+
+          const targetSpd = Math.min(22, dist * 1.6);
+          const accel = this.speed < targetSpd ? 10 : -24;
+          this.speed = Math.max(0, this.speed + accel * dt);
+          this.position.x += Math.sin(this.yaw) * this.speed * dt;
+          this.position.z += Math.cos(this.yaw) * this.speed * dt;
+          this.velocity.set(Math.sin(this.yaw) * this.speed, 0, Math.cos(this.yaw) * this.speed);
+        }
+
+        const pProj = this.trackProgress.project(this.position, this.hintIndex);
+        this.hintIndex = pProj.index;
+        const ground = this.track.sampleGround(this.position.x, Math.max(this.position.y + 2, pProj.roadRefY + 3), this.position.z);
+        if (ground && ground.y >= pProj.roadRefY - 3.0) {
+          this.position.y = THREE.MathUtils.lerp(this.position.y, ground.y, 1 - Math.exp(-16 * dt));
+        }
+      }
+      this.syncVisual(dt, !this.parked);
+      return;
+    }
+
+    const proj = this.trackProgress.project(this.position, this.hintIndex);
+    this.hintIndex = proj.index;
+
+    if (this.trackProgress.isPointToPoint) {
+      this.crossedStartLine = true;
+      if (proj.progress >= 0.955) {
+        this.finished = true;
+        this.finishTimeMs = raceTimeMs;
+        this.totalProgress = totalLaps + 1;
+        this.syncVisual(dt, true);
+        return;
+      }
+      this.lastProgress = proj.progress;
+      this.progress = proj.progress;
+      this.totalProgress = this.progress;
+    } else {
+      if (this.crossedStartLine && proj.progress > 0.55) {
+        this.passedHalfLap = true;
+      }
+
+      const deltaP = proj.progress - this.lastProgress;
+      if (deltaP < -0.5) {
+        if (!this.crossedStartLine) {
+          this.crossedStartLine = true;
+          this.passedHalfLap = false;
+        } else if (this.passedHalfLap) {
+          this.lap++;
+          this.passedHalfLap = false;
+          if (this.lap > totalLaps) {
+            this.finished = true;
+            this.finishTimeMs = raceTimeMs;
+            this.totalProgress = totalLaps + 1;
+            this.syncVisual(dt, true);
+            return;
+          }
+        }
+      }
+      this.lastProgress = proj.progress;
+      this.progress = proj.progress;
+      this.totalProgress = (this.crossedStartLine ? this.lap - 1 : -1) + this.progress;
+    }
+
+    const lookSteps = Math.max(2, Math.round(this.speed * 0.13));
+    const targetIdx = this.trackProgress.isPointToPoint
+      ? Math.min(this.trackProgress.count - 1, proj.index + lookSteps)
+      : (proj.index + lookSteps) % this.trackProgress.count;
+    const targetPt = this.trackProgress.points[targetIdx];
+    const targetTangent = this.trackProgress.tangents[targetIdx];
+    this._right.set(-targetTangent.z, 0, targetTangent.x);
+
+    const aimX = targetPt.x + this._right.x * this.laneOffset;
+    const aimZ = targetPt.z + this._right.z * this.laneOffset;
+
+    const desiredYaw = Math.atan2(aimX - this.position.x, aimZ - this.position.z);
+    let yawDiff = desiredYaw - this.yaw;
+    while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+    while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+
+    this.steerAngle = THREE.MathUtils.clamp(yawDiff * 1.4, -0.5, 0.5);
+    const maxTurn = 3.2 * dt;
+    this.yaw += THREE.MathUtils.clamp(yawDiff * 5.5 * dt, -maxTurn, maxTurn);
+    this.yawWobble *= Math.exp(-5.0 * dt);
+
+    const mapCfg = this.trackProgress?.mapConfig;
+    const mapSpeedScale = mapCfg?.speedScale ?? 1.0;
+    const curv = this.trackProgress.getLookaheadCurvature(proj.index, 8);
+    const cornerSpeed = THREE.MathUtils.clamp(64 - curv * 58, 18, 62) * this.paceFactor * mapSpeedScale;
+
+    const accel = this.speed < cornerSpeed ? 14.5 * this.paceFactor * (mapCfg?.accelScale ?? 1.0) : -24.0;
+    this.speed = THREE.MathUtils.clamp(this.speed + accel * dt, 0, 64 * this.paceFactor * mapSpeedScale);
+
+    const fx = Math.sin(this.yaw);
+    const fz = Math.cos(this.yaw);
+    this.velocity.set(fx * this.speed + this.knockVel.x, 0, fz * this.speed + this.knockVel.z);
+    this.knockVel.multiplyScalar(Math.exp(-4.5 * dt));
+
+    this.position.x += this.velocity.x * dt;
+    this.position.z += this.velocity.z * dt;
+
+    const afterProj = this.trackProgress.project(this.position, this.hintIndex);
+    const aiCorridor = Math.min(10, mapCfg?.maxCorridorWidth ?? 10);
+    if (afterProj.distanceFromCenter > aiCorridor) {
+      const pull = (afterProj.distanceFromCenter - aiCorridor) * 0.45;
+      const dx = afterProj.point.x - this.position.x;
+      const dz = afterProj.point.z - this.position.z;
+      const dl = Math.hypot(dx, dz) || 1;
+      this.position.x += (dx / dl) * pull;
+      this.position.z += (dz / dl) * pull;
+    }
+
+    this.frameCount++;
+    if (this.frameCount % 2 === 0) {
+      const rayY = Math.max(this.position.y + 2.0, afterProj.roadRefY + 3.0);
+      const ground = this.track.sampleGround(this.position.x, rayY, this.position.z);
+      if (ground && ground.y >= afterProj.roadRefY - 3.0) {
+        this.targetGroundY = ground.y;
+      } else {
+        this.targetGroundY = afterProj.roadRefY;
+      }
+    }
+    this.position.y = THREE.MathUtils.lerp(this.position.y, this.targetGroundY, 1 - Math.exp(-18 * dt));
+
+    // Step AI crash flip / airborne dynamics
+    if (this.airHeight > 0 || this.airVelY > 0) {
+      this.airVelY -= 22.0 * dt;
+      this.airHeight += this.airVelY * dt;
+      if (this.airHeight <= 0) {
+        this.airHeight = 0;
+        this.airVelY = this.airVelY < -4.0 ? -this.airVelY * 0.3 : 0;
+      }
+      this.flipRoll += this.flipRollVel * dt;
+      this.flipPitch += this.flipPitchVel * dt;
+    } else {
+      this.flipRoll += this.flipRollVel * dt;
+      this.flipPitch += this.flipPitchVel * dt;
+      this.flipRollVel *= Math.exp(-4.5 * dt);
+      this.flipPitchVel *= Math.exp(-5.5 * dt);
+
+      while (this.flipRoll > Math.PI) this.flipRoll -= Math.PI * 2;
+      while (this.flipRoll < -Math.PI) this.flipRoll += Math.PI * 2;
+
+      if (Math.abs(this.flipRoll) > 1.2) {
+        this.speed *= Math.exp(-3.0 * dt);
+        this.upsideDownTimer += dt;
+        if (this.upsideDownTimer >= 3.0) {
+          this.flipRoll = THREE.MathUtils.lerp(this.flipRoll, 0, 1 - Math.exp(-7 * dt));
+          this.flipPitch = THREE.MathUtils.lerp(this.flipPitch, 0, 1 - Math.exp(-7 * dt));
+          if (Math.abs(this.flipRoll) < 0.05) {
+            this.flipRoll = 0;
+            this.flipPitch = 0;
+            this.upsideDownTimer = 0;
+          }
+        }
+      } else {
+        this.upsideDownTimer = 0;
+        this.flipRoll = THREE.MathUtils.lerp(this.flipRoll, 0, 1 - Math.exp(-10 * dt));
+        this.flipPitch = THREE.MathUtils.lerp(this.flipPitch, 0, 1 - Math.exp(-10 * dt));
+      }
+    }
+
+    this.syncVisual(dt, accel < -4);
+  }
+
+  syncVisual(dt, braking = false) {
+    this.car.root.position.copy(this.position);
+    this.car.root.rotation.set(0, this.yaw + this.yawWobble, 0);
+    this.car.updateVisuals({
+      dt,
+      speed: this.speed,
+      steerAngle: this.steerAngle,
+      pitch: 0,
+      roll: -this.steerAngle * Math.min(1, this.speed / 35) * 0.04,
+      flipPitch: this.flipPitch,
+      flipRoll: this.flipRoll,
+      airHeight: this.airHeight,
+      braking
+    });
+  }
+}
