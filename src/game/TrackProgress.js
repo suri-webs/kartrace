@@ -57,6 +57,23 @@ export class TrackProgress {
       if (p.z < this.minZ) this.minZ = p.z;
       if (p.z > this.maxZ) this.maxZ = p.z;
     }
+
+    // Ring pools eliminate per-frame Vector3/object GC churn in hot physics & AI loops
+    this._projPoolIdx = 0;
+    this._projPool = Array.from({ length: 8 }, () => ({
+      index: 0,
+      progress: 0,
+      distanceFromCenter: 0,
+      tangent: new THREE.Vector3(),
+      point: new THREE.Vector3(),
+      roadRefY: 0
+    }));
+    this._samplePoolIdx = 0;
+    this._samplePool = Array.from({ length: 8 }, () => ({
+      pos: new THREE.Vector3(),
+      tangent: new THREE.Vector3(),
+      index: 0
+    }));
   }
 
   /**
@@ -119,21 +136,25 @@ export class TrackProgress {
     let alpha = segLenSq > 1e-6 ? ((pos.x - p.x) * segDx + (pos.z - p.z) * segDz) / segLenSq : 0;
     alpha = THREE.MathUtils.clamp(alpha, 0, 1);
 
-    const closestPt = new THREE.Vector3(
+    const slot = this._projPool[this._projPoolIdx];
+    this._projPoolIdx = (this._projPoolIdx + 1) & 7;
+
+    slot.point.set(
       p.x + segDx * alpha,
       THREE.MathUtils.lerp(p.y, pn.y, alpha),
       p.z + segDz * alpha
     );
-    const perpDist = Math.hypot(pos.x - closestPt.x, pos.z - closestPt.z);
+    const perpDist = Math.hypot(pos.x - slot.point.x, pos.z - slot.point.z);
 
-    let tangent = tBase;
     if (segLenSq > 1e-6) {
       const tn = this.tangents[neighborIdx];
-      tangent = new THREE.Vector3(
+      slot.tangent.set(
         THREE.MathUtils.lerp(tBase.x, tn.x, alpha),
         0,
         THREE.MathUtils.lerp(tBase.z, tn.z, alpha)
       ).normalize();
+    } else {
+      slot.tangent.copy(tBase);
     }
 
     const signedSegDist = (roughAlong >= 0 ? 1 : -1) * alpha * Math.sqrt(segLenSq);
@@ -142,14 +163,11 @@ export class TrackProgress {
       ? THREE.MathUtils.clamp(distAlong, 0, this.totalLength)
       : ((distAlong % this.totalLength) + this.totalLength) % this.totalLength;
 
-    return {
-      index: bestIdx,
-      progress: distAlong / this.totalLength,
-      distanceFromCenter: perpDist,
-      tangent,
-      point: closestPt,
-      roadRefY: closestPt.y
-    };
+    slot.index = bestIdx;
+    slot.progress = distAlong / this.totalLength;
+    slot.distanceFromCenter = perpDist;
+    slot.roadRefY = slot.point.y;
+    return slot;
   }
 
   /**
@@ -172,9 +190,12 @@ export class TrackProgress {
     const d1 = !this.isPointToPoint && nextIdx === 0 ? this.totalLength : this.cumDist[nextIdx];
     const alpha = d1 > d0 ? (targetDist - d0) / (d1 - d0) : 0;
 
-    const pos = new THREE.Vector3().lerpVectors(this.points[lo], this.points[nextIdx], alpha);
-    const tangent = new THREE.Vector3().lerpVectors(this.tangents[lo], this.tangents[nextIdx], alpha).normalize();
-    return { pos, tangent, index: lo };
+    const slot = this._samplePool[this._samplePoolIdx];
+    this._samplePoolIdx = (this._samplePoolIdx + 1) & 7;
+    slot.pos.lerpVectors(this.points[lo], this.points[nextIdx], alpha);
+    slot.tangent.lerpVectors(this.tangents[lo], this.tangents[nextIdx], alpha).normalize();
+    slot.index = lo;
+    return slot;
   }
 
   /**
@@ -187,10 +208,11 @@ export class TrackProgress {
     const s = this.isPointToPoint
       ? (28 - slotIndex * 6.5) / this.totalLength
       : 1 - (10 + slotIndex * 7.5) / this.totalLength;
-    const { pos, tangent } = this.sampleAtProgress(s);
+    const sample = this.sampleAtProgress(s);
+    const tangent = sample.tangent.clone();
     const right = new THREE.Vector3(-tangent.z, 0, tangent.x);
     const lateral = slotIndex % 2 === 0 ? -this.laneSpread : this.laneSpread;
-    pos.addScaledVector(right, lateral);
+    const pos = sample.pos.clone().addScaledVector(right, lateral);
     const yaw = Math.atan2(tangent.x, tangent.z);
     return { pos, yaw, tangent };
   }

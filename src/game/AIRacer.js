@@ -1,18 +1,29 @@
 import * as THREE from 'three';
 import { CarPhysics } from './CarPhysics.js';
 import { getCarMeta } from '../data/carCatalog.js';
+import { createRacerGirlInstance } from './RacerGirl.js';
 
 export class AIRacer {
-  constructor({ id, name, carId = 'cartoon_sports', carModel, track, trackProgress, gridSlot, paceFactor, laneOffset }) {
+  constructor({ id, name, carId = 'cartoon_sports', characterId = 'racer_girl', carModel, liveryColor = null, track, trackProgress, gridSlot, paceFactor, laneOffset }) {
     this.id = id;
     this.name = name;
     this.carId = carId;
+    this.characterId = characterId;
     this.car = carModel;
+    this.liveryColor = liveryColor;
     this.track = track;
     this.trackProgress = trackProgress;
     this.gridSlot = gridSlot;
     this.paceFactor = paceFactor;
     this.laneOffset = laneOffset;
+
+    this.girl = createRacerGirlInstance({
+      carModel: this.car,
+      characterId: this.characterId,
+      liveryColor,
+      isPlayer: false,
+      phaseOffset: 0.7 + this.id * 1.15
+    });
 
     this.physics = new CarPhysics({
       track,
@@ -35,11 +46,26 @@ export class AIRacer {
     this.parked = false;
     this.finishTimeMs = 0;
     this.stuckTimer = 0;
+    this.smoothAiSteer = 0;
+    this.prevSignedSpeed = 0;
+    this.prevGear = 1;
+    this.prevDamage = 0;
+    this.prevFrozen = false;
+    this.longAccel = 0;
+    this.lateralG = 0;
+    this.lastCurbRumble = 0;
+    this.lastBumpShock = 0;
+    this._hoodWorldPos = new THREE.Vector3();
+    this._rearContacts = [new THREE.Vector3(), new THREE.Vector3()];
+    this._tireFxAccum = 0;
+    this._lastStepParticles = null;
+    this._lastStepWeapons = null;
 
     // Weapon destruction / wreck / freeze state
     this.destroyed = false;
     this.destroyTimer = 0;
     this.frozen = false;
+    this.girl?.resetEjection?.();
 
     this.resetToGrid();
   }
@@ -128,9 +154,19 @@ export class AIRacer {
     this.parked = false;
     this.finishTimeMs = 0;
     this.stuckTimer = 0;
+    this.smoothAiSteer = 0;
+    this.prevSignedSpeed = 0;
+    this.prevGear = 1;
+    this.prevDamage = 0;
+    this.prevFrozen = false;
+    this.longAccel = 0;
+    this.lateralG = 0;
+    this.lastCurbRumble = 0;
+    this.lastBumpShock = 0;
     this.destroyed = false;
     this.destroyTimer = 0;
     this.frozen = false;
+    this.girl?.resetEjection?.();
     if (this.car.setDamage) this.car.setDamage(0);
     else if (this.car.setWrecked) this.car.setWrecked(false);
     if (this.car.setFrozen) this.car.setFrozen(false);
@@ -151,10 +187,13 @@ export class AIRacer {
     this.physics.velocity.z += nz * strength;
 
     if (hitSpeed >= 8.0 && this.physics.damageCooldown <= 0) {
-      this.physics.damage = Math.min(0.82, this.physics.damage + Math.min(0.38, hitSpeed / 48));
+      this.physics.damage = Math.min(1.0, this.physics.damage + Math.min(0.40, hitSpeed / 46));
       this.physics.damageCooldown = 0.38;
       this.physics.damageRecoveryDelay = 5.0;
-      if (this.car.setDamage) this.car.setDamage(this.physics.damage);
+      if (this.car.setDamage) {
+        this.car.setDamage(this.physics.damage, this._lastStepParticles, this.physics.velocity, this.physics.position.y);
+      }
+      this.prevDamage = this.physics.damage;
     }
 
     if (hitSpeed >= 10.0 && this.physics.airHeight < 0.25) {
@@ -184,13 +223,23 @@ export class AIRacer {
     if (this.car.setFrozen) this.car.setFrozen(false);
 
     this.destroyed = true;
-    this.destroyTimer = 4.5;
+    this.destroyTimer = 6.2;
     if (this.car.setWrecked) this.car.setWrecked(true);
 
     this.physics.applyWeaponHit(dirX, dirZ, weaponId);
     this.physics.damage = 1.0;
+    this.physics.damageRecoveryDelay = 999;
+    this.physics.ejectedTimer = 3.8;
     this.physics.airVelY = Math.max(this.physics.airVelY, weaponId === 'rocket' ? 7.5 : 5.8);
     this.physics.flipRollVel += (Math.random() > 0.5 ? 1 : -1) * (2.5 + Math.random() * 2.5);
+    this.girl?.triggerEjection?.({
+      worldScene: this.car.root.parent,
+      track: this.track,
+      trackProgress: this.trackProgress,
+      dirX,
+      dirZ,
+      carVel: this.physics.velocity
+    });
     return true;
   }
 
@@ -215,7 +264,9 @@ export class AIRacer {
     return this._peerList;
   }
 
-  step(dt, raceStarted, totalLaps = 3, raceTimeMs = 0, allBots = null) {
+  step(dt, raceStarted, totalLaps = 3, raceTimeMs = 0, allBots = null, particles = null, weapons = null) {
+    this._lastStepParticles = particles;
+    this._lastStepWeapons = weapons;
     if (!raceStarted) {
       this.syncVisual(dt, false);
       return;
@@ -223,40 +274,177 @@ export class AIRacer {
 
     const peerBots = this._collectPeerCars(allBots);
 
+    const handleCommonTelem = (telem) => {
+      if (!telem) return;
+      this.longAccel = THREE.MathUtils.clamp((telem.signedSpeedMs - this.prevSignedSpeed) / Math.max(0.005, dt), -22, 22);
+      this.prevSignedSpeed = telem.signedSpeedMs;
+      this.lateralG = THREE.MathUtils.clamp(this.physics.angularVel * telem.speedMs, -22, 22);
+      this.lastCurbRumble = telem.curbRumble || 0;
+      this.lastBumpShock = Math.max(telem.wallImpact || 0, Math.abs(this.physics.landingPitchKick || 0) * 8);
+
+      // Same gear-shift backfire flames & redline exhaust as Player
+      if (telem.gear > this.prevGear && this.prevGear >= 1) {
+        this.car.triggerBackfire?.(0.26);
+      } else if (telem.gear < this.prevGear && telem.rpm > 4500) {
+        this.car.triggerBackfire?.(0.20);
+      }
+      this.prevGear = telem.gear;
+
+      // Same progressive car-part detachment, glass shatter & crash blast + driver ejection as Player
+      if (telem.justCrashedBlast && !this.destroyed) {
+        weapons?._spawnExplosion?.(this.physics.position, { id: 'rocket', colorHex: 0xff5a1f }, true);
+        this.car.setWrecked?.(true, particles, this.physics.velocity, this.physics.position.y);
+        this.destroyed = true;
+        this.destroyTimer = 5.5;
+      }
+      if (telem.justEjected && !this.girl?.isEjected?.()) {
+        this.destroyed = true;
+        this.destroyTimer = Math.max(this.destroyTimer, 5.5);
+        this.girl?.triggerEjection?.({
+          worldScene: this.car.root.parent,
+          track: this.track,
+          trackProgress: this.trackProgress,
+          dirX: telem.justEjected.dirX,
+          dirZ: telem.justEjected.dirZ,
+          carVel: this.physics.velocity,
+          duration: 3.1
+        });
+      }
+      if (telem.justFellHazard && particles) {
+        const spPos = telem.justFellHazard.pos;
+        particles.emit(spPos, 0xe0f2fe, 8, 4.0, {
+          scaleStart: 0.42,
+          scaleEnd: 2.0,
+          upMin: 2.2,
+          upMax: 5.5,
+          gravity: 5.5,
+          maxLife: 0.8,
+          yOffset: 0.2,
+          opacity: 0.68
+        });
+      }
+
+      const dmg = telem.damage || 0;
+      if (Math.abs(dmg - this.prevDamage) >= 0.03 || (dmg === 0 && this.prevDamage !== 0)) {
+        if (this.prevDamage < 0.45 && dmg >= 0.45 && particles) {
+          particles.spawnDebris?.(this.physics.position, 8, 7.0, [0xe0f2fe, 0x93c5fd, 0xffffff], {
+            scaleMin: 0.25,
+            scaleMax: 0.50,
+            upMin: 2.0,
+            upMax: 5.0
+          });
+        }
+        this.prevDamage = dmg;
+        this.car.setDamage?.(dmg, particles, this.physics.velocity, this.physics.position.y);
+      }
+
+      if (particles) {
+        if (telem.wallImpact > 0.16) {
+          const sparkCount = Math.min(12, Math.round(4 + telem.wallImpact * 8));
+          particles.emitSparks?.(this.physics.position, sparkCount, 9.0 + telem.wallImpact * 4, {
+            upMin: 1.6,
+            upMax: 5.5,
+            yOffset: 0.35,
+            posJitter: 0.9,
+            groundY: Math.max(0.03, this.physics.position.y + 0.03),
+            baseVelX: this.physics.velocity.x * 0.25,
+            baseVelZ: this.physics.velocity.z * 0.25
+          });
+        }
+        if (dmg >= 0.35 && Math.random() < (dmg >= 0.80 ? 0.50 : 0.24)) {
+          const hoodPos = this.car.getHoodWorldPos ? this.car.getHoodWorldPos(this._hoodWorldPos) : this.physics.position;
+          const smokeCol = dmg >= 0.60 ? 0x222831 : 0xdce4ee;
+          particles.emit(hoodPos, smokeCol, 1, 1.3, {
+            scaleStart: 0.24,
+            scaleEnd: dmg >= 0.80 ? 1.55 : 1.15,
+            upMin: 0.9,
+            upMax: 2.3,
+            maxLife: 0.72,
+            yOffset: 0.04,
+            posJitter: 0.2,
+            opacity: dmg >= 0.60 ? 0.72 : 0.48,
+            baseVelX: -this.physics.velocity.x * 0.22,
+            baseVelZ: -this.physics.velocity.z * 0.22
+          });
+          if (dmg >= 0.80 && Math.random() < 0.42) {
+            particles.emitFlames?.(hoodPos, 1, 1.1, {
+              colorHex: Math.random() < 0.5 ? 0xff5a1f : 0xffa62b,
+              scaleStart: 0.22,
+              scaleEnd: 0.76,
+              upMin: 1.4,
+              upMax: 3.0,
+              maxLife: 0.25,
+              baseVelX: -this.physics.velocity.x * 0.45,
+              baseVelZ: -this.physics.velocity.z * 0.45
+            });
+          }
+        }
+        if (telem.airHeight < 0.15) {
+          const wantDust = telem.surface === 2 && telem.speedMs > 4.0;
+          const wantDriftSmoke = telem.slip > 0.20 && telem.speedMs > 6.0;
+          if ((wantDust || wantDriftSmoke) && this.car.getTireContactPositions) {
+            this._tireFxAccum += dt;
+            if (this._tireFxAccum >= 0.042) {
+              this._tireFxAccum = 0;
+              this.car.getTireContactPositions(this._rearContacts, true);
+              const col = wantDust ? 0xc6a870 : 0xdce4ee;
+              for (let ti = 0; ti < this._rearContacts.length; ti++) {
+                particles.emit(this._rearContacts[ti], col, 1, 1.1, {
+                  scaleStart: 0.24,
+                  scaleEnd: wantDust ? 1.65 : 1.35,
+                  upMin: 0.6,
+                  upMax: 1.8,
+                  maxLife: 0.55,
+                  yOffset: 0.06,
+                  opacity: wantDust ? 0.46 : 0.36,
+                  baseVelX: -this.physics.velocity.x * 0.18,
+                  baseVelZ: -this.physics.velocity.z * 0.18
+                });
+              }
+            }
+          }
+        }
+      }
+    };
+
     if (this.frozen) {
-      this.physics.step(dt, { throttle: false, brake: false, handbrake: true, steer: 0 }, peerBots);
+      const fTelem = this.physics.step(dt, { throttle: false, brake: false, handbrake: true, steer: 0 }, peerBots);
+      handleCommonTelem(fTelem);
       if (this.physics.frozenTimer <= 0) {
         this.frozen = false;
         if (this.car.setFrozen) this.car.setFrozen(false);
       }
-      this.syncVisual(dt, this.physics.braking);
+      this.syncVisual(dt, this.physics.braking, 0);
       return;
     }
 
     if (this.destroyed) {
       this.destroyTimer -= dt;
-      this.physics.step(dt, { throttle: false, brake: false, handbrake: true, steer: 0 }, peerBots);
+      this.physics.ejectedTimer = Math.max(this.physics.ejectedTimer, 0.25);
+      this.physics.damage = 1.0;
+      this.physics.damageRecoveryDelay = 999;
+      const dTelem = this.physics.step(dt, { throttle: false, brake: false, handbrake: true, steer: 0 }, peerBots);
+      handleCommonTelem(dTelem);
       const dProj = this.trackProgress.project(this.position, this.hintIndex);
       this.hintIndex = dProj.index;
 
-      if (this.destroyTimer <= 0) {
+      if (this.destroyTimer <= 0 && !this.girl?.isEjected?.()) {
         this.destroyed = false;
         this.destroyTimer = 0;
         this.stuckTimer = 0;
+        this.prevDamage = 0;
         const recYaw = Math.atan2(dProj.tangent.x, dProj.tangent.z);
-        this.physics.resetToPose(dProj.point, recYaw);
-        this.physics.damage = 0.25;
-        this.physics.damageRecoveryDelay = 3.0;
-        this.physics.velocity.set(Math.sin(recYaw) * 6, 0, Math.cos(recYaw) * 6);
+        let yawDiff = recYaw - this.physics.yaw;
+        while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+        while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+        const targetYaw = Math.abs(yawDiff) > Math.PI * 0.55 ? recYaw : this.physics.yaw;
+        this.physics.recoverInPlace({ yaw: targetYaw });
+        this.physics.velocity.set(Math.sin(targetYaw) * 5, 0, Math.cos(targetYaw) * 5);
         if (this.car.setWrecked) this.car.setWrecked(false);
-        if (this.car.setDamage) this.car.setDamage(this.physics.damage);
+        if (this.car.setDamage) this.car.setDamage(0);
       }
-      this.syncVisual(dt, true);
+      this.syncVisual(dt, true, 0);
       return;
-    }
-
-    if (this.car.setDamage && this.physics.damage > 0) {
-      this.car.setDamage(this.physics.damage);
     }
 
     // Finished all laps: drive using full CarPhysics to dedicated parking spot & stop cleanly
@@ -349,25 +537,40 @@ export class AIRacer {
     const mapSpeedScale = mapCfg?.speedScale ?? 1.0;
     const curv = this.trackProgress.getLookaheadCurvature(proj.index, 10);
 
-    const lookSteps = Math.max(2, Math.round(Math.max(0, fwdSpd) * 0.14));
-    const targetIdx = this.trackProgress.isPointToPoint
-      ? Math.min(this.trackProgress.count - 1, proj.index + lookSteps)
-      : (proj.index + lookSteps) % this.trackProgress.count;
-    const targetPt = this.trackProgress.points[targetIdx];
-    const tangent = this.trackProgress.tangents[targetIdx];
-    this._right.set(-tangent.z, 0, tangent.x);
+    const lookFloat = THREE.MathUtils.clamp(2.5 + Math.max(0, fwdSpd) * 0.16, 2.5, 11.5);
+    const lookBase = Math.floor(lookFloat);
+    const lookFrac = lookFloat - lookBase;
+    const count = this.trackProgress.count;
+    const idxA = this.trackProgress.isPointToPoint
+      ? Math.min(count - 1, proj.index + lookBase)
+      : (proj.index + lookBase) % count;
+    const idxB = this.trackProgress.isPointToPoint
+      ? Math.min(count - 1, idxA + 1)
+      : (idxA + 1) % count;
+    const ptA = this.trackProgress.points[idxA];
+    const ptB = this.trackProgress.points[idxB];
+    const tanA = this.trackProgress.tangents[idxA];
+    const tanB = this.trackProgress.tangents[idxB];
+    const targetX = ptA.x + (ptB.x - ptA.x) * lookFrac;
+    const targetZ = ptA.z + (ptB.z - ptA.z) * lookFrac;
+    const tx = tanA.x + (tanB.x - tanA.x) * lookFrac;
+    const tz = tanA.z + (tanB.z - tanA.z) * lookFrac;
+    const tLen = Math.hypot(tx, tz) || 1;
+    this._right.set(-(tz / tLen), 0, tx / tLen);
 
     const lanePull = this.laneOffset * (1 - Math.min(0.65, curv * 1.1));
-    const aimX = targetPt.x + this._right.x * lanePull;
-    const aimZ = targetPt.z + this._right.z * lanePull;
+    const aimX = targetX + this._right.x * lanePull;
+    const aimZ = targetZ + this._right.z * lanePull;
 
     const desiredYaw = Math.atan2(aimX - this.position.x, aimZ - this.position.z);
     let yawDiff = desiredYaw - this.physics.yaw;
     while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
     while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
 
-    // Proportional steering + yaw-rate damping so bicycle tire physics tracks smoothly without snaking
-    const steer = THREE.MathUtils.clamp((yawDiff - this.physics.angularVel * 0.12) / 0.42, -1, 1);
+    // Continuous smooth proportional steering + yaw damping prevents AI snaking left/right
+    const rawSteer = THREE.MathUtils.clamp((yawDiff - this.physics.angularVel * 0.20) / 0.56, -1, 1);
+    this.smoothAiSteer = THREE.MathUtils.lerp(this.smoothAiSteer || 0, rawSteer, 1 - Math.exp(-8.5 * dt));
+    const steer = this.smoothAiSteer;
 
     // Calibrated corner speed matching player CarPhysics top speed (53.6 * speedScale * paceScale)
     const cornerSpeed = THREE.MathUtils.clamp(51 - curv * 24, 18, 52) * this.paceFactor * mapSpeedScale;
@@ -402,6 +605,8 @@ export class AIRacer {
       peerBots
     );
 
+    handleCommonTelem(telem);
+
     // Recovery rescue only if pinned motionless against a barrier for > 2.0s
     const moveSpd = Math.hypot(this.physics.velocity.x, this.physics.velocity.z);
     if (moveSpd < 1.6 && Math.abs(this.physics.flipRoll) < 0.8) {
@@ -417,10 +622,13 @@ export class AIRacer {
       this.stuckTimer = 0;
     }
 
-    this.syncVisual(dt, telem.braking);
+    const redlineFlame = throttleAmount > 0.3 && telem.rpm > 6100
+      ? THREE.MathUtils.clamp((telem.rpm - 6000) / 1400, 0.25, 0.65)
+      : 0;
+    this.syncVisual(dt, telem.braking, redlineFlame);
   }
 
-  syncVisual(dt, braking = false) {
+  syncVisual(dt, braking = false, continuousFlame = 0) {
     this.car.root.position.copy(this.physics.position);
     this.car.root.rotation.set(0, this.physics.yaw, 0);
     this.car.updateVisuals({
@@ -432,7 +640,25 @@ export class AIRacer {
       flipPitch: this.physics.flipPitch,
       flipRoll: this.physics.flipRoll,
       airHeight: this.physics.airHeight,
-      braking
+      braking,
+      continuousFlame
+    });
+  }
+
+  updateGirl({ dt, mode = 'seated', walkProgress = 1 } = {}) {
+    if (!this.girl) return;
+    this.girl.setState({
+      dt,
+      mode,
+      walkProgress,
+      steerAngle: this.physics.steerAngle,
+      accelLong: this.longAccel,
+      lateralG: this.lateralG,
+      curbRumble: this.lastCurbRumble,
+      bumpShock: this.lastBumpShock,
+      flipRoll: this.physics.flipRoll,
+      flipPitch: this.physics.flipPitch,
+      airHeight: this.physics.airHeight
     });
   }
 }

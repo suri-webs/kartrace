@@ -19,7 +19,21 @@ function serveRootAssets() {
     '/ultrakill_rocket_launcher_remake_fixed_fan_art.glb',
     '/snow_conversor_snowball_launcher.glb',
     '/energy_gun.glb',
-    '/boot-bg.jpg'
+    '/racer_girl.glb',
+    '/hinata_bikini.glb',
+    '/race_driver.glb',
+    '/boot-bg.jpg',
+    '/ui-hero-car.png',
+    '/ui-settings-gear.png',
+    '/ui-flag-icon.png',
+    '/ui-driver-pro.png',
+    '/ui-driver-hinata.png',
+    '/ui-driver-moto.png',
+    '/ui-map-gp.jpg',
+    '/ui-map-city.jpg',
+    '/ui-map-lowpoly.jpg',
+    '/ui-map-hd.jpg',
+    '/ui-map-njxz.jpg'
   ]);
   const attachMiddleware = (middlewares) => {
     middlewares.use((req, res, next) => {
@@ -35,7 +49,7 @@ function serveRootAssets() {
               : 'model/gltf-binary';
           res.setHeader('Content-Type', contentType);
           res.setHeader('Content-Length', stat.size);
-          res.setHeader('Cache-Control', 'public, max-age=3600');
+          res.setHeader('Cache-Control', 'public, max-age=86400');
           fs.createReadStream(filePath).pipe(res);
           return;
         }

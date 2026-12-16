@@ -220,6 +220,7 @@ export class ParticleFX {
       this.debrisMesh.setColorAt(i, defaultDebrisCol);
       this.debris.push({
         active: false,
+        cleared: true,
         pos: new THREE.Vector3(),
         vel: new THREE.Vector3(),
         rot: new THREE.Euler(),
@@ -261,6 +262,7 @@ export class ParticleFX {
       this.sparkMesh.setColorAt(i, defaultSparkCol);
       this.sparks.push({
         active: false,
+        cleared: true,
         pos: new THREE.Vector3(),
         vel: new THREE.Vector3(),
         groundY: 0,
@@ -322,12 +324,14 @@ export class ParticleFX {
   spawnDebris(originPos, count = 12, speedSpread = 9.0, palette = null, { upMin = 4.0, upMax = 10.5, scaleMin = 0.65, scaleMax = 1.45, groundY = null, yOffset = 0.3, yJitter = 0.5, posJitter = 0.6, baseVelX = 0, baseVelZ = 0, radialSpread = true } = {}) {
     const colors = palette && palette.length ? palette : [0x1e293b, 0x475569, 0x94a3b8, 0xf97316, 0xfacc15];
     const floorY = groundY ?? Math.max(0.02, originPos.y - 0.15);
+    const sampledCenterGroundY = this._sampleFloorY(originPos.x, originPos.y + yOffset, originPos.z, floorY);
     this.debrisMesh.visible = true;
     for (let i = 0; i < count; i++) {
       const idx = this.debrisCursor;
       this.debrisCursor = (this.debrisCursor + 1) % this.debrisCount;
       const d = this.debris[idx];
       d.active = true;
+      d.cleared = false;
       d.life = 0;
       d.maxLife = 1.1 + Math.random() * 0.85;
       d.scale = scaleMin + Math.random() * (scaleMax - scaleMin);
@@ -338,7 +342,7 @@ export class ParticleFX {
         originPos.y + yOffset + Math.random() * yJitter,
         originPos.z + (Math.random() - 0.5) * posJitter
       );
-      d.groundY = this._sampleFloorY(d.pos.x, d.pos.y, d.pos.z, floorY) + 0.03 * d.scale;
+      d.groundY = sampledCenterGroundY + 0.03 * d.scale;
       let vx;
       let vz;
       if (radialSpread) {
@@ -466,6 +470,7 @@ export class ParticleFX {
       this.sparkCursor = (this.sparkCursor + 1) % this.sparkCount;
       const s = this.sparks[idx];
       s.active = true;
+      s.cleared = false;
       s.life = 0;
       s.maxLife = maxLifeBase + Math.random() * 0.22;
       s.groundY = floorY;
@@ -811,12 +816,16 @@ export class ParticleFX {
       for (let i = 0; i < this.sparkCount; i++) {
         const s = this.sparks[i];
         if (!s.active) {
-          this.sparkMesh.setMatrixAt(i, this._zeroScaleMatrix);
+          if (!s.cleared) {
+            s.cleared = true;
+            this.sparkMesh.setMatrixAt(i, this._zeroScaleMatrix);
+          }
           continue;
         }
         s.life += dt;
         if (s.life >= s.maxLife) {
           s.active = false;
+          s.cleared = true;
           this.sparkMesh.setMatrixAt(i, this._zeroScaleMatrix);
           continue;
         }
@@ -824,20 +833,16 @@ export class ParticleFX {
         if (!s.settled) {
           s.vel.y -= 22.0 * dt;
           s.pos.addScaledVector(s.vel, dt);
-          if (s.vel.y <= 0) {
-            const floorY = this._sampleFloorY(s.pos.x, s.pos.y, s.pos.z, s.groundY) + 0.03;
-            s.groundY = floorY;
-            if (s.pos.y <= floorY) {
-              s.pos.y = floorY;
-              if (s.bounces < 2 && s.vel.y < -1.5) {
-                s.bounces++;
-                s.vel.y = -s.vel.y * 0.36;
-                s.vel.x *= 0.78;
-                s.vel.z *= 0.78;
-              } else {
-                s.settled = true;
-                s.vel.y = 0;
-              }
+          if (s.vel.y <= 0 && s.pos.y <= s.groundY) {
+            s.pos.y = s.groundY;
+            if (s.bounces < 2 && s.vel.y < -1.5) {
+              s.bounces++;
+              s.vel.y = -s.vel.y * 0.36;
+              s.vel.x *= 0.78;
+              s.vel.z *= 0.78;
+            } else {
+              s.settled = true;
+              s.vel.y = 0;
             }
           }
         } else {
@@ -866,12 +871,16 @@ export class ParticleFX {
       for (let i = 0; i < this.debrisCount; i++) {
         const d = this.debris[i];
         if (!d.active) {
-          this.debrisMesh.setMatrixAt(i, this._zeroScaleMatrix);
+          if (!d.cleared) {
+            d.cleared = true;
+            this.debrisMesh.setMatrixAt(i, this._zeroScaleMatrix);
+          }
           continue;
         }
         d.life += dt;
         if (d.life >= d.maxLife) {
           d.active = false;
+          d.cleared = true;
           this.debrisMesh.setMatrixAt(i, this._zeroScaleMatrix);
           continue;
         }
@@ -879,9 +888,6 @@ export class ParticleFX {
         if (!d.settled) {
           d.vel.y -= 21.0 * dt;
           d.pos.addScaledVector(d.vel, dt);
-          if (d.vel.y <= 0 && d.pos.y <= d.groundY + 0.5) {
-            d.groundY = this._sampleFloorY(d.pos.x, d.pos.y, d.pos.z, d.groundY - 0.03 * d.scale) + 0.03 * d.scale;
-          }
           if (d.vel.y <= 0 && d.pos.y <= d.groundY) {
             d.pos.y = d.groundY;
             if (d.bounces < 2 && d.vel.y < -2.0) {

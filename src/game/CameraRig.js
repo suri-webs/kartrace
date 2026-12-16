@@ -16,6 +16,7 @@ export class CameraRig {
     this._desiredPos = new THREE.Vector3();
     this._desiredLook = new THREE.Vector3();
     this._airCarPos = new THREE.Vector3();
+    this._focusPos = new THREE.Vector3();
     this._clampedPos = new THREE.Vector3();
     this.initialized = false;
     this.shake = 0;
@@ -33,6 +34,42 @@ export class CameraRig {
     this.targetWallZoomFrac = 1;
     this.airCamBlend = 0;
     this.cockpit = { x: 0, y: 0.96, z: -0.24, lookHeight: 0.89 };
+    this._upVec = new THREE.Vector3(0, 1, 0);
+    this._sideAxis = new THREE.Vector3();
+    this._ejectBlend = 0;
+    this._shoulderBlend = 0;
+    this.targetUserYaw = 0;
+    this.targetUserPitch = 0;
+    this.userYawOffset = 0;
+    this.userPitchOffset = 0;
+    this.userZoomOffset = 0;
+    this.manualLookTimer = 0;
+  }
+
+  getControlYaw() {
+    return this.camYaw + this.userYawOffset;
+  }
+
+  getCrosshairRay(outOrigin, outDir) {
+    outOrigin.copy(this.camera.position);
+    this.camera.getWorldDirection(outDir);
+  }
+
+  addMouseDelta() {
+    // Mouse camera control disabled per user request
+  }
+
+  addZoomDelta() {
+    // Mouse wheel camera zoom disabled per user request
+  }
+
+  resetMouseOffsets() {
+    this.targetUserYaw = 0;
+    this.targetUserPitch = 0;
+    this.userYawOffset = 0;
+    this.userPitchOffset = 0;
+    this.userZoomOffset = 0;
+    this.manualLookTimer = 0;
   }
 
   setCockpitConfig(cockpit) {
@@ -71,10 +108,11 @@ export class CameraRig {
     this.camYaw = yaw;
     this.lookYaw = yaw;
     this.airCamBlend = 0;
+    this.resetMouseOffsets();
     this.initialized = true;
   }
 
-  update({ dt, carPos, airHeight = 0, yaw, velX = 0, velZ = 0, speedMs, curbRumble, wallImpact, resolveCameraPos = null }) {
+  update({ dt, carPos, airHeight = 0, yaw, velX = 0, velZ = 0, speedMs, curbRumble, wallImpact, resolveCameraPos = null, humanCam = null }) {
     if (!this.initialized) {
       this.snap(carPos, yaw);
       return;
@@ -83,16 +121,56 @@ export class CameraRig {
     const carFx = Math.sin(yaw);
     const carFz = Math.cos(yaw);
 
-    // Smoothly blend into an elevated 3rd-person stunt-jump angle whenever airborne
-    const airTarget = airHeight > 0.28 ? 1 : 0;
+    // Smoothly blend into an elevated 3rd-person stunt-jump / human-ejection view when airborne or ejected
+    const isEjected = Boolean(humanCam?.isEjectedHuman);
+    const airTarget = (airHeight > 0.28 || isEjected) ? 1 : 0;
     const airRate = airTarget > this.airCamBlend ? 6.0 : 4.0;
     this.airCamBlend = THREE.MathUtils.lerp(this.airCamBlend, airTarget, 1 - Math.exp(-airRate * dt));
+    this._ejectBlend = THREE.MathUtils.lerp(this._ejectBlend, isEjected ? 1 : 0, 1 - Math.exp(-6.5 * dt));
     const useThirdPerson = this.modeIdx < 3 || this.airCamBlend > 0.02;
 
-    // Follow travel trajectory steadily; ignore small steering wiggles so camera never swings with every tap
+    if (isEjected && humanCam?.ejectPhase === 'onfoot') {
+      this.manualLookTimer = Math.max(this.manualLookTimer, 0.5);
+    } else if (this.manualLookTimer > 0) {
+      this.manualLookTimer = Math.max(0, this.manualLookTimer - dt);
+    } else {
+      // Wrap both target & smoothed offset by exact 2*PI multiples so auto-recenter takes shortest path
+      const twoPi = Math.PI * 2;
+      while (this.targetUserYaw > Math.PI) {
+        this.targetUserYaw -= twoPi;
+        this.userYawOffset -= twoPi;
+      }
+      while (this.targetUserYaw < -Math.PI) {
+        this.targetUserYaw += twoPi;
+        this.userYawOffset += twoPi;
+      }
+      const recenterRate = isEjected ? 3.2 : (speedMs > 2.5 ? 2.4 : 0.6);
+      this.targetUserYaw = THREE.MathUtils.lerp(this.targetUserYaw, 0, 1 - Math.exp(-recenterRate * dt));
+      this.targetUserPitch = THREE.MathUtils.lerp(this.targetUserPitch, 0, 1 - Math.exp(-recenterRate * dt));
+    }
+
+    // Real-life silky gimbal inertia smoothing on yaw & pitch
+    const gimbalRate = 11.5;
+    this.userYawOffset = THREE.MathUtils.lerp(this.userYawOffset, this.targetUserYaw, 1 - Math.exp(-gimbalRate * dt));
+    this.userPitchOffset = THREE.MathUtils.lerp(this.userPitchOffset, this.targetUserPitch, 1 - Math.exp(-gimbalRate * dt));
+
+    // Follow travel trajectory steadily; when ejected, frame behind player looking toward car until on foot
     const velDotFwd = velX * carFx + velZ * carFz;
     let targetYaw = this.camYaw;
-    if (useThirdPerson) {
+    if (isEjected && humanCam?.humanWorldPos) {
+      const toCarX = carPos.x - humanCam.humanWorldPos.x;
+      const toCarZ = carPos.z - humanCam.humanWorldPos.z;
+      const toCarDist = Math.hypot(toCarX, toCarZ);
+      const isClimbing = humanCam.ejectPhase === 'climb' || humanCam.ejectPhase === 'waitupright';
+      if (isClimbing || toCarDist < 1.35) {
+        targetYaw = yaw;
+      } else if (humanCam.ejectPhase === 'onfoot') {
+        // Without mouse camera rotation, gently keep player's car framed ahead when far away
+        targetYaw = toCarDist > 2.6 ? Math.atan2(toCarX, toCarZ) : this.camYaw;
+      } else {
+        targetYaw = Math.atan2(toCarX, toCarZ);
+      }
+    } else if (useThirdPerson) {
       if (velDotFwd > 3.5) {
         const velYaw = Math.atan2(velX, velZ);
         let velDelta = velYaw - yaw;
@@ -111,38 +189,42 @@ export class CameraRig {
     while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
     // Calm deadzone (~4.5 deg) so minor steering corrections stay rock-steady; ramps smoothly on real corners
     const turnMag = Math.min(1, Math.max(0, (Math.abs(yawDiff) - 0.08) / 0.50));
-    const yawFollowRate = THREE.MathUtils.lerp(0.85, 2.8, turnMag);
+    const yawFollowRate = isEjected ? 3.2 : THREE.MathUtils.lerp(0.85, 2.8, turnMag);
     this.camYaw += yawDiff * (1 - Math.exp(-yawFollowRate * dt));
 
     // Keep horizon view calmly anchored to camYaw without swinging with car nose twitch
     let bodyOffset = yaw - this.camYaw;
     while (bodyOffset > Math.PI) bodyOffset -= Math.PI * 2;
     while (bodyOffset < -Math.PI) bodyOffset += Math.PI * 2;
-    const desiredLookYaw = this.camYaw + THREE.MathUtils.clamp(bodyOffset, -0.35, 0.35) * 0.10;
+    const desiredLookYaw = isEjected ? this.camYaw : this.camYaw + THREE.MathUtils.clamp(bodyOffset, -0.35, 0.35) * 0.10;
     let lookYawDiff = desiredLookYaw - this.lookYaw;
     while (lookYawDiff > Math.PI) lookYawDiff -= Math.PI * 2;
     while (lookYawDiff < -Math.PI) lookYawDiff += Math.PI * 2;
     this.lookYaw += lookYawDiff * (1 - Math.exp(-4.2 * dt));
 
-    const fx = this.modeIdx === 3 && this.airCamBlend < 0.02 ? carFx : Math.sin(this.camYaw);
-    const fz = this.modeIdx === 3 && this.airCamBlend < 0.02 ? carFz : Math.cos(this.camYaw);
-    const lfx = this.modeIdx === 3 && this.airCamBlend < 0.02 ? carFx : Math.sin(this.lookYaw);
-    const lfz = this.modeIdx === 3 && this.airCamBlend < 0.02 ? carFz : Math.cos(this.lookYaw);
+    const effCamYaw = this.camYaw + this.userYawOffset;
+    const effLookYaw = this.lookYaw + this.userYawOffset;
+    const fx = this.modeIdx === 3 && this.airCamBlend < 0.02 ? Math.sin(yaw + this.userYawOffset) : Math.sin(effCamYaw);
+    const fz = this.modeIdx === 3 && this.airCamBlend < 0.02 ? Math.cos(yaw + this.userYawOffset) : Math.cos(effCamYaw);
+    const lfx = this.modeIdx === 3 && this.airCamBlend < 0.02 ? Math.sin(yaw + this.userYawOffset) : Math.sin(effLookYaw);
+    const lfz = this.modeIdx === 3 && this.airCamBlend < 0.02 ? Math.cos(yaw + this.userYawOffset) : Math.cos(effLookYaw);
 
     const speedRatio = THREE.MathUtils.clamp(speedMs / 70, 0, 1);
     const baseDist = this.modeIdx < 3 ? mode.dist - speedRatio * 0.28 : mode.dist;
     const baseHeight = this.modeIdx < 3 ? mode.height - speedRatio * 0.14 : mode.height;
-    const jumpDist = Math.max(baseDist + 1.8, 6.2);
-    const jumpHeight = Math.max(baseHeight + 1.15, 2.75);
+    const ejectW = this._ejectBlend;
+    const jumpDist = THREE.MathUtils.lerp(Math.max(baseDist + 1.8, 6.2), 3.45, ejectW);
+    const jumpHeight = THREE.MathUtils.lerp(Math.max(baseHeight + 1.15, 2.75), 1.62, ejectW);
     const dynamicDist = THREE.MathUtils.lerp(baseDist, jumpDist, this.airCamBlend);
     const dynamicHeight = THREE.MathUtils.lerp(baseHeight, jumpHeight, this.airCamBlend);
-    const lookAhead = THREE.MathUtils.lerp(mode.lookAhead, 13.5, this.airCamBlend);
-    const lookHeight = THREE.MathUtils.lerp(mode.lookHeight, 0.25, this.airCamBlend);
+    const lookAhead = THREE.MathUtils.lerp(mode.lookAhead, THREE.MathUtils.lerp(13.5, 1.35, ejectW), this.airCamBlend);
+    const lookHeight = THREE.MathUtils.lerp(mode.lookHeight, THREE.MathUtils.lerp(0.25, 0.96, ejectW), this.airCamBlend);
 
     this.smoothDist = THREE.MathUtils.lerp(this.smoothDist, dynamicDist, 1 - Math.exp(-4.5 * dt));
     this.smoothHeight = THREE.MathUtils.lerp(this.smoothHeight, dynamicHeight, 1 - Math.exp(-4.5 * dt));
     this.smoothLookAhead = THREE.MathUtils.lerp(this.smoothLookAhead, lookAhead, 1 - Math.exp(-4.5 * dt));
 
+    this._shoulderBlend = 0;
     const lat = this.airCamBlend > 0.02 ? mode.lateral * (1 - this.airCamBlend) : (mode.lateral || 0);
     const lx = fz;
     const lz = -fx;
@@ -157,46 +239,95 @@ export class CameraRig {
       this.smoothCarY = this._airCarPos.y;
       this.smoothCarZ = carPos.z;
       this.smoothLookY = this._airCarPos.y + c.lookHeight;
-      this.smoothPos.set(
-        this._airCarPos.x + carFx * c.z + clx * c.x,
-        this._airCarPos.y + c.y,
-        this._airCarPos.z + carFz * c.z + clz * c.x
-      );
-      this.smoothLook.set(
-        this._airCarPos.x + carFx * (c.z + mode.lookAhead) + clx * c.x,
-        this._airCarPos.y + c.lookHeight,
-        this._airCarPos.z + carFz * (c.z + mode.lookAhead) + clz * c.x
-      );
+      if (humanCam?.hasRig && !humanCam.isEjectedHuman) {
+        // Real-life human helmet/POV camera rigged straight to the driver inside the cabin (supports mouse look glance)
+        this.smoothPos.copy(humanCam.eyePos);
+        this.smoothLook.copy(humanCam.lookTarget);
+        if (Math.abs(this.userYawOffset) > 0.004 || Math.abs(this.userPitchOffset) > 0.004) {
+          this._desiredLook.subVectors(humanCam.lookTarget, humanCam.eyePos);
+          const distLook = this._desiredLook.length() || 14.0;
+          const baseLookYaw = Math.atan2(this._desiredLook.x, this._desiredLook.z) + this.userYawOffset;
+          const baseLookPitch = THREE.MathUtils.clamp(Math.asin(THREE.MathUtils.clamp(this._desiredLook.y / distLook, -0.9, 0.9)) - this.userPitchOffset * 0.75, -0.5, 0.5);
+          this.smoothLook.set(
+            humanCam.eyePos.x + Math.sin(baseLookYaw) * Math.cos(baseLookPitch) * distLook,
+            humanCam.eyePos.y + Math.sin(baseLookPitch) * distLook,
+            humanCam.eyePos.z + Math.cos(baseLookYaw) * Math.cos(baseLookPitch) * distLook
+          );
+        }
+      } else {
+        this.smoothPos.set(
+          this._airCarPos.x + carFx * c.z + clx * c.x,
+          this._airCarPos.y + c.y,
+          this._airCarPos.z + carFz * c.z + clz * c.x
+        );
+        this.smoothLook.set(
+          this._airCarPos.x + carFx * (c.z + mode.lookAhead) + clx * c.x,
+          this._airCarPos.y + c.lookHeight,
+          this._airCarPos.z + carFz * (c.z + mode.lookAhead) + clz * c.x
+        );
+      }
     } else {
-      // Lock X/Z strictly to carPos so high-speed frame delta variance never causes chase-cam micro-judder;
-      // damp vertical Y & lookHeight cleanly for smooth suspension feel over bumps/ramps.
-      this.smoothCarX = carPos.x;
-      this.smoothCarZ = carPos.z;
-      const yRate = airHeight > 0.25 ? 9.5 : 10.5;
-      this.smoothCarY = THREE.MathUtils.lerp(this.smoothCarY, this._airCarPos.y, 1 - Math.exp(-yRate * dt));
-      this.smoothLookY = THREE.MathUtils.lerp(this.smoothLookY, this._airCarPos.y + lookHeight, 1 - Math.exp(-9.0 * dt));
+      // Focus camera directly onto the fallen/getting-up player while ejected, otherwise lock X/Z to carPos for zero jitter
+      const ejectFocusW = this._ejectBlend;
+      const focusX = ejectFocusW > 0.001 && humanCam?.humanWorldPos
+        ? THREE.MathUtils.lerp(carPos.x, humanCam.humanWorldPos.x, ejectFocusW)
+        : carPos.x;
+      const focusY = ejectFocusW > 0.001 && humanCam?.humanWorldPos
+        ? THREE.MathUtils.lerp(this._airCarPos.y, humanCam.humanWorldPos.y, ejectFocusW)
+        : this._airCarPos.y;
+      const focusZ = ejectFocusW > 0.001 && humanCam?.humanWorldPos
+        ? THREE.MathUtils.lerp(carPos.z, humanCam.humanWorldPos.z, ejectFocusW)
+        : carPos.z;
+
+      this.smoothCarX = focusX;
+      this.smoothCarZ = focusZ;
+      const yRate = isEjected ? 5.2 : (airHeight > 0.25 ? 9.5 : 10.5);
+      this.smoothCarY = THREE.MathUtils.lerp(this.smoothCarY, focusY, 1 - Math.exp(-yRate * dt));
+      this.smoothLookY = THREE.MathUtils.lerp(this.smoothLookY, focusY + lookHeight, 1 - Math.exp(-9.0 * dt));
+
+      // True spherical top-to-bottom third-person over-shoulder orbit rig when ejected on foot
+      const tpPitch = THREE.MathUtils.clamp(0.12 + this.userPitchOffset, -0.92, 1.18);
+      const tpDist = Math.max(1.85, 2.65 + this.userZoomOffset);
+      const tpHoriz = tpDist * Math.cos(tpPitch);
+      const pivotY = this.smoothCarY + 1.50;
+      const tpPosX = this.smoothCarX + lx * lat - fx * tpHoriz;
+      const tpPosY = Math.max(focusY + 0.18, pivotY + tpDist * Math.sin(tpPitch));
+      const tpPosZ = this.smoothCarZ + lz * lat - fz * tpHoriz;
+      const tpLookX = this.smoothCarX + lx * lat + lfx * Math.cos(tpPitch) * 18.0;
+      const tpLookY = pivotY - Math.sin(tpPitch) * 18.0;
+      const tpLookZ = this.smoothCarZ + lz * lat + lfz * Math.cos(tpPitch) * 18.0;
+
+      const orbDist = Math.max(2.1, (this.smoothDist + this.userZoomOffset) * Math.cos(this.userPitchOffset * 0.5));
+      const orbHeight = Math.max(0.45, this.smoothHeight + Math.sin(this.userPitchOffset) * (this.smoothDist + 0.9));
+      const carPosX = this.smoothCarX - fx * orbDist + lx * lat;
+      const carPosY = this.smoothCarY + orbHeight;
+      const carPosZ = this.smoothCarZ - fz * orbDist + lz * lat;
+      const carLookX = this.smoothCarX + lfx * this.smoothLookAhead + lx * lat;
+      const carLookY = this.smoothLookY - Math.sin(this.userPitchOffset) * 7.5;
+      const carLookZ = this.smoothCarZ + lfz * this.smoothLookAhead + lz * lat;
 
       this._desiredPos.set(
-        this.smoothCarX - fx * this.smoothDist + lx * lat,
-        this.smoothCarY + this.smoothHeight,
-        this.smoothCarZ - fz * this.smoothDist + lz * lat
+        THREE.MathUtils.lerp(carPosX, tpPosX, ejectFocusW),
+        THREE.MathUtils.lerp(carPosY, tpPosY, ejectFocusW),
+        THREE.MathUtils.lerp(carPosZ, tpPosZ, ejectFocusW)
       );
       this._desiredLook.set(
-        this.smoothCarX + lfx * this.smoothLookAhead + lx * lat,
-        this.smoothLookY,
-        this.smoothCarZ + lfz * this.smoothLookAhead + lz * lat
+        THREE.MathUtils.lerp(carLookX, tpLookX, ejectFocusW),
+        THREE.MathUtils.lerp(carLookY, tpLookY, ejectFocusW),
+        THREE.MathUtils.lerp(carLookZ, tpLookZ, ejectFocusW)
       );
 
       this.wallCheckFrame = (this.wallCheckFrame + 1) & 1;
+      this._focusPos.set(focusX + lx * lat, focusY + 1.15, focusZ + lz * lat);
       if (resolveCameraPos && this.wallCheckFrame === 0) {
         let nextZoom = 1;
         this._clampedPos.copy(this._desiredPos);
-        resolveCameraPos(this._airCarPos, this._clampedPos);
-        const fullDx = this._desiredPos.x - this._airCarPos.x;
-        const fullDz = this._desiredPos.z - this._airCarPos.z;
+        resolveCameraPos(this._focusPos, this._clampedPos);
+        const fullDx = this._desiredPos.x - this._focusPos.x;
+        const fullDz = this._desiredPos.z - this._focusPos.z;
         const fullHoriz = Math.hypot(fullDx, fullDz);
         if (fullHoriz > 0.5) {
-          const clampHoriz = Math.hypot(this._clampedPos.x - this._airCarPos.x, this._clampedPos.z - this._airCarPos.z);
+          const clampHoriz = Math.hypot(this._clampedPos.x - this._focusPos.x, this._clampedPos.z - this._focusPos.z);
           nextZoom = THREE.MathUtils.clamp(clampHoriz / fullHoriz, 0.25, 1);
         }
         this.targetWallZoomFrac = nextZoom;
@@ -207,9 +338,9 @@ export class CameraRig {
       this.wallZoomFrac = THREE.MathUtils.lerp(this.wallZoomFrac, this.targetWallZoomFrac, 1 - Math.exp(-zoomRate * dt));
 
       this.smoothPos.set(
-        this.smoothCarX + (this._desiredPos.x - this.smoothCarX) * this.wallZoomFrac,
+        this._focusPos.x + (this._desiredPos.x - this._focusPos.x) * this.wallZoomFrac,
         this.smoothCarY + (this._desiredPos.y - this.smoothCarY) * Math.max(0.55, this.wallZoomFrac),
-        this.smoothCarZ + (this._desiredPos.z - this.smoothCarZ) * this.wallZoomFrac
+        this._focusPos.z + (this._desiredPos.z - this._focusPos.z) * this.wallZoomFrac
       );
       this.smoothLook.copy(this._desiredLook);
     }
@@ -222,6 +353,13 @@ export class CameraRig {
     if (this.shake > 0.002) {
       this.camera.position.x += (Math.random() - 0.5) * this.shake;
       this.camera.position.y += (Math.random() - 0.5) * this.shake;
+    }
+    if (this.modeIdx === 3 && this.airCamBlend <= 0.01 && humanCam?.rollTilt) {
+      this._sideAxis.set(carFz, 0, -carFx);
+      this._upVec.set(0, 1, 0).addScaledVector(this._sideAxis, humanCam.rollTilt).normalize();
+      this.camera.up.copy(this._upVec);
+    } else {
+      this.camera.up.set(0, 1, 0);
     }
     this.camera.lookAt(this.smoothLook);
 

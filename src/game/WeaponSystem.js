@@ -573,8 +573,45 @@ export class WeaponSystem {
     this._onExplosion = null;
   }
 
+  warmUpShaders(renderer, camera) {
+    if (!renderer || !camera || !this.scene || this._shadersWarmed) return;
+    this._shadersWarmed = true;
+    try {
+      const dummyGroup = new THREE.Group();
+      dummyGroup.position.set(0, -5000, 0);
+      const mats = [];
+      const addDummy = (geo, mat) => {
+        const m = new THREE.Mesh(geo, mat);
+        m.frustumCulled = false;
+        dummyGroup.add(m);
+        mats.push(mat);
+      };
+      addDummy(this._projGeos.snowball, this._projMats.snowball);
+      addDummy(this._projGeos.energy, this._projMats.energy);
+      addDummy(this._explosionGeo, new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.5, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false }));
+      addDummy(this._shockwaveGeo, new THREE.MeshBasicMaterial({ color: 0xffb347, transparent: true, opacity: 0.5, side: THREE.DoubleSide, depthWrite: false, toneMapped: false }));
+      addDummy(this._shockwaveGeo, new THREE.MeshBasicMaterial({ color: 0x78716c, transparent: true, opacity: 0.4, side: THREE.DoubleSide, depthWrite: false }));
+      addDummy(this._iceSpikeGeo, new THREE.MeshPhongMaterial({ color: 0xe0f2fe, emissive: 0x0ea5e9, emissiveIntensity: 0.45, shininess: 110, flatShading: true, transparent: true, opacity: 0.85, depthWrite: false }));
+      addDummy(this._beamGeo, new THREE.MeshBasicMaterial({ color: 0x22d3ee, transparent: true, opacity: 0.7, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false }));
+      const lineGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 1, 0)]);
+      const lineMat = new THREE.LineBasicMaterial({ color: 0xa5f3fc, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
+      dummyGroup.add(new THREE.Line(lineGeo, lineMat));
+
+      this.scene.add(dummyGroup);
+      renderer.compile(this.scene, camera);
+      this.scene.remove(dummyGroup);
+      lineGeo.dispose();
+      lineMat.dispose();
+      for (const mat of mats) {
+        if (mat !== this._projMats.snowball && mat !== this._projMats.energy) mat.dispose();
+      }
+    } catch {
+      // Ignore in non-WebGL test environments
+    }
+  }
+
   preloadAssets(renderer = null, camera = null) {
-    if (this._preloadStarted) return;
+    if (this._preloadPromise) return this._preloadPromise;
     this._preloadStarted = true;
     const loader = new GLTFLoader();
     loader.setMeshoptDecoder(MeshoptDecoder);
@@ -584,8 +621,7 @@ export class WeaponSystem {
       try {
         const tmp = new THREE.Scene();
         tmp.add(obj);
-        renderer.compile(tmp, camera);
-        tmp.remove(obj);
+        renderer.compileAsync?.(tmp, camera)?.catch?.(() => {});
       } catch {
         // Ignore in headless/test contexts
       }
@@ -596,23 +632,21 @@ export class WeaponSystem {
         loader.load(url, resolve, undefined, reject);
       });
 
-    // Load sequentially (lootbox -> snowball -> rocket -> energy) so real 3D models always appear on live!
-    (async () => {
-      try {
-        const boxGltf = await loadGltf(LOOTBOX_FILE);
-        const { group } = normalizeSceneToGroup(boxGltf.scene, 1.25, 0, 0, {
-          maxTexSize: 256,
-          simplifyMaterials: true
-        });
-        compileWarmup(group);
-        this.lootboxTemplate = group;
-        this._refreshActiveLootboxModels();
-      } catch { }
+    this._preloadPromise = (async () => {
+      const boxTask = (async () => {
+        try {
+          const boxGltf = await loadGltf(LOOTBOX_FILE);
+          const { group } = normalizeSceneToGroup(boxGltf.scene, 1.25, 0, 0, {
+            maxTexSize: 256,
+            simplifyMaterials: true
+          });
+          compileWarmup(group);
+          this.lootboxTemplate = group;
+          this._refreshActiveLootboxModels();
+        } catch { }
+      })();
 
-      const order = { snowball: 0, rocket: 1, energy: 2 };
-      const orderedDefs = [...WEAPON_DEFS].sort((a, b) => (order[a.id] ?? 9) - (order[b.id] ?? 9));
-      for (const def of orderedDefs) {
-        await new Promise((r) => setTimeout(r, 120));
+      const weaponTasks = WEAPON_DEFS.map(async (def) => {
         try {
           const gltf = await loadGltf(def.file);
           if (def.id === 'rocket') {
@@ -635,8 +669,11 @@ export class WeaponSystem {
           this.weaponTemplates.set(def.id, norm);
           this._upgradeFallbackWeapon(def);
         } catch { }
-      }
+      });
+
+      await Promise.all([boxTask, ...weaponTasks]);
     })();
+    return this._preloadPromise;
   }
 
   _renderWeaponThumbnail(def, norm, renderer) {
@@ -1838,8 +1875,13 @@ export class WeaponSystem {
           if (p.def.id === 'snowball' && playerCar?.setFrozen) {
             playerCar.setFrozen(true);
             if (onHitBanner) onHitBanner(`❄️ FROZEN BY ${p.ownerName.toUpperCase()}!`, 2.0);
-          } else if (onHitBanner) {
-            onHitBanner(`💥 HIT BY ${p.ownerName.toUpperCase()}!`, 2.0);
+          } else {
+            if (playerCar?.setWrecked) {
+              playerCar.setWrecked(true, this.particles, p.vel, playerPhysics.position.y);
+            }
+            if (onHitBanner) {
+              onHitBanner(`💥 HIT BY ${p.ownerName.toUpperCase()}!`, 2.0);
+            }
           }
           this._spawnExplosion(playerPhysics.position, p.def, true);
           this.scene.remove(p.mesh);
@@ -1876,6 +1918,14 @@ export class WeaponSystem {
             hitCar.car.setWrecked(true, this.particles, p.vel, hitCar.position.y);
           }
           this._spawnExplosion(hitCar.position, p.def, true);
+          // Point-blank blast wave also blasts the player if they detonate right next to their own car
+          const dPlayer = hitCar.position.distanceTo(playerPhysics.position);
+          if (dPlayer < 4.5 && playerPhysics.applyWeaponHit) {
+            playerPhysics.applyWeaponHit(playerPhysics.position.x - hitCar.position.x, playerPhysics.position.z - hitCar.position.z, p.def.id);
+            if (playerCar?.setWrecked) {
+              playerCar.setWrecked(true, this.particles, playerPhysics.velocity, playerPhysics.position.y);
+            }
+          }
           if (hitOk) {
             if (p.ownerId === 'player') this.kills++;
             if (onHitBanner) onHitBanner(`💥 ${hitCar.name.toUpperCase()} DESTROYED!`, 2.0);
@@ -1892,6 +1942,12 @@ export class WeaponSystem {
         const wHit = track.probeWall(p.pos, this._tmpDir, stepDist + 0.45);
         if (wHit) {
           this._spawnExplosion(wHit.point, p.def, false);
+          if (p.def.id !== 'snowball' && wHit.point.distanceTo(playerPhysics.position) < 4.8 && playerPhysics.applyWeaponHit) {
+            playerPhysics.applyWeaponHit(playerPhysics.position.x - wHit.point.x, playerPhysics.position.z - wHit.point.z, p.def.id);
+            if (playerCar?.setWrecked) {
+              playerCar.setWrecked(true, this.particles, playerPhysics.velocity, playerPhysics.position.y);
+            }
+          }
           this.scene.remove(p.mesh);
           this.projectiles.splice(i, 1);
         }

@@ -1,486 +1,700 @@
 <!DOCTYPE html>
 <html lang="en">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-    <title>Cartoon GP Racing 3D</title>
-    <link rel="preload" as="image" href="/assets/boot-bg-DTZ2DlvP.jpg" />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=Fredoka:wght@600;700&family=Orbitron:wght@700;900&family=Inter:wght@500;600;700&display=swap"
-      rel="stylesheet"
-    />
-    <style>
-      html, body {
-        margin: 0;
-        padding: 0;
-        width: 100%;
-        height: 100%;
-        overflow: hidden;
-        background: #060b16;
-        color: #f8fafc;
-        font-family: 'Inter', system-ui, -apple-system, sans-serif;
-      }
-      .hidden { display: none !important; }
-      #game-canvas { display: block; width: 100%; height: 100%; }
 
-      #boot-screen {
-        position: fixed;
-        inset: 0;
-        z-index: 9999;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        padding: 24px;
-        overflow: hidden;
-        background: #060b16;
-        transition: opacity 0.38s ease, visibility 0.38s ease;
-      }
-      .boot-bg-img {
-        position: absolute;
-        inset: 0;
-        z-index: 0;
-        width: 100%;
-        height: 100%;
-        object-fit: cover;
-        object-position: center;
-        pointer-events: none;
-      }
-      #boot-screen::after {
-        content: '';
-        position: absolute;
-        inset: 0;
-        z-index: 1;
-        background: radial-gradient(circle at 50% 50%, rgba(5, 10, 22, 0.45) 0%, rgba(5, 10, 22, 0.25) 60%, rgba(5, 10, 22, 0.45) 100%);
-        pointer-events: none;
-      }
-      #boot-screen.boot-done {
-        opacity: 0;
-        visibility: hidden;
-        pointer-events: none;
-      }
-      .boot-center {
-        position: relative;
-        z-index: 2;
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        text-align: center;
-        width: 100%;
-        max-width: 360px;
-      }
-      .loader-3d-stage {
-        position: relative;
-        width: 120px;
-        height: 120px;
-        perspective: 700px;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        margin-bottom: 24px;
-      }
-      .loader-3d-shadow {
-        position: absolute;
-        bottom: -6px;
-        width: 78px;
-        height: 16px;
-        border-radius: 50%;
-        background: radial-gradient(circle, rgba(34, 211, 238, 0.32) 0%, rgba(249, 115, 22, 0.14) 45%, transparent 72%);
-        filter: blur(5px);
-        animation: shadow-pulse 2.2s ease-in-out infinite;
-      }
-      @keyframes shadow-pulse {
-        0%, 100% { transform: scale(1); opacity: 0.85; }
-        50% { transform: scale(0.82); opacity: 0.55; }
-      }
-      .loader-3d-rings {
-        position: absolute;
-        inset: 0;
-        transform-style: preserve-3d;
-        animation: ring-orbit 3.6s linear infinite;
-      }
-      .ring-3d {
-        position: absolute;
-        inset: 6px;
-        border-radius: 50%;
-        border: 3px solid transparent;
-      }
-      .ring-3d.r1 {
-        border-top-color: #f97316;
-        border-bottom-color: #facc15;
-        transform: rotateX(68deg) rotateY(15deg);
-        animation: ring-spin1 1.4s linear infinite;
-      }
-      .ring-3d.r2 {
-        inset: 14px;
-        border-left-color: #22d3ee;
-        border-right-color: #38bdf8;
-        transform: rotateX(68deg) rotateY(-55deg);
-        animation: ring-spin2 1.9s linear infinite;
-      }
-      @keyframes ring-orbit {
-        0% { transform: rotateY(0deg); }
-        100% { transform: rotateY(360deg); }
-      }
-      @keyframes ring-spin1 {
-        0% { transform: rotateX(68deg) rotateY(15deg) rotateZ(0deg); }
-        100% { transform: rotateX(68deg) rotateY(15deg) rotateZ(360deg); }
-      }
-      @keyframes ring-spin2 {
-        0% { transform: rotateX(68deg) rotateY(-55deg) rotateZ(360deg); }
-        100% { transform: rotateX(68deg) rotateY(-55deg) rotateZ(0deg); }
-      }
-      .cube-3d {
-        width: 38px;
-        height: 38px;
-        position: relative;
-        transform-style: preserve-3d;
-        animation: cube-tumble 2.6s linear infinite;
-      }
-      .cube-face {
-        position: absolute;
-        inset: 0;
-        border-radius: 7px;
-        border: 2px solid rgba(255, 255, 255, 0.85);
-        background: linear-gradient(145deg, rgba(249, 115, 22, 0.88), rgba(34, 211, 238, 0.72));
-        box-shadow: inset 0 0 10px rgba(255, 255, 255, 0.35);
-      }
-      .cube-face.front  { transform: translateZ(19px); }
-      .cube-face.back   { transform: rotateY(180deg) translateZ(19px); }
-      .cube-face.right  { transform: rotateY(90deg) translateZ(19px); }
-      .cube-face.left   { transform: rotateY(-90deg) translateZ(19px); }
-      .cube-face.top    { transform: rotateX(90deg) translateZ(19px); background: linear-gradient(145deg, #facc15, #f97316); }
-      .cube-face.bottom { transform: rotateX(-90deg) translateZ(19px); background: linear-gradient(145deg, #0ea5e9, #1e3a8a); }
-      @keyframes cube-tumble {
-        0%   { transform: translateY(0px) rotateX(18deg) rotateY(0deg); }
-        50%  { transform: translateY(-6px) rotateX(198deg) rotateY(180deg); }
-        100% { transform: translateY(0px) rotateX(378deg) rotateY(360deg); }
-      }
-      .boot-title {
-        margin: 0 0 18px;
-        font-family: 'Orbitron', 'Fredoka', system-ui, sans-serif;
-        font-size: clamp(28px, 4vw, 36px);
-        font-weight: 900;
-        letter-spacing: 0.05em;
-        color: #ffffff;
-        text-shadow:
-          0 2px 0 #1e293b,
-          0 4px 0 #0f172a,
-          0 8px 24px rgba(34, 211, 238, 0.25);
-      }
-      .boot-title span {
-        color: #facc15;
-      }
-      .boot-progress-wrap {
-        width: 100%;
-        max-width: 310px;
-      }
-      .boot-progress-head {
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        font-size: 12px;
-        font-weight: 700;
-        letter-spacing: 0.08em;
-        color: #f8fafc;
-        margin-bottom: 8px;
-        text-shadow: 0 2px 8px rgba(0, 0, 0, 0.92);
-      }
-      #boot-pct {
-        font-family: 'Orbitron', monospace;
-        color: #38bdf8;
-        font-size: 13px;
-      }
-      .boot-track {
-        width: 100%;
-        height: 10px;
-        border-radius: 999px;
-        background: #0f172a;
-        border: 1.5px solid rgba(255, 255, 255, 0.22);
-        box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
-        overflow: hidden;
-      }
-      #boot-bar {
-        width: 8%;
-        height: 100%;
-        border-radius: 999px;
-        background: linear-gradient(90deg, #f97316 0%, #facc15 55%, #22d3ee 100%);
-        box-shadow: 0 0 12px rgba(249, 115, 22, 0.6);
-      }
-      #boot-retry {
-        margin-top: 16px;
-        padding: 10px 24px;
-        border: 2px solid rgba(255, 255, 255, 0.85);
-        border-radius: 14px;
-        font-weight: 800;
-        font-size: 13px;
-        color: #fff;
-        background: linear-gradient(180deg, #fb923c, #ea580c);
-        box-shadow: 0 4px 0 #9a3412;
-        cursor: pointer;
-      }
-    </style>
-    <script type="module" crossorigin src="/assets/index-Cz_pOAAA.js"></script>
-    <link rel="stylesheet" crossorigin href="/assets/index-BR-G0muR.css">
-  </head>
-  <body>
-    <canvas id="game-canvas"></canvas>
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Cartoon GP Racing 3D</title>
+  <link rel="preload" as="image" href="/assets/boot-bg-DTZ2DlvP.jpg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Fredoka:wght@600;700&family=Orbitron:wght@700;900&family=Inter:wght@500;600;700&display=swap"
+    rel="stylesheet" />
+  <style>
+    html,
+    body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #060b16;
+      color: #f8fafc;
+      font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    }
 
-    <!-- Minimal Centered 3D Game Loading Screen over 3D Circuit Backdrop -->
-    <div id="boot-screen" role="status" aria-live="polite">
-      <img class="boot-bg-img" src="/assets/boot-bg-DTZ2DlvP.jpg" alt="" aria-hidden="true" />
-      <div class="boot-center">
-        <div class="loader-3d-stage" aria-hidden="true">
-          <div class="loader-3d-shadow"></div>
-          <div class="loader-3d-rings">
-            <div class="ring-3d r1"></div>
-            <div class="ring-3d r2"></div>
-          </div>
-          <div class="cube-3d">
-            <div class="cube-face front"></div>
-            <div class="cube-face back"></div>
-            <div class="cube-face right"></div>
-            <div class="cube-face left"></div>
-            <div class="cube-face top"></div>
-            <div class="cube-face bottom"></div>
-          </div>
+    .hidden {
+      display: none !important;
+    }
+
+    #game-canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+
+    #boot-screen {
+      position: fixed;
+      inset: 0;
+      z-index: 9999;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      overflow: hidden;
+      background: #060b16;
+      transition: opacity 0.38s ease, visibility 0.38s ease;
+    }
+
+    .boot-bg-img {
+      position: absolute;
+      inset: 0;
+      z-index: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      object-position: center;
+      pointer-events: none;
+    }
+
+    #boot-screen::after {
+      content: '';
+      position: absolute;
+      inset: 0;
+      z-index: 1;
+      background: radial-gradient(circle at 50% 50%, rgba(5, 10, 22, 0.45) 0%, rgba(5, 10, 22, 0.25) 60%, rgba(5, 10, 22, 0.45) 100%);
+      pointer-events: none;
+    }
+
+    #boot-screen.boot-done {
+      opacity: 0;
+      visibility: hidden;
+      pointer-events: none;
+    }
+
+    .boot-center {
+      position: relative;
+      z-index: 2;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      width: 100%;
+      max-width: 360px;
+    }
+
+    .loader-3d-stage {
+      position: relative;
+      width: 120px;
+      height: 120px;
+      perspective: 700px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      margin-bottom: 24px;
+    }
+
+    .loader-3d-shadow {
+      position: absolute;
+      bottom: -6px;
+      width: 78px;
+      height: 16px;
+      border-radius: 50%;
+      background: radial-gradient(circle, rgba(34, 211, 238, 0.32) 0%, rgba(249, 115, 22, 0.14) 45%, transparent 72%);
+      filter: blur(5px);
+      animation: shadow-pulse 2.2s ease-in-out infinite;
+    }
+
+    @keyframes shadow-pulse {
+
+      0%,
+      100% {
+        transform: scale(1);
+        opacity: 0.85;
+      }
+
+      50% {
+        transform: scale(0.82);
+        opacity: 0.55;
+      }
+    }
+
+    .loader-3d-rings {
+      position: absolute;
+      inset: 0;
+      transform-style: preserve-3d;
+      animation: ring-orbit 3.6s linear infinite;
+    }
+
+    .ring-3d {
+      position: absolute;
+      inset: 6px;
+      border-radius: 50%;
+      border: 3px solid transparent;
+    }
+
+    .ring-3d.r1 {
+      border-top-color: #f97316;
+      border-bottom-color: #facc15;
+      transform: rotateX(68deg) rotateY(15deg);
+      animation: ring-spin1 1.4s linear infinite;
+    }
+
+    .ring-3d.r2 {
+      inset: 14px;
+      border-left-color: #22d3ee;
+      border-right-color: #38bdf8;
+      transform: rotateX(68deg) rotateY(-55deg);
+      animation: ring-spin2 1.9s linear infinite;
+    }
+
+    @keyframes ring-orbit {
+      0% {
+        transform: rotateY(0deg);
+      }
+
+      100% {
+        transform: rotateY(360deg);
+      }
+    }
+
+    @keyframes ring-spin1 {
+      0% {
+        transform: rotateX(68deg) rotateY(15deg) rotateZ(0deg);
+      }
+
+      100% {
+        transform: rotateX(68deg) rotateY(15deg) rotateZ(360deg);
+      }
+    }
+
+    @keyframes ring-spin2 {
+      0% {
+        transform: rotateX(68deg) rotateY(-55deg) rotateZ(360deg);
+      }
+
+      100% {
+        transform: rotateX(68deg) rotateY(-55deg) rotateZ(0deg);
+      }
+    }
+
+    .cube-3d {
+      width: 38px;
+      height: 38px;
+      position: relative;
+      transform-style: preserve-3d;
+      animation: cube-tumble 2.6s linear infinite;
+    }
+
+    .cube-face {
+      position: absolute;
+      inset: 0;
+      border-radius: 7px;
+      border: 2px solid rgba(255, 255, 255, 0.85);
+      background: linear-gradient(145deg, rgba(249, 115, 22, 0.88), rgba(34, 211, 238, 0.72));
+      box-shadow: inset 0 0 10px rgba(255, 255, 255, 0.35);
+    }
+
+    .cube-face.front {
+      transform: translateZ(19px);
+    }
+
+    .cube-face.back {
+      transform: rotateY(180deg) translateZ(19px);
+    }
+
+    .cube-face.right {
+      transform: rotateY(90deg) translateZ(19px);
+    }
+
+    .cube-face.left {
+      transform: rotateY(-90deg) translateZ(19px);
+    }
+
+    .cube-face.top {
+      transform: rotateX(90deg) translateZ(19px);
+      background: linear-gradient(145deg, #facc15, #f97316);
+    }
+
+    .cube-face.bottom {
+      transform: rotateX(-90deg) translateZ(19px);
+      background: linear-gradient(145deg, #0ea5e9, #1e3a8a);
+    }
+
+    @keyframes cube-tumble {
+      0% {
+        transform: translateY(0px) rotateX(18deg) rotateY(0deg);
+      }
+
+      50% {
+        transform: translateY(-6px) rotateX(198deg) rotateY(180deg);
+      }
+
+      100% {
+        transform: translateY(0px) rotateX(378deg) rotateY(360deg);
+      }
+    }
+
+    .boot-title {
+      margin: 0 0 18px;
+      font-family: 'Orbitron', 'Fredoka', system-ui, sans-serif;
+      font-size: clamp(28px, 4vw, 36px);
+      font-weight: 900;
+      letter-spacing: 0.05em;
+      color: #ffffff;
+      text-shadow:
+        0 2px 0 #1e293b,
+        0 4px 0 #0f172a,
+        0 8px 24px rgba(34, 211, 238, 0.25);
+    }
+
+    .boot-title span {
+      color: #facc15;
+    }
+
+    .boot-progress-wrap {
+      width: 100%;
+      max-width: 310px;
+    }
+
+    .boot-progress-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      color: #f8fafc;
+      margin-bottom: 8px;
+      text-shadow: 0 2px 8px rgba(0, 0, 0, 0.92);
+    }
+
+    #boot-pct {
+      font-family: 'Orbitron', monospace;
+      color: #38bdf8;
+      font-size: 13px;
+    }
+
+    .boot-track {
+      width: 100%;
+      height: 10px;
+      border-radius: 999px;
+      background: #0f172a;
+      border: 1.5px solid rgba(255, 255, 255, 0.22);
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
+      overflow: hidden;
+    }
+
+    #boot-bar {
+      width: 8%;
+      height: 100%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #f97316 0%, #facc15 55%, #22d3ee 100%);
+      box-shadow: 0 0 12px rgba(249, 115, 22, 0.6);
+    }
+
+    #boot-retry {
+      margin-top: 16px;
+      padding: 10px 24px;
+      border: 2px solid rgba(255, 255, 255, 0.85);
+      border-radius: 14px;
+      font-weight: 800;
+      font-size: 13px;
+      color: #fff;
+      background: linear-gradient(180deg, #fb923c, #ea580c);
+      box-shadow: 0 4px 0 #9a3412;
+      cursor: pointer;
+    }
+  </style>
+  <script type="module" crossorigin src="/assets/index-BtKLPZr7.js"></script>
+  <link rel="stylesheet" crossorigin href="/assets/index-75C_puNW.css">
+</head>
+
+<body>
+  <canvas id="game-canvas"></canvas>
+
+  <!-- Minimal Centered 3D Game Loading Screen over 3D Circuit Backdrop -->
+  <div id="boot-screen" role="status" aria-live="polite">
+    <img class="boot-bg-img" src="/assets/boot-bg-DTZ2DlvP.jpg" alt="" aria-hidden="true" />
+    <div class="boot-center">
+      <div class="loader-3d-stage" aria-hidden="true">
+        <div class="loader-3d-shadow"></div>
+        <div class="loader-3d-rings">
+          <div class="ring-3d r1"></div>
+          <div class="ring-3d r2"></div>
         </div>
-
-        <h1 class="boot-title">CARTOON GP <span>3D</span></h1>
-
-        <div class="boot-progress-wrap">
-          <div class="boot-progress-head">
-            <span id="boot-label">LOADING…</span>
-            <span id="boot-pct">8%</span>
-          </div>
-          <div class="boot-track">
-            <div id="boot-bar"></div>
-          </div>
+        <div class="cube-3d">
+          <div class="cube-face front"></div>
+          <div class="cube-face back"></div>
+          <div class="cube-face right"></div>
+          <div class="cube-face left"></div>
+          <div class="cube-face top"></div>
+          <div class="cube-face bottom"></div>
         </div>
-
-        <button id="boot-retry" class="hidden" onclick="location.reload()">RETRY LOADING</button>
       </div>
-    </div>
 
-    <!-- Main Menu / Garage Overlay -->
-    <div id="menu-overlay" class="overlay hidden">
-      <div class="menu-card">
+      <h1 class="boot-title">CARTOON GP <span>3D</span></h1>
+
+      <div class="boot-progress-wrap">
+        <div class="boot-progress-head">
+          <span id="boot-label">LOADING…</span>
+          <span id="boot-pct">8%</span>
+        </div>
+        <div class="boot-track">
+          <div id="boot-bar"></div>
+        </div>
+      </div>
+
+      <button id="boot-retry" class="hidden" onclick="location.reload()">RETRY LOADING</button>
+    </div>
+  </div>
+
+  <!-- Main Menu / Garage Overlay -->
+  <div id="menu-overlay" class="overlay hidden">
+    <!-- Top-Right Window Settings Button -->
+    <button id="menu-gear-btn" class="gear-fab hidden" type="button" title="Game Settings" aria-label="Game Settings">
+      <img src="/assets/ui-settings-gear-CfN5Jkw2.png" alt="Settings" />
+    </button>
+
+    <div class="menu-card arcade-panel">
+      <div class="menu-top-bar">
         <div class="badge-row">
-          <span class="badge accent">GRAND PRIX CIRCUIT</span>
+          <span class="badge accent"><img class="badge-flag-img" src="/assets/ui-flag-icon-DoAjagDH.png" alt="" /> GRAND PRIX CIRCUIT</span>
           <span class="badge">CARTOON GP</span>
         </div>
-        <h1 class="game-title">CARTOON GP <span class="title-year">3D</span></h1>
-        <p class="game-subtitle">
-          Stylized Cartoon Racer on the Grand Prix Circuit with Drifting, AI Rivals &amp; Lap Timing
-        </p>
+      </div>
 
-        <!-- Loading Progress -->
-        <div id="loading-box" class="loading-box">
-          <div class="loading-header">
-            <span id="loading-label">Loading 3D Track &amp; Vehicle Assets…</span>
-            <span id="loading-pct">0%</span>
+      <div class="menu-hero-row">
+        <div class="menu-hero-copy">
+          <h1 class="game-title">CARTOON GP <span class="title-year">3D</span> <img class="title-flag-img" src="/assets/ui-flag-icon-DoAjagDH.png" alt="" /></h1>
+          <p class="game-subtitle">
+            Stylized Cartoon Racer with Drifting, AI Rivals &amp; Lap Timing
+          </p>
+        </div>
+        <div class="menu-hero-art">
+          <img id="hero-car-img" src="/assets/ui-hero-car-FNcWP38S.png" alt="Featured Race Car" />
+        </div>
+      </div>
+
+      <!-- Loading Progress -->
+      <div id="loading-box" class="loading-box">
+        <div class="loading-header">
+          <span id="loading-label">Loading 3D Track &amp; Vehicle Assets...</span>
+          <span id="loading-pct">0%</span>
+        </div>
+        <div class="progress-track">
+          <div id="loading-bar" class="progress-fill"></div>
+        </div>
+        <div id="loading-detail" class="loading-detail">Preparing Three.js WebGL &amp; BVH physics...</div>
+      </div>
+
+      <!-- Race Setup Options (Map, Car, Driver only — Settings in top-right popup) -->
+      <div id="setup-panel" class="setup-panel hidden">
+        <div class="setup-group setup-wide">
+          <label><span class="lbl-ico"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2a7 7 0 0 0-7 7c0 5.25 7 13 7 13s7-7.75 7-13a7 7 0 0 0-7-7zm0 9.5A2.5 2.5 0 1 1 12 6a2.5 2.5 0 0 1 0 5.5z"/></svg></span> Select Map / Track</label>
+          <div class="carousel-wrap">
+            <button type="button" class="carousel-arrow" id="track-prev" aria-label="Previous Maps"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg></button>
+            <div class="card-carousel map-carousel" id="track-select">
+              <button data-val="gp" class="thumb-card map-card active">
+                <span class="check-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>
+                <img class="map-thumb" src="/assets/ui-map-gp-DPBSZGwe.jpg" alt="Grand Prix" />
+                <span class="card-caption">Grand Prix</span>
+              </button>
+              <button data-val="city" class="thumb-card map-card">
+                <span class="check-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>
+                <img class="map-thumb" src="/assets/ui-map-city-B6xep1vz.jpg" alt="Lotus Valley" />
+                <span class="card-caption">Lotus Valley</span>
+              </button>
+              <button data-val="lowpoly" class="thumb-card map-card">
+                <span class="check-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>
+                <img class="map-thumb" src="/assets/ui-map-lowpoly-CFOIwfp4.jpg" alt="Oasis Circuit" />
+                <span class="card-caption">Oasis Circuit</span>
+              </button>
+              <button data-val="hd" class="thumb-card map-card">
+                <span class="check-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>
+                <img class="map-thumb" src="/assets/ui-map-hd-CTtVlwSa.jpg" alt="Coastal HD" />
+                <span class="card-caption">Coastal HD</span>
+              </button>
+              <button data-val="njxz" class="thumb-card map-card">
+                <span class="check-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>
+                <img class="map-thumb" src="/assets/ui-map-njxz-qzt9nIsF.jpg" alt="Sakura GP" />
+                <span class="card-caption">Sakura GP</span>
+              </button>
+            </div>
+            <button type="button" class="carousel-arrow" id="track-next" aria-label="Next Maps"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg></button>
           </div>
-          <div class="progress-track">
-            <div id="loading-bar" class="progress-fill"></div>
-          </div>
-          <div id="loading-detail" class="loading-detail">Preparing Three.js WebGL &amp; BVH physics…</div>
         </div>
 
-        <!-- Race Setup Options (enabled once assets load) -->
-        <div id="setup-panel" class="setup-panel hidden">
-          <div class="setup-group setup-wide">
-            <label>Select Map / Track</label>
-            <div class="segmented segmented-wrap" id="track-select">
-              <button data-val="gp" class="active">Grand Prix</button>
-              <button data-val="city">Lotus Valley</button>
-              <button data-val="lowpoly">Oasis Circuit</button>
-              <button data-val="hd">Coastal HD</button>
-              <button data-val="njxz">Sakura GP</button>
+        <div class="setup-group setup-wide">
+          <label><span class="lbl-ico"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M5 11l1.5-4.5A2 2 0 0 1 8.4 5h7.2a2 2 0 0 1 1.9 1.5L19 11h1a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1h-1v1a1 1 0 0 1-2 0v-1H7v1a1 1 0 0 1-2 0v-1H4a1 1 0 0 1-1-1v-5a1 1 0 0 1 1-1h1zm2.2-4L6.1 10.5h11.8L16.8 7H7.2zM7 14.5A1.5 1.5 0 1 0 7 11.5a1.5 1.5 0 0 0 0 3zm10 0a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3z"/></svg></span> Select Car</label>
+          <div class="carousel-wrap">
+            <button type="button" class="carousel-arrow" id="car-prev" aria-label="Previous Cars"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg></button>
+            <div class="card-carousel car-carousel" id="car-select">
+              <button data-val="cartoon_sports" class="thumb-card car-card active">
+                <span class="check-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>
+                <img class="car-thumb" alt="AE86 Levin GT" />
+                <span class="card-caption">AE86 Levin GT</span>
+              </button>
+              <button data-val="awesome_jdm" class="thumb-card car-card">
+                <span class="check-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>
+                <img class="car-thumb" alt="Nissan 180SX" />
+                <span class="card-caption">Nissan 180SX</span>
+              </button>
+              <button data-val="fennec" class="thumb-card car-card">
+                <span class="check-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>
+                <img class="car-thumb" alt="Fennec GT" />
+                <span class="card-caption">Fennec GT</span>
+              </button>
+              <button data-val="cyberpunk" class="thumb-card car-card">
+                <span class="check-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>
+                <img class="car-thumb" alt="Quadra Turbo-R" />
+                <span class="card-caption">Quadra Turbo-R</span>
+              </button>
+              <button data-val="modern_sports" class="thumb-card car-card">
+                <span class="check-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>
+                <img class="car-thumb" alt="Ferrari 488 GTB" />
+                <span class="card-caption">Ferrari 488 GTB</span>
+              </button>
+              <button data-val="cartoon_racer" class="thumb-card car-card">
+                <span class="check-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>
+                <img class="car-thumb" alt="Abarth 595 Corsa" />
+                <span class="card-caption">Abarth 595 Corsa</span>
+              </button>
             </div>
+            <button type="button" class="carousel-arrow" id="car-next" aria-label="Next Cars"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg></button>
           </div>
+        </div>
 
-          <div class="setup-group setup-wide">
-            <label>Select Car</label>
-            <div class="segmented segmented-wrap" id="car-select">
-              <button data-val="cartoon_sports" class="active">AE86 Levin GT</button>
-              <button data-val="awesome_jdm">Nissan 180SX</button>
-              <button data-val="fennec">Fennec GT</button>
-              <button data-val="cyberpunk">Quadra Turbo-R</button>
-              <button data-val="modern_sports">Ferrari 488 GTB</button>
-              <button data-val="cartoon_racer">Abarth 595 Corsa</button>
-            </div>
+        <div class="setup-group setup-wide">
+          <label><span class="lbl-ico"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 12a4.5 4.5 0 1 0-4.5-4.5A4.5 4.5 0 0 0 12 12zm0 2c-4.4 0-8 2.2-8 5v1h16v-1c0-2.8-3.6-5-8-5z"/></svg></span> Select Driver</label>
+          <div class="driver-row" id="character-select">
+            <button data-val="racer_girl" class="driver-pill active">
+              <img class="driver-thumb" src="/assets/ui-driver-pro-DuHWxamd.png" alt="Pro Suit" />
+              <span class="driver-name">Pro Suit</span>
+              <span class="check-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>
+            </button>
+            <button data-val="hinata_bikini" class="driver-pill">
+              <img class="driver-thumb" src="/assets/ui-driver-hinata-BdbgA-Pf.png" alt="Hinata" />
+              <span class="driver-name">Hinata</span>
+              <span class="check-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>
+            </button>
+            <button data-val="race_driver" class="driver-pill">
+              <img class="driver-thumb" src="/assets/ui-driver-moto-D-S9qzKV.png" alt="Moto Driver" />
+              <span class="driver-name">Moto Driver</span>
+              <span class="check-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>
+            </button>
           </div>
-
-          <div class="setup-grid">
-            <div class="setup-group">
-              <label>Mode</label>
-              <div class="segmented" id="mode-select">
-                <button data-val="race" class="active">GP Race (3 AI)</button>
-                <button data-val="timeattack">Time Attack</button>
-              </div>
-            </div>
-            <div class="setup-group" id="laps-group">
-              <label>Race Distance</label>
-              <div class="segmented" id="laps-select">
-                <button data-val="1">1 Lap</button>
-                <button data-val="3" class="active">3 Laps</button>
-                <button data-val="5">5 Laps</button>
-              </div>
-            </div>
-            <div class="setup-group">
-              <label>Transmission</label>
-              <div class="segmented" id="gearbox-select">
-                <button data-val="auto" class="active">Automatic</button>
-                <button data-val="manual">Manual (Q/E)</button>
-              </div>
-            </div>
-            <div class="setup-group">
-              <label>Graphics Quality</label>
-              <div class="segmented" id="quality-select">
-                <button data-val="high">High</button>
-                <button data-val="balanced" class="active">Balanced</button>
-                <button data-val="fast">Fast</button>
-              </div>
-            </div>
-          </div>
-
-          <div class="controls-strip">
-            <div><kbd>W</kbd><kbd>↑</kbd> Throttle</div>
-            <div><kbd>S</kbd><kbd>↓</kbd> Brake / Reverse</div>
-            <div><kbd>A</kbd><kbd>D</kbd> Steer</div>
-            <div><kbd>Space</kbd> Handbrake</div>
-            <div><kbd>Shift</kbd> Nitro Fire</div>
-            <div><kbd>F</kbd><kbd>Click</kbd> Fire Weapon</div>
-            <div><kbd>C</kbd> Camera</div>
-            <div><kbd>M</kbd> Audio</div>
-          </div>
-
-          <button id="btn-start" class="btn-primary">START SESSION</button>
         </div>
       </div>
     </div>
 
-    <!-- In-Game Motorsport HUD -->
-    <div id="hud" class="hud hidden">
-      <!-- Top-Left: Lap & Timing Tower -->
-      <div class="hud-panel timing-panel">
-        <div class="timing-top">
-          <div class="pos-box" id="hud-pos-box">
-            <span class="label">POS</span>
-            <span class="val" id="hud-pos">P1/4</span>
+    <!-- Bottom-Center Window Start Session Button -->
+    <button id="btn-start" class="btn-primary arcade-start-btn start-dock hidden">
+      <img class="start-flag-img" src="/assets/ui-flag-icon-DoAjagDH.png" alt="" />
+      <span class="start-play-ico"><svg viewBox="0 0 24 24" fill="currentColor"><polygon points="6,3 20,12 6,21"/></svg></span>
+      <span class="start-text">START SESSION</span>
+      <img class="start-flag-img" src="/assets/ui-flag-icon-DoAjagDH.png" alt="" />
+    </button>
+
+    <!-- Settings Popup Modal (Mode, Distance, Transmission, Quality, Controls) -->
+    <div id="settings-modal" class="settings-modal-backdrop hidden">
+      <div class="settings-modal arcade-panel">
+        <div class="settings-modal-header">
+          <div class="settings-modal-title">
+            <img class="settings-title-gear" src="/assets/ui-settings-gear-CfN5Jkw2.png" alt="" />
+            <span>RACE SETTINGS &amp; CONTROLS</span>
           </div>
-          <div class="lap-box">
-            <span class="label">LAP</span>
-            <span class="val" id="hud-lap">1 / 3</span>
+          <button id="settings-close-btn" class="settings-close-btn" type="button" aria-label="Close Settings">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+          </button>
+        </div>
+
+        <div class="setup-grid">
+          <div class="setup-group">
+            <label><span class="lbl-ico"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 7h12a4 4 0 0 1 3.9 4.9l-.8 3.6A2.5 2.5 0 0 1 16.5 16l-1.5-1.5H9L7.5 16a2.5 2.5 0 0 1-4.6-.5l-.8-3.6A4 4 0 0 1 6 7zm1 2.5v1.5H5.5v1.5H7V14h1.5v-1.5H10V11H8.5V9.5H7zm9.2 1.2a1 1 0 1 0 0 2 1 1 0 0 0 0-2zm2.3 1.8a1 1 0 1 0 0 2 1 1 0 0 0 0-2z"/></svg></span> Mode</label>
+            <div class="segmented" id="mode-select">
+              <button data-val="race" class="active">GP Race (3 AI)</button>
+              <button data-val="timeattack">Time Attack</button>
+            </div>
           </div>
-          <div class="sector-pills">
-            <span class="sector" id="sec-1">S1</span>
-            <span class="sector" id="sec-2">S2</span>
-            <span class="sector" id="sec-3">S3</span>
+          <div class="setup-group" id="laps-group">
+            <label><span class="lbl-ico"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M5 3v18h2v-7h5l1 2h6V5h-5l-1-2H5z"/></svg></span> Race Distance</label>
+            <div class="segmented" id="laps-select">
+              <button data-val="1">1 Lap</button>
+              <button data-val="3" class="active">3 Laps</button>
+              <button data-val="5">5 Laps</button>
+            </div>
           </div>
-        </div>
-        <div class="time-row">
-          <span class="t-label">CURRENT</span>
-          <span class="t-val" id="hud-cur-lap">0:00.000</span>
-        </div>
-        <div class="time-row">
-          <span class="t-label">BEST LAP</span>
-          <span class="t-val best" id="hud-best-lap">--:--.---</span>
-        </div>
-        <div class="time-row small">
-          <span class="t-label">SURFACE</span>
-          <span class="t-val" id="hud-surface">TARMAC</span>
-        </div>
-        <div class="time-row small">
-          <span class="t-label">FPS</span>
-          <span class="t-val" id="hud-fps">60</span>
-        </div>
-      </div>
-
-      <!-- Top-Right: Live Nürburgring GP Minimap & Action Buttons -->
-      <div class="hud-top-right">
-        <div class="hud-panel minimap-panel">
-          <canvas id="minimap-canvas" width="210" height="210"></canvas>
-          <div class="track-tag">GRAND PRIX</div>
-        </div>
-        <div class="hud-actions">
-          <button class="hud-btn" id="btn-cam" title="Switch Camera (C)">CAM [C]</button>
-          <button class="hud-btn" id="btn-mute" title="Toggle Audio (M)">SFX [M]</button>
-          <button class="hud-btn" id="btn-pause" title="Pause / Menu (Esc)">MENU [ESC]</button>
-        </div>
-      </div>
-
-      <!-- Center Alerts: Start Lights / Wrong Way / Lap Split / Finish -->
-      <div id="start-lights" class="start-lights hidden">
-        <div class="lights-gantry">
-          <div class="light-pod"><span></span><span></span></div>
-          <div class="light-pod"><span></span><span></span></div>
-          <div class="light-pod"><span></span><span></span></div>
-          <div class="light-pod"><span></span><span></span></div>
-          <div class="light-pod"><span></span><span></span></div>
-        </div>
-        <div id="lights-text" class="lights-text">HOLD THROTTLE OR GET READY</div>
-      </div>
-
-      <div id="wrong-way" class="wrong-way hidden">WRONG WAY — TURN AROUND</div>
-      <div id="lap-banner" class="lap-banner hidden"></div>
-
-      <!-- Bottom-Left: Equipped Roof Weapon 3D Box + Name -->
-      <div id="weapon-panel" class="hud-panel weapon-panel hidden">
-        <img id="weapon-icon" class="weapon-icon" src="" alt="" />
-        <div id="weapon-name" class="weapon-name">ROCKET LAUNCHER</div>
-      </div>
-
-      <!-- Bottom-Right: Tachometer / Speedometer Cluster -->
-      <div class="hud-panel speedo-panel">
-        <div class="rpm-bar-wrap">
-          <div id="hud-rpm-fill" class="rpm-bar-fill"></div>
-        </div>
-        <div class="speedo-main">
-          <div class="gear-circle">
-            <span class="gear-label">GEAR</span>
-            <span id="hud-gear">N</span>
+          <div class="setup-group">
+            <label><span class="lbl-ico"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M19.14 12.94a7.9 7.9 0 0 0 .06-.94 7.9 7.9 0 0 0-.06-.94l2.03-1.58a.5.5 0 0 0 .12-.64l-1.92-3.32a.5.5 0 0 0-.6-.22l-2.39.96a7.2 7.2 0 0 0-1.62-.94l-.36-2.54a.48.48 0 0 0-.48-.42h-3.84a.48.48 0 0 0-.48.42l-.36 2.54c-.57.23-1.12.54-1.62.94l-2.39-.96a.5.5 0 0 0-.6.22L2.7 8.84a.5.5 0 0 0 .12.64l2.03 1.58a7.9 7.9 0 0 0-.06.94c0 .32.02.63.06.94l-2.03 1.58a.5.5 0 0 0-.12.64l1.92 3.32c.13.22.39.3.6.22l2.39-.96c.5.4 1.05.71 1.62.94l.36 2.54c.05.24.24.42.48.42h3.84c.24 0 .44-.18.48-.42l.36-2.54c.57-.23 1.12-.54 1.62-.94l2.39.96c.22.08.47 0 .6-.22l1.92-3.32a.5.5 0 0 0-.12-.64l-2.01-1.58zM12 15.5A3.5 3.5 0 1 1 12 8.5a3.5 3.5 0 0 1 0 7z"/></svg></span> Transmission</label>
+            <div class="segmented" id="gearbox-select">
+              <button data-val="auto" class="active">Automatic</button>
+              <button data-val="manual">Manual (Q/E)</button>
+            </div>
           </div>
-          <div class="speed-readout">
-            <span id="hud-speed">0</span>
-            <span class="unit">KM/H</span>
+          <div class="setup-group">
+            <label><span class="lbl-ico"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M3 4h18a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1h-7v2h3v2H7v-2h3v-2H3a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zm1 2v10h16V6H4z"/></svg></span> Graphics Quality</label>
+            <div class="segmented" id="quality-select">
+              <button data-val="high">High</button>
+              <button data-val="balanced" class="active">Balanced</button>
+              <button data-val="fast">Fast</button>
+            </div>
           </div>
         </div>
-        <div class="telemetry-bars">
-          <div class="t-bar"><span>THR</span><div><i id="bar-thr"></i></div></div>
-          <div class="t-bar brake"><span>BRK</span><div><i id="bar-brk"></i></div></div>
+
+        <div class="controls-card">
+          <div class="controls-card-title"><span class="lbl-ico"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M3 5h18a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2zm2 4v2h2V9H5zm3 0v2h2V9H8zm3 0v2h2V9h-2zm3 0v2h2V9h-2zm3 0v2h2V9h-2zM7 13v2h10v-2H7z"/></svg></span> Controls</div>
+          <div class="controls-key-grid">
+            <div class="ctrl-item"><span class="keys-row"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></span><span>Steer</span></div>
+            <div class="ctrl-item"><span class="keys-row"><kbd>UP</kbd><kbd>DN</kbd></span><span>Throttle / Brake</span></div>
+            <div class="ctrl-item"><span class="keys-row"><kbd>Space</kbd></span><span>Handbrake</span></div>
+            <div class="ctrl-item"><span class="keys-row"><kbd>Shift</kbd></span><span>Nitro</span></div>
+            <div class="ctrl-item"><span class="keys-row"><kbd>F</kbd></span><span>Fire</span></div>
+            <div class="ctrl-item"><span class="keys-row"><kbd>C</kbd></span><span>Camera</span></div>
+            <div class="ctrl-item"><span class="keys-row"><kbd>M</kbd></span><span>Audio</span></div>
+          </div>
+        </div>
+
+        <div class="settings-modal-footer">
+          <button id="settings-audio-btn" class="settings-audio-btn" type="button">Sound Effects: ON</button>
+          <button id="settings-done-btn" class="settings-done-btn" type="button">SAVE &amp; CLOSE</button>
         </div>
       </div>
+    </div>
+  </div>
 
-      <!-- Touch controls for mobile/tablet -->
-      <div id="touch-controls" class="touch-controls hidden">
-        <div class="touch-left">
-          <button id="t-left">◀</button>
-          <button id="t-right">▶</button>
+  <!-- In-Game Motorsport HUD -->
+  <div id="hud" class="hud hidden">
+    <!-- Top-Left: Lap & Timing Tower -->
+    <div class="hud-panel timing-panel">
+      <div class="timing-top">
+        <div class="pos-box" id="hud-pos-box">
+          <span class="label">POS</span>
+          <span class="val" id="hud-pos">P1/4</span>
         </div>
-        <div class="touch-right">
-          <button id="t-fire" class="fire hidden">FIRE</button>
-          <button id="t-brake" class="brake">BRK</button>
-          <button id="t-gas" class="gas">GAS</button>
+        <div class="lap-box">
+          <span class="label">LAP</span>
+          <span class="val" id="hud-lap">1 / 3</span>
+        </div>
+        <div class="sector-pills">
+          <span class="sector" id="sec-1">S1</span>
+          <span class="sector" id="sec-2">S2</span>
+          <span class="sector" id="sec-3">S3</span>
+        </div>
+      </div>
+      <div class="time-row">
+        <span class="t-label">CURRENT</span>
+        <span class="t-val" id="hud-cur-lap">0:00.000</span>
+      </div>
+      <div class="time-row">
+        <span class="t-label">BEST LAP</span>
+        <span class="t-val best" id="hud-best-lap">--:--.---</span>
+      </div>
+      <div class="time-row small">
+        <span class="t-label">SURFACE</span>
+        <span class="t-val" id="hud-surface">TARMAC</span>
+      </div>
+      <div class="time-row small">
+        <span class="t-label">FPS</span>
+        <span class="t-val" id="hud-fps">60</span>
+      </div>
+    </div>
+
+    <!-- Top-Right: Live Nürburgring GP Minimap & Action Buttons -->
+    <div class="hud-top-right">
+      <div class="hud-panel minimap-panel">
+        <canvas id="minimap-canvas" width="210" height="210"></canvas>
+        <div class="track-tag">GRAND PRIX</div>
+      </div>
+      <div class="hud-actions">
+        <button class="hud-btn" id="btn-cam" title="Switch Camera (C)">CAM [C]</button>
+        <button class="hud-btn" id="btn-mute" title="Toggle Audio (M)">SFX [M]</button>
+        <button class="hud-btn" id="btn-pause" title="Pause / Menu (Esc)">MENU [ESC]</button>
+      </div>
+    </div>
+
+    <!-- Center Alerts: Start Lights / Wrong Way / Lap Split / Finish -->
+    <div id="start-lights" class="start-lights hidden">
+      <div class="lights-gantry">
+        <div class="light-pod"><span></span><span></span></div>
+        <div class="light-pod"><span></span><span></span></div>
+        <div class="light-pod"><span></span><span></span></div>
+        <div class="light-pod"><span></span><span></span></div>
+        <div class="light-pod"><span></span><span></span></div>
+      </div>
+      <div id="lights-text" class="lights-text">HOLD THROTTLE OR GET READY</div>
+    </div>
+
+    <div id="wrong-way" class="wrong-way hidden">WRONG WAY — TURN AROUND</div>
+    <div id="lap-banner" class="lap-banner hidden"></div>
+    <button id="drive-prompt" class="drive-prompt hidden" type="button">
+      <kbd>E</kbd> DRIVE CAR
+    </button>
+    <div id="foot-hint" class="foot-hint hidden">
+      MOUSE LOOK • WASD RUN • SHIFT SPRINT • SPACE JUMP • [E] DRIVE
+    </div>
+
+    <!-- Bottom-Left: Equipped Roof Weapon 3D Box + Name -->
+    <div id="weapon-panel" class="hud-panel weapon-panel hidden">
+      <img id="weapon-icon" class="weapon-icon" src="" alt="" />
+      <div id="weapon-name" class="weapon-name">ROCKET LAUNCHER</div>
+    </div>
+
+    <!-- Bottom-Right: Tachometer / Speedometer Cluster -->
+    <div class="hud-panel speedo-panel">
+      <div class="rpm-bar-wrap">
+        <div id="hud-rpm-fill" class="rpm-bar-fill"></div>
+      </div>
+      <div class="speedo-main">
+        <div class="gear-circle">
+          <span class="gear-label">GEAR</span>
+          <span id="hud-gear">N</span>
+        </div>
+        <div class="speed-readout">
+          <span id="hud-speed">0</span>
+          <span class="unit">KM/H</span>
+        </div>
+      </div>
+      <div class="telemetry-bars">
+        <div class="t-bar"><span>THR</span>
+          <div><i id="bar-thr"></i></div>
+        </div>
+        <div class="t-bar brake"><span>BRK</span>
+          <div><i id="bar-brk"></i></div>
         </div>
       </div>
     </div>
 
-    <!-- Race Finish / Pause Modal -->
-    <div id="modal-overlay" class="overlay hidden">
-      <div id="modal-confetti" class="modal-confetti hidden" aria-hidden="true"></div>
-      <div class="menu-card modal-card" id="modal-card">
-        <div id="modal-victory-badge" class="victory-badge hidden"></div>
-        <h2 id="modal-title">SESSION PAUSED</h2>
-        <div id="modal-body" class="modal-body"></div>
-        <div class="modal-actions">
-          <button id="btn-resume" class="btn-primary">RESUME</button>
-          <button id="btn-restart" class="btn-secondary">RESTART RACE</button>
-          <button id="btn-mainmenu" class="btn-secondary">MAIN MENU</button>
-        </div>
+    <!-- Touch controls for mobile/tablet -->
+    <div id="touch-controls" class="touch-controls hidden">
+      <div class="touch-left">
+        <button id="t-left">◀</button>
+        <button id="t-right">▶</button>
+      </div>
+      <div class="touch-right">
+        <button id="t-fire" class="fire hidden">FIRE</button>
+        <button id="t-brake" class="brake">BRK</button>
+        <button id="t-gas" class="gas">GAS</button>
       </div>
     </div>
+  </div>
 
-  </body>
+  <!-- Race Finish / Pause Modal -->
+  <div id="modal-overlay" class="overlay hidden">
+    <div id="modal-confetti" class="modal-confetti hidden" aria-hidden="true"></div>
+    <div class="menu-card modal-card" id="modal-card">
+      <div id="modal-victory-badge" class="victory-badge hidden"></div>
+      <h2 id="modal-title">SESSION PAUSED</h2>
+      <div id="modal-body" class="modal-body"></div>
+      <div class="modal-actions">
+        <button id="btn-resume" class="btn-primary">RESUME</button>
+        <button id="btn-restart" class="btn-secondary">RESTART RACE</button>
+        <button id="btn-mainmenu" class="btn-secondary">MAIN MENU</button>
+      </div>
+    </div>
+  </div>
+
+</body>
+
 </html>

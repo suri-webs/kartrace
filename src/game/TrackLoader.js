@@ -16,6 +16,15 @@ export const SURFACE = {
 };
 
 const loadedTracksCache = new Map();
+const pendingTracksCache = new Map();
+let sharedTrackLoader = null;
+function getSharedTrackLoader() {
+  if (!sharedTrackLoader) {
+    sharedTrackLoader = new GLTFLoader();
+    sharedTrackLoader.setMeshoptDecoder(MeshoptDecoder);
+  }
+  return sharedTrackLoader;
+}
 
 function classifyTrackObject(objName, matName, meta) {
   if (typeof meta.classifyObject === 'function') {
@@ -201,7 +210,7 @@ function mergeGeometriesForBVH(entries, extraPreTransformedGeos = []) {
   merged.computeBoundingBox();
   merged.computeBoundingSphere();
 
-  const bvh = new MeshBVH(merged, { maxLeafTris: 14, indirect: true });
+  const bvh = new MeshBVH(merged, { maxLeafTris: 24, indirect: true });
   merged.boundsTree = bvh;
   const mesh = new THREE.Mesh(merged, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));
   return { mesh, surfaceTags };
@@ -333,30 +342,41 @@ export function buildOutdoorEnvironment(renderer) {
   return rt.texture;
 }
 
-export async function loadRaceTrack(scene, renderer, trackIdOrMeta = 'gp', onProgress = null) {
+export function getCachedTrackEntry(trackId) {
+  return loadedTracksCache.get(trackId) || null;
+}
+
+export async function loadRaceTrack(scene, renderer, trackIdOrMeta = 'gp', onProgress = null, attachToScene = true) {
   const meta = typeof trackIdOrMeta === 'string' ? getTrackMeta(trackIdOrMeta) : trackIdOrMeta;
 
   if (loadedTracksCache.has(meta.id)) {
     const cached = loadedTracksCache.get(meta.id);
-    if (!cached.root.parent) scene.add(cached.root);
+    if (attachToScene && !cached.root.parent) scene.add(cached.root);
     if (onProgress) onProgress(1);
     return cached;
   }
 
-  const loader = new GLTFLoader();
-  loader.setMeshoptDecoder(MeshoptDecoder);
-  const gltf = await new Promise((resolve, reject) => {
-    loader.load(
-      meta.file,
-      resolve,
-      (xhr) => {
-        if (xhr.lengthComputable && onProgress) {
-          onProgress(xhr.loaded / xhr.total);
-        }
-      },
-      reject
-    );
-  });
+  if (pendingTracksCache.has(meta.id)) {
+    const res = await pendingTracksCache.get(meta.id);
+    if (attachToScene && !res.root.parent) scene.add(res.root);
+    if (onProgress) onProgress(1);
+    return res;
+  }
+
+  const buildPromise = (async () => {
+    const loader = getSharedTrackLoader();
+    const gltf = await new Promise((resolve, reject) => {
+      loader.load(
+        meta.file,
+        resolve,
+        (xhr) => {
+          if (xhr.lengthComputable && onProgress) {
+            onProgress(xhr.loaded / xhr.total);
+          }
+        },
+        reject
+      );
+    });
 
   const root = gltf.scene;
   root.scale.setScalar(meta.scale);
@@ -490,7 +510,7 @@ export async function loadRaceTrack(scene, renderer, trackIdOrMeta = 'gp', onPro
   });
 
   const optimizedTrack = buildMergedVisualGroup(renderBuckets, meta.scale);
-  scene.add(optimizedTrack);
+  if (attachToScene) scene.add(optimizedTrack);
 
   const trackProgress = new TrackProgress(meta.points, {
     laneSpread: meta.laneSpread,
@@ -583,4 +603,14 @@ export async function loadRaceTrack(scene, renderer, trackIdOrMeta = 'gp', onPro
   };
   loadedTracksCache.set(meta.id, trackObj);
   return trackObj;
+  })();
+
+  pendingTracksCache.set(meta.id, buildPromise);
+  try {
+    const trackObj = await buildPromise;
+    if (attachToScene && !trackObj.root.parent) scene.add(trackObj.root);
+    return trackObj;
+  } finally {
+    pendingTracksCache.delete(meta.id);
+  }
 }

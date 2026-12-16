@@ -836,6 +836,254 @@ export function createCarInstance({ carId = 'cartoon_sports', liveryColor = null
     );
   }
 
+  // Extract hinged driver-side car door via exact planar polygon clipping (zero jagged/torn triangles on any car mesh!)
+  const doorSide = (meta.seat?.x ?? -0.22) > 0.05 ? 1 : -1;
+  let frontWheelZ = halfL * 0.58;
+  let rearWheelZ = -halfL * 0.58;
+  let avgWheelRadius = 0.34;
+  if (wheels.length >= 2) {
+    let fSum = 0, fCnt = 0, rSum = 0, rCnt = 0, radSum = 0;
+    for (const w of wheels) {
+      const wz = w.steerPivot.position.z;
+      if (wz >= 0) { fSum += wz; fCnt++; }
+      else { rSum += wz; rCnt++; }
+      radSum += (w.radius || 0.34);
+    }
+    if (fCnt) frontWheelZ = fSum / fCnt;
+    if (rCnt) rearWheelZ = rSum / rCnt;
+    avgWheelRadius = radSum / wheels.length;
+  }
+  const seatZRef = meta.seat?.z ?? -0.12;
+  const dMinZ = Math.max(rearWheelZ + avgWheelRadius + 0.08, Math.max(-0.42, seatZRef - 0.20));
+  const dMaxZ = Math.max(dMinZ + 0.36, Math.min(frontWheelZ - avgWheelRadius - 0.05, Math.min(0.48, dMinZ + 0.62)));
+  const dMinX = halfW * 0.74;
+  const dMinY = -halfH * 0.30;
+  const dMaxY = halfH * 0.52;
+  const hingeX = doorSide * halfW * 0.90;
+  const hingeY = 0;
+  const hingeZ = dMaxZ;
+
+  const doorPivot = new THREE.Group();
+  doorPivot.position.set(hingeX, hingeY, hingeZ);
+  rollPivot.add(doorPivot);
+  const invHingeRoll = new THREE.Matrix4().makeTranslation(-hingeX, -hingeY, -hingeZ);
+  const dv0 = new THREE.Vector3();
+  const dv1 = new THREE.Vector3();
+  const dv2 = new THREE.Vector3();
+  const dnrm = new THREE.Vector3();
+
+  const doorPlanes = [
+    (p) => p.x * doorSide - dMinX,
+    (p) => p.y - dMinY,
+    (p) => dMaxY - p.y,
+    (p) => p.z - dMinZ,
+    (p) => dMaxZ - p.z
+  ];
+
+  const lerpDoorVert = (a, b, t) => {
+    const nx = a.nx + (b.nx - a.nx) * t;
+    const ny = a.ny + (b.ny - a.ny) * t;
+    const nz = a.nz + (b.nz - a.nz) * t;
+    const nLen = Math.hypot(nx, ny, nz) || 1;
+    return {
+      x: a.x + (b.x - a.x) * t,
+      y: a.y + (b.y - a.y) * t,
+      z: a.z + (b.z - a.z) * t,
+      nx: nx / nLen,
+      ny: ny / nLen,
+      nz: nz / nLen,
+      u: a.u + (b.u - a.u) * t,
+      v: a.v + (b.v - a.v) * t
+    };
+  };
+
+  const pushTriSafe = (outList, a, b, c) => {
+    const abx = b.x - a.x, aby = b.y - a.y, abz = b.z - a.z;
+    const acx = c.x - a.x, acy = c.y - a.y, acz = c.z - a.z;
+    const cx = aby * acz - abz * acy;
+    const cy = abz * acx - abx * acz;
+    const cz = abx * acy - aby * acx;
+    if (cx * cx + cy * cy + cz * cz > 1e-10) {
+      outList.push(a, b, c);
+    }
+  };
+
+  const splitTriByDoorPlanes = (v0, v1, v2, doorTris, keepTris) => {
+    let allInside = true;
+    for (let k = 0; k < 5; k++) {
+      const fn = doorPlanes[k];
+      const d0 = fn(v0);
+      const d1 = fn(v1);
+      const d2 = fn(v2);
+      if (d0 <= 1e-5 && d1 <= 1e-5 && d2 <= 1e-5) {
+        pushTriSafe(keepTris, v0, v1, v2);
+        return;
+      }
+      if (d0 < -1e-5 || d1 < -1e-5 || d2 < -1e-5) {
+        allInside = false;
+      }
+    }
+    if (allInside) {
+      pushTriSafe(doorTris, v0, v1, v2);
+      return;
+    }
+
+    let poly = [v0, v1, v2];
+    for (let k = 0; k < 5; k++) {
+      const fn = doorPlanes[k];
+      const inPoly = [];
+      const outPoly = [];
+      const n = poly.length;
+      for (let i = 0; i < n; i++) {
+        const A = poly[i];
+        const B = poly[(i + 1) % n];
+        const dA = fn(A);
+        const dB = fn(B);
+        if (dA >= -1e-5) inPoly.push(A);
+        if (dA <= 1e-5) outPoly.push(A);
+        if ((dA > 1e-5 && dB < -1e-5) || (dA < -1e-5 && dB > 1e-5)) {
+          const t = dA / (dA - dB);
+          const I = lerpDoorVert(A, B, t);
+          inPoly.push(I);
+          outPoly.push(I);
+        }
+      }
+      for (let j = 1; j < outPoly.length - 1; j++) {
+        pushTriSafe(keepTris, outPoly[0], outPoly[j], outPoly[j + 1]);
+      }
+      poly = inPoly;
+      if (poly.length < 3) return;
+    }
+    for (let j = 1; j < poly.length - 1; j++) {
+      pushTriSafe(doorTris, poly[0], poly[j], poly[j + 1]);
+    }
+  };
+
+  const doorMeshesList = [];
+  model.traverse((obj) => {
+    if (!obj.isMesh || !obj.visible || !obj.geometry?.attributes?.position || obj.isSkinnedMesh) return;
+    const nm = (obj.name || '').toLowerCase();
+    const pnm = (obj.parent?.name || '').toLowerCase();
+    const combined = `${nm} ${pnm}`;
+    if (
+      combined.includes('mirror') ||
+      combined.includes('mir1') ||
+      combined.includes('mir2') ||
+      combined.includes('spoiler') ||
+      combined.includes('bwing') ||
+      combined.includes('bumper') ||
+      combined.includes('hood') ||
+      combined.includes('trunk') ||
+      combined.includes('blinker') ||
+      combined.includes('wheel') ||
+      combined.includes('tire') ||
+      combined.includes('rim') ||
+      combined.includes('plate')
+    ) {
+      return;
+    }
+    doorMeshesList.push(obj);
+  });
+
+  for (const dm of doorMeshesList) {
+    const geom = dm.geometry;
+    const pos = geom.attributes.position;
+    const norm = geom.attributes.normal;
+    const uv = geom.attributes.uv;
+    const idx = geom.index;
+    const triCount = idx ? Math.floor(idx.count / 3) : Math.floor(pos.count / 3);
+    if (triCount === 0) continue;
+
+    const toChassis = getRelMat(dm);
+    const invToChassis = new THREE.Matrix4().copy(toChassis).invert();
+    const nMatToChassis = new THREE.Matrix3().getNormalMatrix(toChassis);
+    const invNMat = new THREE.Matrix3().getNormalMatrix(invToChassis);
+
+    const doorTris = [];
+    const keepTris = [];
+    const readChassisVert = (vi) => {
+      dv0.fromBufferAttribute(pos, vi).applyMatrix4(toChassis);
+      let nx = 0, ny = 1, nz = 0;
+      if (norm) {
+        dnrm.fromBufferAttribute(norm, vi).applyMatrix3(nMatToChassis).normalize();
+        nx = dnrm.x; ny = dnrm.y; nz = dnrm.z;
+      }
+      return {
+        x: dv0.x, y: dv0.y, z: dv0.z,
+        nx, ny, nz,
+        u: uv ? uv.getX(vi) : 0,
+        v: uv ? uv.getY(vi) : 0
+      };
+    };
+
+    for (let t = 0; t < triCount; t++) {
+      const i0 = idx ? idx.getX(t * 3) : t * 3;
+      const i1 = idx ? idx.getX(t * 3 + 1) : t * 3 + 1;
+      const i2 = idx ? idx.getX(t * 3 + 2) : t * 3 + 2;
+      splitTriByDoorPlanes(readChassisVert(i0), readChassisVert(i1), readChassisVert(i2), doorTris, keepTris);
+    }
+    if (!doorTris.length) continue;
+
+    const buildVertGeom = (tris, xformMat, normalMat) => {
+      const g = new THREE.BufferGeometry();
+      const count = tris.length;
+      const pArr = new Float32Array(count * 3);
+      const nArr = norm ? new Float32Array(count * 3) : null;
+      const uArr = uv ? new Float32Array(count * 2) : null;
+      for (let i = 0; i < count; i++) {
+        const vert = tris[i];
+        dv0.set(vert.x, vert.y, vert.z).applyMatrix4(xformMat);
+        pArr[i * 3] = dv0.x;
+        pArr[i * 3 + 1] = dv0.y;
+        pArr[i * 3 + 2] = dv0.z;
+        if (nArr && norm) {
+          dnrm.set(vert.nx, vert.ny, vert.nz);
+          if (normalMat) dnrm.applyMatrix3(normalMat).normalize();
+          nArr[i * 3] = dnrm.x;
+          nArr[i * 3 + 1] = dnrm.y;
+          nArr[i * 3 + 2] = dnrm.z;
+        }
+        if (uArr && uv) {
+          uArr[i * 2] = vert.u;
+          uArr[i * 2 + 1] = vert.v;
+        }
+      }
+      g.setAttribute('position', new THREE.BufferAttribute(pArr, 3));
+      if (nArr) g.setAttribute('normal', new THREE.BufferAttribute(nArr, 3));
+      else g.computeVertexNormals();
+      if (uArr) g.setAttribute('uv', new THREE.BufferAttribute(uArr, 2));
+      return g;
+    };
+
+    const doorMat = dm.material?.clone ? dm.material.clone() : dm.material;
+    if (doorMat && 'side' in doorMat) doorMat.side = THREE.DoubleSide;
+    const matchedGlass = glassMeshes.find((gm) => gm.obj === dm);
+    if (!matchedGlass && doorMat && !damageMaterials.includes(doorMat)) {
+      if (doorMat.color && doorMat.userData.origColorHex === undefined) {
+        doorMat.userData.origColorHex = doorMat.color.getHex();
+      }
+      if (typeof doorMat.roughness === 'number' && doorMat.userData.origRoughness === undefined) {
+        doorMat.userData.origRoughness = doorMat.roughness;
+      }
+      damageMaterials.push(doorMat);
+    }
+
+    const doorMesh = new THREE.Mesh(buildVertGeom(doorTris, invHingeRoll, null), doorMat);
+    doorMesh.castShadow = dm.castShadow;
+    doorMesh.receiveShadow = dm.receiveShadow;
+    doorPivot.add(doorMesh);
+
+    if (matchedGlass) {
+      glassMeshes.push({ obj: doorMesh, outerMat: matchedGlass.outerMat, isCockpitGlass: matchedGlass.isCockpitGlass });
+    }
+
+    if (keepTris.length) {
+      dm.geometry = buildVertGeom(keepTris, invToChassis, invNMat);
+    } else {
+      dm.visible = false;
+    }
+  }
+
   const shadowGeo = new THREE.PlaneGeometry(halfW * 2.15, meta.targetLength * 1.1);
   shadowGeo.rotateX(-Math.PI / 2);
   const shadowPlane = new THREE.Mesh(
@@ -1129,9 +1377,76 @@ export function createCarInstance({ carId = 'cartoon_sports', liveryColor = null
     syncGlassMaterials();
   };
 
+  const computePrimaryColorHex = () => {
+    if (liveryColor !== null && liveryColor !== undefined) {
+      return typeof liveryColor === 'number' ? liveryColor : new THREE.Color(liveryColor).getHex();
+    }
+    const pm = paintMaterials[0];
+    if (pm?.color) {
+      const col = pm.color.clone();
+      const hsl = { h: 0, s: 0, l: 0 };
+      col.getHSL(hsl);
+      // If paintMat is pure tinted color (not washed white under a painted texture), return it directly
+      if (hsl.s > 0.18 || !pm.map?.image) {
+        return col.multiplyScalar(1 / 0.88).getHex();
+      }
+    }
+    // Sample vibrant pigment directly from the main body diffuse texture if present (e.g. Ferrari / Cyberpunk / Abarth)
+    const sampleMat = paintMaterials[0] || damageMaterials[0];
+    const img = sampleMat?.map?.image;
+    if (img && typeof document !== 'undefined') {
+      try {
+        const c = document.createElement('canvas');
+        c.width = 16;
+        c.height = 16;
+        const ctx = c.getContext('2d');
+        if (ctx) {
+          ctx.drawImage(img, 0, 0, 16, 16);
+          const data = ctx.getImageData(0, 0, 16, 16).data;
+          let bestScore = -1;
+          let bestR = 220;
+          let bestG = 38;
+          let bestB = 38;
+          for (let i = 0; i < data.length; i += 4) {
+            const r = data[i];
+            const g = data[i + 1];
+            const b = data[i + 2];
+            const maxC = Math.max(r, g, b);
+            const minC = Math.min(r, g, b);
+            const sat = maxC - minC;
+            if (sat > bestScore && maxC > 45) {
+              bestScore = sat;
+              bestR = r;
+              bestG = g;
+              bestB = b;
+            }
+          }
+          if (bestScore > 18) {
+            return (bestR << 16) | (bestG << 8) | bestB;
+          }
+        }
+      } catch {}
+    }
+    return 0xdc2626;
+  };
+  const resolvedPrimaryColorHex = computePrimaryColorHex();
+
   return {
     root: carRoot,
     chassisPivot,
+    seatParent: rollPivot,
+    halfW,
+    halfH,
+    halfL,
+    cockpit: meta.cockpit,
+    seat: meta.seat || meta.cockpit,
+    setDoorOpen(amount = 0) {
+      const clamped = THREE.MathUtils.clamp(amount, 0, 1);
+      doorPivot.rotation.y = -doorSide * clamped * 1.05;
+    },
+    getPrimaryColorHex() {
+      return resolvedPrimaryColorHex;
+    },
     setCockpitView(enabled) {
       cockpitEnabled = Boolean(enabled);
       syncGlassMaterials();

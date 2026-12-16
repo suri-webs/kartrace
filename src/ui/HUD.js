@@ -28,6 +28,8 @@ export class HUD {
     this.elBrk = document.getElementById('bar-brk');
     this.elWrongWay = document.getElementById('wrong-way');
     this.elLapBanner = document.getElementById('lap-banner');
+    this.elDrivePrompt = document.getElementById('drive-prompt');
+    this.elFootHint = document.getElementById('foot-hint');
     this.elWeaponPanel = document.getElementById('weapon-panel');
     this.elWeaponIcon = document.getElementById('weapon-icon');
     this.elWeaponName = document.getElementById('weapon-name');
@@ -127,6 +129,31 @@ export class HUD {
     this.bannerTimer = duration;
   }
 
+  setOnFootState({ isOnFoot = false, nearCarDoor = false, repairPct = 100, canDrive = true } = {}) {
+    if (
+      this._cache.onFoot !== isOnFoot ||
+      this._cache.nearDoor !== nearCarDoor ||
+      this._cache.repairPct !== repairPct ||
+      this._cache.canDrive !== canDrive
+    ) {
+      this._cache.onFoot = isOnFoot;
+      this._cache.nearDoor = nearCarDoor;
+      this._cache.repairPct = repairPct;
+      this._cache.canDrive = canDrive;
+      if (this.elDrivePrompt) {
+        const showPrompt = isOnFoot && nearCarDoor && canDrive;
+        this.elDrivePrompt.classList.toggle('hidden', !showPrompt);
+        if (showPrompt) {
+          this.elDrivePrompt.classList.remove('repairing');
+          this.elDrivePrompt.innerHTML = '<kbd>E</kbd> DRIVE CAR';
+        }
+      }
+      if (this.elFootHint) {
+        this.elFootHint.classList.add('hidden');
+      }
+    }
+  }
+
   update({
     dt,
     speedKmh,
@@ -199,7 +226,11 @@ export class HUD {
       }
     }
 
-    this.elCurLap.textContent = formatTime(currentLapMs);
+    const lapBucket = currentLapMs > 0 ? ((currentLapMs / 47) | 0) : 0;
+    if (this._cache.lapBucket !== lapBucket) {
+      this._cache.lapBucket = lapBucket;
+      this.elCurLap.textContent = formatTime(currentLapMs);
+    }
     const bestText = formatTime(bestLapMs);
     if (this._cache.bestText !== bestText) {
       this._cache.bestText = bestText;
@@ -221,22 +252,44 @@ export class HUD {
     if (this.elWeaponPanel) {
       const nextIcon = weapon?.def?.iconImg || '';
       if (weapon && nextIcon) {
-        this.elWeaponPanel.classList.remove('hidden');
+        if (!this._cache.weaponShown) {
+          this._cache.weaponShown = true;
+          this.elWeaponPanel.classList.remove('hidden');
+        }
         if (this._cache.weaponIcon !== nextIcon) {
           this._cache.weaponIcon = nextIcon;
           this.elWeaponIcon.src = nextIcon;
           this.elWeaponIcon.alt = weapon.def.name;
         }
-        if (this.elWeaponName) this.elWeaponName.textContent = weapon.def.name;
-        if (this.elWeaponAmmo) this.elWeaponAmmo.textContent = weapon.ammo > 0 ? `${weapon.ammo}/${weapon.maxAmmo}` : 'FIRING!';
-        if (this.elTouchFire) this.elTouchFire.classList.toggle('hidden', weapon.ammo <= 0);
+        if (this.elWeaponName && this._cache.weaponName !== weapon.def.name) {
+          this._cache.weaponName = weapon.def.name;
+          this.elWeaponName.textContent = weapon.def.name;
+        }
+        const ammoText = weapon.ammo > 0 ? `${weapon.ammo}/${weapon.maxAmmo}` : 'FIRING!';
+        if (this.elWeaponAmmo && this._cache.weaponAmmo !== ammoText) {
+          this._cache.weaponAmmo = ammoText;
+          this.elWeaponAmmo.textContent = ammoText;
+        }
+        const hideTouchFire = weapon.ammo <= 0;
+        if (this.elTouchFire && this._cache.hideTouchFire !== hideTouchFire) {
+          this._cache.hideTouchFire = hideTouchFire;
+          this.elTouchFire.classList.toggle('hidden', hideTouchFire);
+        }
       } else {
-        this.elWeaponPanel.classList.add('hidden');
-        if (this.elTouchFire) this.elTouchFire.classList.toggle('hidden', !(weapon && weapon.ammo > 0));
+        if (this._cache.weaponShown !== false) {
+          this._cache.weaponShown = false;
+          this.elWeaponPanel.classList.add('hidden');
+        }
+        const hideTouchFire = !(weapon && weapon.ammo > 0);
+        if (this.elTouchFire && this._cache.hideTouchFire !== hideTouchFire) {
+          this._cache.hideTouchFire = hideTouchFire;
+          this.elTouchFire.classList.toggle('hidden', hideTouchFire);
+        }
       }
-      if (this.elWeaponKills) {
+      if (this.elWeaponKills && this._cache.kills !== kills) {
+        this._cache.kills = kills;
         this.elWeaponKills.classList.toggle('hidden', kills <= 0);
-        if (kills > 0) this.elWeaponKills.textContent = `💥 ${kills}`;
+        if (kills > 0) this.elWeaponKills.textContent = `${kills}`;
       }
     }
 
@@ -266,7 +319,8 @@ export class HUD {
     // Active ? Lootboxes on minimap
     for (const lb of lootboxes) {
       if (!lb.active) continue;
-      const [bx, by] = this.toMap(lb.pos.x, lb.pos.z);
+      const bx = this.mapOffsetX + (lb.pos.x - this.trackProgress.minX) * this.mapScale;
+      const by = this.mapOffsetZ + (lb.pos.z - this.trackProgress.minZ) * this.mapScale;
       ctx.fillStyle = '#facc15';
       ctx.fillRect(bx - 3.5, by - 3.5, 7, 7);
       ctx.strokeStyle = '#78350f';
@@ -276,7 +330,8 @@ export class HUD {
 
     // AI dots (grey if destroyed, frost-blue if frozen, cyan if active)
     for (const ai of aiCars) {
-      const [ax, ay] = this.toMap(ai.position.x, ai.position.z);
+      const ax = this.mapOffsetX + (ai.position.x - this.trackProgress.minX) * this.mapScale;
+      const ay = this.mapOffsetZ + (ai.position.z - this.trackProgress.minZ) * this.mapScale;
       ctx.beginPath();
       ctx.arc(ax, ay, 4.5, 0, Math.PI * 2);
       ctx.fillStyle = ai.destroyed ? '#64748b' : ai.frozen ? '#bae6fd' : '#38bdf8';
@@ -284,7 +339,8 @@ export class HUD {
     }
 
     // Player dot
-    const [px, py] = this.toMap(playerPos.x, playerPos.z);
+    const px = this.mapOffsetX + (playerPos.x - this.trackProgress.minX) * this.mapScale;
+    const py = this.mapOffsetZ + (playerPos.z - this.trackProgress.minZ) * this.mapScale;
     ctx.beginPath();
     ctx.arc(px, py, 5.5, 0, Math.PI * 2);
     ctx.fillStyle = '#ef4444';

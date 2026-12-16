@@ -2,8 +2,10 @@ import * as THREE from 'three';
 import './style.css';
 import { loadRaceTrack, buildOutdoorEnvironment, SURFACE } from './game/TrackLoader.js';
 import { preloadCarModel, createCarInstance, setCarTextureAnisotropy } from './game/CarModel.js';
+import { preloadRacerGirl, createRacerGirlInstance, isRacerGirlLoaded } from './game/RacerGirl.js';
 import { TRACK_CATALOG, getTrackMeta } from './data/trackCatalog.js';
 import { CAR_CATALOG, getCarMeta } from './data/carCatalog.js';
+import { CHARACTER_IDS } from './data/characterCatalog.js';
 import { TrackProgress } from './game/TrackProgress.js';
 import { CarPhysics } from './game/CarPhysics.js';
 import { AIRacer } from './game/AIRacer.js';
@@ -11,11 +13,12 @@ import { ParticleFX } from './game/Particles.js';
 import { AudioEngine } from './game/AudioEngine.js';
 import { CameraRig } from './game/CameraRig.js';
 import { WeaponSystem } from './game/WeaponSystem.js';
+import { populateMenuThumbnails } from './game/ThumbnailStudio.js';
 import { HUD, formatTime } from './ui/HUD.js';
 
 const canvas = document.getElementById('game-canvas');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.15));
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.12;
@@ -112,6 +115,7 @@ const weapons = new WeaponSystem({ scene, particles, audio });
 
 let track = null;
 let playerCar = null;
+let playerGirl = null;
 let playerPhysics = null;
 let aiRacers = [];
 const preloadedCarIds = new Set();
@@ -119,6 +123,7 @@ const preloadedCarIds = new Set();
 const config = {
   trackId: 'gp',
   carId: 'cartoon_sports',
+  characterId: 'racer_girl',
   mode: 'race',
   totalLaps: 3,
   gearbox: 'auto',
@@ -144,6 +149,7 @@ let finishModalShown = false;
 let playerFinishParkPos = null;
 let finishElapsed = 0;
 let finishBurstTimer = 0;
+let wasPlayerEjected = false;
 
 // Input state
 const input = {
@@ -154,6 +160,27 @@ const input = {
   handbrake: false,
   boost: false
 };
+
+const _footInput = { forward: false, back: false, left: false, right: false, sprint: false, jump: false };
+const _driverWorldPos = new THREE.Vector3();
+
+const PLAYER_REPAIR_DURATION = 5.5;
+let playerRepairTimer = 0;
+
+function tryEnterCarFromFoot() {
+  if (state !== 'racing' || !playerGirl?.isNearCarDoor?.()) return false;
+  if (playerRepairTimer > 0) {
+    const pct = Math.round((1 - playerRepairTimer / PLAYER_REPAIR_DURATION) * 100);
+    hud.showBanner(`🔧 CAR REPAIRING (${pct}%) — WAIT UNTIL 100%!`, 1.4);
+    return false;
+  }
+  if (playerGirl.enterCarFromFoot()) {
+    if (document.pointerLockElement === canvas) document.exitPointerLock?.();
+    hud.setOnFootState?.({ isOnFoot: false, nearCarDoor: false, repairPct: 100, canDrive: true });
+    return true;
+  }
+  return false;
+}
 
 function clearInputs() {
   input.throttle = false;
@@ -185,17 +212,27 @@ const elModalTitle = document.getElementById('modal-title');
 const elModalBody = document.getElementById('modal-body');
 const elBtnResume = document.getElementById('btn-resume');
 const elBtnStart = document.getElementById('btn-start');
+const elBtnStartLabel = elBtnStart?.querySelector?.('.start-text') || elBtnStart;
+const elDrivePrompt = document.getElementById('drive-prompt');
+if (elDrivePrompt) {
+  elDrivePrompt.addEventListener('click', (e) => {
+    e.stopPropagation();
+    tryEnterCarFromFoot();
+  });
+}
 let isSwitchingAsset = false;
+
+const compiledAssetKeys = new Set();
 
 async function switchTrack(trackId) {
   if (isSwitchingAsset) return;
   isSwitchingAsset = true;
   elBtnStart.disabled = true;
-  elBtnStart.textContent = 'LOADING MAP…';
+  elBtnStartLabel.textContent = 'LOADING MAP…';
   try {
     const meta = getTrackMeta(trackId);
     if (track && track.root) scene.remove(track.root);
-    const nextTrack = await loadRaceTrack(scene, renderer, meta);
+    const nextTrack = await loadRaceTrack(scene, renderer, meta, null, true);
     track = nextTrack;
     trackProgress = nextTrack.progress || new TrackProgress(meta.points, {
       laneSpread: meta.laneSpread,
@@ -205,15 +242,19 @@ async function switchTrack(trackId) {
     applyMapEnvironment(meta);
     hud.setTrackProgress(trackProgress, meta.tag);
     const badgeEl = document.querySelector('#menu-overlay .badge.accent');
-    if (badgeEl) badgeEl.textContent = meta.tag;
+    if (badgeEl) badgeEl.innerHTML = `<img class="badge-flag-img" src="/ui-flag-icon.png" alt="" /> ${meta.tag}`;
     if (playerPhysics) playerPhysics.setTrack(track, trackProgress);
     setupGridAndCars();
-    renderer.compile(scene, camera);
+    const key = `track:${meta.id}`;
+    if (!compiledAssetKeys.has(key)) {
+      compiledAssetKeys.add(key);
+      renderer.compileAsync?.(scene, camera)?.catch?.(() => {});
+    }
   } catch (err) {
     console.error('Map switch failed:', err);
   } finally {
     elBtnStart.disabled = false;
-    elBtnStart.textContent = 'START SESSION';
+    elBtnStartLabel.textContent = 'START SESSION';
     isSwitchingAsset = false;
   }
 }
@@ -222,13 +263,16 @@ async function switchCar(carId) {
   if (isSwitchingAsset) return;
   isSwitchingAsset = true;
   elBtnStart.disabled = true;
-  elBtnStart.textContent = 'LOADING CAR…';
+  elBtnStartLabel.textContent = 'LOADING CAR…';
   try {
     await preloadCarModel(carId);
     preloadedCarIds.add(carId);
+    if (playerGirl) playerGirl.destroy();
     if (playerCar && playerCar.root) scene.remove(playerCar.root);
     playerCar = createCarInstance({ carId, isPlayer: true });
     scene.add(playerCar.root);
+    playerGirl = createRacerGirlInstance({ carModel: playerCar, characterId: config.characterId, isPlayer: true });
+    playerGirl?.setCockpitHidden?.(cameraRig.modeIdx === 3 && state !== 'menu');
     audio.setCarProfile(carId);
     cameraRig.setCockpitConfig(getCarMeta(carId).cockpit);
     playerCar.setCockpitView?.(cameraRig.modeIdx === 3 && state !== 'menu');
@@ -237,12 +281,41 @@ async function switchCar(carId) {
       playerCar.root.position.copy(playerPhysics.position);
       playerCar.root.rotation.set(0, playerPhysics.yaw, 0);
     }
-    renderer.compile(scene, camera);
+    const key = `car:${carId}`;
+    if (!compiledAssetKeys.has(key)) {
+      compiledAssetKeys.add(key);
+      renderer.compileAsync?.(scene, camera)?.catch?.(() => {});
+    }
   } catch (err) {
     console.error('Car switch failed:', err);
   } finally {
     elBtnStart.disabled = false;
-    elBtnStart.textContent = 'START SESSION';
+    elBtnStartLabel.textContent = 'START SESSION';
+    isSwitchingAsset = false;
+  }
+}
+
+async function switchCharacter(characterId) {
+  if (isSwitchingAsset) return;
+  isSwitchingAsset = true;
+  elBtnStart.disabled = true;
+  elBtnStartLabel.textContent = 'LOADING DRIVER…';
+  try {
+    await preloadRacerGirl(characterId);
+    if (playerGirl) playerGirl.destroy();
+    playerGirl = createRacerGirlInstance({ carModel: playerCar, characterId, isPlayer: true });
+    playerGirl?.setCockpitHidden?.(cameraRig.modeIdx === 3 && state !== 'menu');
+    playerGirl?.setState({ dt: 0.016, mode: 'outside', walkProgress: 0, steerAngle: 0 });
+    const key = `char:${characterId}`;
+    if (!compiledAssetKeys.has(key)) {
+      compiledAssetKeys.add(key);
+      renderer.compileAsync?.(scene, camera)?.catch?.(() => {});
+    }
+  } catch (err) {
+    console.error('Character switch failed:', err);
+  } finally {
+    elBtnStart.disabled = false;
+    elBtnStartLabel.textContent = 'START SESSION';
     isSwitchingAsset = false;
   }
 }
@@ -290,6 +363,8 @@ function bindSegmented(id, key, parseVal = (v) => v) {
       switchTrack(config.trackId);
     } else if (key === 'carId') {
       switchCar(config.carId);
+    } else if (key === 'characterId') {
+      switchCharacter(config.characterId);
     }
   });
 }
@@ -297,17 +372,17 @@ function bindSegmented(id, key, parseVal = (v) => v) {
 function applyQuality() {
   const dpr = window.devicePixelRatio || 1;
   if (config.quality === 'high') {
-    renderer.setPixelRatio(Math.min(dpr, 1.45));
+    renderer.setPixelRatio(Math.min(dpr, 1.5));
     renderer.shadowMap.enabled = true;
     sunLight.castShadow = true;
-    camera.far = 900;
+    camera.far = 850;
   } else if (config.quality === 'balanced') {
-    renderer.setPixelRatio(Math.min(dpr, 1.15));
+    renderer.setPixelRatio(Math.min(dpr, 1.25));
     renderer.shadowMap.enabled = false;
     sunLight.castShadow = false;
-    camera.far = 700;
+    camera.far = 680;
   } else {
-    renderer.setPixelRatio(Math.min(dpr, 0.85));
+    renderer.setPixelRatio(Math.min(dpr, 0.9));
     renderer.shadowMap.enabled = false;
     sunLight.castShadow = false;
     camera.far = 520;
@@ -318,10 +393,52 @@ function applyQuality() {
 
 bindSegmented('track-select', 'trackId');
 bindSegmented('car-select', 'carId');
+bindSegmented('character-select', 'characterId');
 bindSegmented('mode-select', 'mode');
 bindSegmented('laps-select', 'totalLaps', Number);
 bindSegmented('gearbox-select', 'gearbox');
 bindSegmented('quality-select', 'quality');
+
+const bindCarouselArrows = (wrapId, prevId, nextId, stepPx = 150) => {
+  const wrap = document.getElementById(wrapId);
+  const pBtn = document.getElementById(prevId);
+  const nBtn = document.getElementById(nextId);
+  if (wrap && pBtn) pBtn.addEventListener('click', () => wrap.scrollBy({ left: -stepPx, behavior: 'smooth' }));
+  if (wrap && nBtn) nBtn.addEventListener('click', () => wrap.scrollBy({ left: stepPx, behavior: 'smooth' }));
+};
+bindCarouselArrows('track-select', 'track-prev', 'track-next', 155);
+bindCarouselArrows('car-select', 'car-prev', 'car-next', 165);
+const elMenuGearBtn = document.getElementById('menu-gear-btn');
+const elSettingsModal = document.getElementById('settings-modal');
+const elSettingsCloseBtn = document.getElementById('settings-close-btn');
+const elSettingsDoneBtn = document.getElementById('settings-done-btn');
+const elSettingsAudioBtn = document.getElementById('settings-audio-btn');
+
+const openSettingsModal = () => elSettingsModal?.classList.remove('hidden');
+const closeSettingsModal = () => elSettingsModal?.classList.add('hidden');
+
+if (elMenuGearBtn) {
+  elMenuGearBtn.addEventListener('click', openSettingsModal);
+}
+if (elSettingsCloseBtn) {
+  elSettingsCloseBtn.addEventListener('click', closeSettingsModal);
+}
+if (elSettingsDoneBtn) {
+  elSettingsDoneBtn.addEventListener('click', closeSettingsModal);
+}
+if (elSettingsModal) {
+  elSettingsModal.addEventListener('click', (e) => {
+    if (e.target === elSettingsModal) closeSettingsModal();
+  });
+}
+if (elSettingsAudioBtn) {
+  elSettingsAudioBtn.addEventListener('click', () => {
+    audio.init();
+    const muted = audio.toggleMute();
+    hud.setMuted(muted);
+    elSettingsAudioBtn.textContent = muted ? 'Sound Effects: OFF' : 'Sound Effects: ON';
+  });
+}
 applyQuality();
 
 // Touch detection
@@ -354,13 +471,13 @@ if ('ontouchstart' in window || navigator.maxTouchPoints > 0) {
 let pendingWeaponFire = false;
 function tryFireWeapon() {
   if (state !== 'racing' || !playerCar || !playerPhysics) return;
+  if (playerGirl?.isOnFoot?.()) return;
   pendingWeaponFire = true;
 }
 
 canvas.addEventListener('pointerdown', (e) => {
-  if (e.button === 0 && state === 'racing') {
-    tryFireWeapon();
-  }
+  if (state !== 'racing') return;
+  if (e.button === 0) tryFireWeapon();
 });
 
 // Keyboard listeners
@@ -392,7 +509,11 @@ window.addEventListener('keydown', (e) => {
       if (playerCar && (state === 'racing' || state === 'countdown')) playerCar.triggerBackfire(0.28);
       break;
     case 'KeyE':
-      if (playerPhysics && state === 'racing') playerPhysics.shiftUp();
+      if (state === 'racing' && playerGirl?.isOnFoot?.()) {
+        tryEnterCarFromFoot();
+      } else if (playerPhysics && state === 'racing') {
+        playerPhysics.shiftUp();
+      }
       break;
     case 'KeyQ':
       if (playerPhysics && state === 'racing') playerPhysics.shiftDown();
@@ -400,10 +521,17 @@ window.addEventListener('keydown', (e) => {
     case 'KeyF':
       tryFireWeapon();
       break;
+    case 'Enter':
+      if (state === 'racing' && playerGirl?.isOnFoot?.()) {
+        tryEnterCarFromFoot();
+      }
+      break;
     case 'KeyC':
       if (state === 'racing' || state === 'countdown') {
         const modeName = cameraRig.cycleMode();
-        playerCar?.setCockpitView?.(cameraRig.modeIdx === 3);
+        const isCockpit = cameraRig.modeIdx === 3;
+        playerCar?.setCockpitView?.(isCockpit);
+        playerGirl?.setCockpitHidden?.(isCockpit);
         hud.showBanner(`CAMERA: ${modeName.toUpperCase()}`, 1.4);
       }
       break;
@@ -521,6 +649,7 @@ function finishRace() {
   clearInputs();
   weapons.clearProjectiles();
   weapons.equipped = null;
+  hud.setOnFootState?.({ isOnFoot: false, nearCarDoor: false });
   if (playerCar?.clearWeapon) playerCar.clearWeapon();
   finishModalShown = false;
   finishElapsed = 0;
@@ -544,12 +673,12 @@ function finishRace() {
   playerCar.triggerBackfire();
 
   const bannerMsg = !isRace
-    ? '🏆 SESSION COMPLETE!'
+    ? 'SESSION COMPLETE!'
     : pos === 1
-      ? '🏆 VICTORY! P1 CHAMPION!'
+      ? 'VICTORY! P1 CHAMPION!'
       : pos <= 3
-        ? `🥈 PODIUM FINISH — P${pos}!`
-        : `🏁 RACE FINISHED — P${pos}`;
+        ? `PODIUM FINISH — P${pos}!`
+        : `RACE FINISHED — P${pos}`;
   hud.showBanner(bannerMsg, 2.4);
 
   setTimeout(() => {
@@ -557,12 +686,12 @@ function finishRace() {
     finishModalShown = true;
 
     const badgeInfo = !isRace || pos === 1
-      ? { text: '🏆 1ST PLACE WINNER!', cls: 'tier-gold', cardGold: true }
+      ? { text: '1ST PLACE WINNER!', cls: 'tier-gold', cardGold: true }
       : pos === 2
-        ? { text: '🥈 2ND PLACE PODIUM', cls: 'tier-silver', cardGold: false }
+        ? { text: '2ND PLACE PODIUM', cls: 'tier-silver', cardGold: false }
         : pos === 3
-          ? { text: '🥉 3RD PLACE PODIUM', cls: 'tier-bronze', cardGold: false }
-          : { text: `🏁 FINISHED P${pos}`, cls: 'tier-cyan', cardGold: false };
+          ? { text: '3RD PLACE PODIUM', cls: 'tier-bronze', cardGold: false }
+          : { text: `FINISHED P${pos}`, cls: 'tier-cyan', cardGold: false };
 
     elModalVictoryBadge.textContent = badgeInfo.text;
     elModalVictoryBadge.className = `victory-badge ${badgeInfo.cls}`;
@@ -590,8 +719,9 @@ function finishRace() {
 }
 
 function setupGridAndCars() {
-  // Remove old AI cars
+  // Remove old AI cars & girls
   for (const ai of aiRacers) {
+    ai.girl?.destroy?.();
     scene.remove(ai.car.root);
   }
   aiRacers = [];
@@ -613,6 +743,8 @@ function setupGridAndCars() {
     const laneScale = (trackProgress.laneSpread || 2.4) / 2.4;
     const loadedCarList = CAR_CATALOG.filter((c) => preloadedCarIds.has(c.id)).map((c) => c.id);
     const aiPool = loadedCarList.length ? loadedCarList : [config.carId];
+    const loadedCharList = CHARACTER_IDS.filter((id) => isRacerGirlLoaded(id));
+    const aiCharPool = loadedCharList.length ? loadedCharList : ['racer_girl'];
     const aiConfigs = [
       { id: 1, name: 'Horizon #2', color: 0x2563eb, slot: 0, pace: 1.04, lane: -2.2 * laneScale },
       { id: 2, name: 'Scuderia #7', color: 0xdc2626, slot: 1, pace: 0.99, lane: 2.2 * laneScale },
@@ -621,13 +753,16 @@ function setupGridAndCars() {
     for (let i = 0; i < aiConfigs.length; i++) {
       const cfg = aiConfigs[i];
       const aiCarId = aiPool[(i + 1) % aiPool.length];
+      const aiCharId = aiCharPool[(i + 1) % aiCharPool.length];
       const car = createCarInstance({ carId: aiCarId, liveryColor: cfg.color, isPlayer: false });
       scene.add(car.root);
       const ai = new AIRacer({
         id: cfg.id,
         name: cfg.name,
         carId: aiCarId,
+        characterId: aiCharId,
         carModel: car,
+        liveryColor: cfg.color,
         track,
         trackProgress,
         gridSlot: cfg.slot,
@@ -639,8 +774,13 @@ function setupGridAndCars() {
   }
 
   cameraRig.snap(playerPhysics.position, playerPhysics.yaw);
+  playerGirl?.setState({ dt: 0.016, mode: 'outside', walkProgress: 0, steerAngle: 0 });
+  for (const ai of aiRacers) ai.updateGirl?.({ dt: 0.016, mode: 'outside', walkProgress: 0 });
   particles.setGroundSampler?.(track);
   particles.clearSkids();
+  wasPlayerEjected = false;
+  playerRepairTimer = 0;
+  hud.setOnFootState?.({ isOnFoot: false, nearCarDoor: false, repairPct: 100, canDrive: true });
   if (weapons && track && trackProgress) {
     weapons.resetSession(playerCar, track, trackProgress, aiRacers);
   }
@@ -675,6 +815,7 @@ function startSession() {
   if (track && track.setGantryLights) track.setGantryLights(1, false);
   hud.setStartLights(1, false, true);
   playerCar?.setCockpitView?.(cameraRig.modeIdx === 3);
+  playerGirl?.setCockpitHidden?.(cameraRig.modeIdx === 3);
   state = 'countdown';
 }
 
@@ -713,28 +854,52 @@ async function init() {
   const nextFrame = () => new Promise((r) => requestAnimationFrame(r));
 
   try {
-    updateProgressUI('Downloading 3D track & car models…', 'LOADING…');
-    // Load only the active track + selected car first for fastest startup bandwidth
-    const [loadedTrack] = await Promise.all([
-      loadRaceTrack(scene, renderer, config.trackId, (p) => {
-        trackProg = p;
-        updateProgressUI('Streaming Race Circuit 3D geometry & textures…');
-      }),
-      preloadCarModel(config.carId, (p) => {
-        carProg = p;
-        updateProgressUI();
-      })
+    const totalTasks = TRACK_CATALOG.length + CAR_CATALOG.length + CHARACTER_IDS.length + 1;
+    let completedTasks = 0;
+    const markDone = (labelMsg) => {
+      completedTasks++;
+      const pct = Math.min(92, Math.max(10, Math.round((completedTasks / totalTasks) * 90)));
+      updateProgressUI(labelMsg || 'Loading all tracks, cars & drivers…', 'LOADING…', pct);
+    };
+
+    updateProgressUI('Loading all 3D maps, cars & drivers in parallel…', 'LOADING…', 12);
+
+    // Load ALL maps, ALL cars, ALL characters, and weapons in ONE parallel burst so live switches are instant
+    const trackPromises = TRACK_CATALOG.map((meta) =>
+      loadRaceTrack(scene, renderer, meta, null, meta.id === config.trackId)
+        .then((res) => { markDone(`Map ready: ${meta.tag}`); return res; })
+    );
+    const carPromises = CAR_CATALOG.map((c) =>
+      preloadCarModel(c.id)
+        .then(() => { preloadedCarIds.add(c.id); markDone(`Vehicle ready: ${c.name}`); })
+    );
+    const charPromises = CHARACTER_IDS.map((charId) =>
+      preloadRacerGirl(charId)
+        .then(() => { markDone(`Driver ready: ${charId}`); })
+        .catch((err) => console.error(`Driver ${charId} preload failed:`, err))
+    );
+    const weaponPromise = weapons.preloadAssets(renderer, camera).then(() => markDone('Weapons ready'));
+
+    const allResults = await Promise.all([
+      ...trackPromises,
+      ...carPromises,
+      ...charPromises,
+      weaponPromise
     ]);
 
-    preloadedCarIds.add(config.carId);
+    const activeIdx = TRACK_CATALOG.findIndex((m) => m.id === config.trackId);
+    const loadedTrack = allResults[activeIdx >= 0 ? activeIdx : 0];
     track = loadedTrack;
     trackProgress = loadedTrack.progress || trackProgress;
     applyMapEnvironment(loadedTrack.meta);
-    updateProgressUI('Finalizing vehicle rig & BVH physics…', 'LOADING…', 84);
-    await nextFrame();
+
+    compiledAssetKeys.add(`track:${config.trackId}`);
+    compiledAssetKeys.add(`car:${config.carId}`);
+    compiledAssetKeys.add(`char:${config.characterId}`);
 
     playerCar = createCarInstance({ carId: config.carId, isPlayer: true });
     scene.add(playerCar.root);
+    playerGirl = createRacerGirlInstance({ carModel: playerCar, characterId: config.characterId, isPlayer: true });
     cameraRig.setCockpitConfig(getCarMeta(config.carId).cockpit);
 
     playerPhysics = new CarPhysics({
@@ -744,47 +909,28 @@ async function init() {
       carProfile: getCarMeta(config.carId).physics
     });
     setupGridAndCars();
-    updateProgressUI('Compiling WebGL track shaders…', 'LOADING…', 94);
-    await nextFrame();
+    updateProgressUI('Compiling WebGL shaders…', 'LOADING…', 96);
 
-    // Pre-compile WebGL shaders so there is zero stutter when entering first corners
+    // Generate crisp real-3D thumbnails for all maps, cars & characters from loaded models
+    populateMenuThumbnails(renderer, scene.environment);
+
+    // Pre-compile WebGL shaders (including explosion/beam/ice VFX) once on boot so live racing stays stutter-free
+    weapons.warmUpShaders?.(renderer, camera);
     renderer.compile(scene, camera);
 
     updateProgressUI('Ready to Race!', 'READY!', 100);
-    await nextFrame();
 
     elLoadingBox.classList.add('hidden');
     elSetupPanel.classList.remove('hidden');
+    if (elMenuGearBtn) elMenuGearBtn.classList.remove('hidden');
+    if (elBtnStart) elBtnStart.classList.remove('hidden');
     elMenuOverlay.classList.remove('hidden');
     state = 'menu';
 
     if (elBootScreen) {
-      setTimeout(() => {
-        elBootScreen.classList.add('boot-done');
-        setTimeout(() => elBootScreen.classList.add('hidden'), 420);
-      }, 140);
+      elBootScreen.classList.add('boot-done');
+      setTimeout(() => elBootScreen.classList.add('hidden'), 260);
     }
-
-    // Now stream compact lootbox & weapon GLBs (~2.6 MB total) without competing with initial load
-    weapons.preloadAssets(renderer, camera);
-
-    // Sequentially warm up up to 2 extra car models ONLY while idle in menu so racing never lags
-    (async () => {
-      let warmed = 0;
-      for (const c of CAR_CATALOG) {
-        if (warmed >= 2) break;
-        while (state !== 'menu' || isSwitchingAsset) {
-          await new Promise((r) => setTimeout(r, 450));
-        }
-        if (preloadedCarIds.has(c.id)) continue;
-        try {
-          await preloadCarModel(c.id);
-          preloadedCarIds.add(c.id);
-          warmed++;
-        } catch { }
-        await new Promise((r) => setTimeout(r, 250));
-      }
-    })();
   } catch (err) {
     console.error('Asset load failed:', err);
     elLoadingDetail.textContent = `Error loading 3D assets: ${err.message}`;
@@ -807,6 +953,7 @@ let prevGear = 1;
 let prevThrottle = false;
 let prevPlayerFrozen = false;
 let prevPlayerDamage = -1;
+let prevSignedSpeed = 0;
 const _playerHoodPos = new THREE.Vector3();
 let menuOrbitAngle = 0.7;
 let fpsAccum = 0;
@@ -858,12 +1005,14 @@ const _dustHazeOptions = {
   baseVelZ: 0
 };
 let _tireFxAccum = 0;
+let _aiGirlFrame = 0;
+let _aiGirlAccumDt = 0;
 
 function animate(now) {
   requestAnimationFrame(animate);
-  const rawDt = Math.min(0.05, Math.max(0.002, (now - prevTime) / 1000));
+  const rawDt = Math.min(0.036, Math.max(0.002, (now - prevTime) / 1000));
   prevTime = now;
-  smoothDt = THREE.MathUtils.lerp(smoothDt, rawDt, 0.42);
+  smoothDt = THREE.MathUtils.lerp(smoothDt, rawDt, 0.65);
   const dt = smoothDt;
 
   fpsAccum += rawDt;
@@ -892,6 +1041,9 @@ function animate(now) {
     const camLeftX = viewFwdZ / vLen;
     const camLeftZ = -viewFwdX / vLen;
     camera.lookAt(p.x + camLeftX * 1.28, p.y + 0.62, p.z + camLeftZ * 1.28);
+
+    playerGirl?.setState({ dt, mode: 'outside', walkProgress: 0, steerAngle: 0 });
+    for (const ai of aiRacers) ai.updateGirl?.({ dt, mode: 'outside', walkProgress: 0 });
 
     sunLight.position.set(p.x + 45, p.y + 70, p.z + 35);
     sunLight.target.position.copy(p);
@@ -935,7 +1087,12 @@ function animate(now) {
       continuousFlame: input.boost ? 0.9 : input.throttle ? 0.45 : 0
     });
     audio.update({ rpm: revRpm, throttle: input.throttle || input.boost, boost: input.boost, slip: 0, curbRumble: 0, wallImpact: 0 });
-    for (const ai of aiRacers) ai.step(dt, false);
+    const walkProgress = THREE.MathUtils.clamp(countdownTimer / 2.25, 0, 1);
+    playerGirl?.setState({ dt, mode: 'boarding', walkProgress, steerAngle: playerPhysics.steerAngle });
+    for (const ai of aiRacers) {
+      ai.step(dt, false);
+      ai.updateGirl?.({ dt, mode: 'boarding', walkProgress });
+    }
 
     hud.update({
       dt,
@@ -966,11 +1123,30 @@ function animate(now) {
     // Step AI
     const elapsedRaceMs = now - raceStartTime;
     for (const ai of aiRacers) {
-      ai.step(dt, true, config.totalLaps, elapsedRaceMs, aiRacers);
+      ai.step(dt, true, config.totalLaps, elapsedRaceMs, aiRacers, particles, weapons);
     }
 
     // Step Player
     const telem = playerPhysics.step(dt, input, aiRacers);
+    if (telem.justCrashedBlast) {
+      weapons._spawnExplosion?.(playerPhysics.position, { id: 'rocket', colorHex: 0xff5a1f }, true);
+      playerCar.setWrecked?.(true, particles, playerPhysics.velocity, playerPhysics.position.y);
+    }
+    if (telem.justEjected) {
+      playerGirl?.triggerEjection?.({
+        worldScene: scene,
+        track,
+        trackProgress,
+        dirX: telem.justEjected.dirX,
+        dirZ: telem.justEjected.dirZ,
+        carVel: playerPhysics.velocity,
+        duration: 3.1
+      });
+      playerRepairTimer = PLAYER_REPAIR_DURATION;
+      playerPhysics.damage = 1.0;
+      playerPhysics.damageRecoveryDelay = 999;
+      hud.showBanner('💥 CAR BLASTED! WAIT FOR REPAIR & RETURN TO CAR!', 2.8);
+    }
     if (telem.justFellHazard) {
       const spPos = telem.justFellHazard.pos;
       particles.emit(spPos, 0xe0f2fe, 10, 4.5, {
@@ -1124,6 +1300,99 @@ function animate(now) {
       braking: playerPhysics.braking || input.brake || input.handbrake,
       continuousFlame
     });
+    const longAccel = THREE.MathUtils.clamp((telem.signedSpeedMs - prevSignedSpeed) / Math.max(0.005, dt), -22, 22);
+    prevSignedSpeed = telem.signedSpeedMs;
+    const lateralG = THREE.MathUtils.clamp(playerPhysics.angularVel * telem.speedMs, -22, 22);
+
+    const isFoot = Boolean(playerGirl?.isOnFoot?.());
+    _footInput.forward = isFoot && input.throttle;
+    _footInput.back = isFoot && input.brake;
+    _footInput.left = isFoot && input.left;
+    _footInput.right = isFoot && input.right;
+    _footInput.sprint = isFoot && input.boost;
+    _footInput.jump = isFoot && input.handbrake;
+
+    playerGirl?.setState({
+      dt,
+      mode: 'seated',
+      walkProgress: 1,
+      steerAngle: playerPhysics.steerAngle,
+      accelLong: longAccel,
+      lateralG,
+      curbRumble: telem.curbRumble,
+      bumpShock: Math.max(telem.wallImpact || 0, Math.abs(playerPhysics.landingPitchKick || 0) * 8),
+      flipRoll: playerPhysics.flipRoll,
+      flipPitch: playerPhysics.flipPitch,
+      airHeight: playerPhysics.airHeight,
+      footInput: _footInput,
+      camYaw: cameraRig.getControlYaw(),
+      collideCars: aiRacers
+    });
+    if (playerRepairTimer > 0) {
+      playerRepairTimer = Math.max(0, playerRepairTimer - dt);
+      playerPhysics.damage = 1.0;
+      playerPhysics.damageRecoveryDelay = 999;
+      if (Math.random() < 0.25) {
+        particles.emitSparks?.(playerPhysics.position, 2, 4.5, {
+          colors: [0xfde047, 0x38bdf8, 0xffffff],
+          upMin: 1.5,
+          upMax: 4.0,
+          yOffset: 0.45,
+          posJitter: 0.65
+        });
+      }
+      if (playerRepairTimer <= 0) {
+        playerPhysics.damage = 0;
+        playerPhysics.damageRecoveryDelay = 0;
+        prevPlayerDamage = 0;
+        playerCar.setWrecked?.(false);
+        playerCar.setDamage?.(0);
+        particles.emitSparks?.(playerPhysics.position, 18, 8.5, {
+          colors: [0x22c55e, 0x86efac, 0xffffff],
+          upMin: 2.0,
+          upMax: 5.5,
+          yOffset: 0.5
+        });
+        audio.playPickup?.();
+        hud.showBanner('✅ CAR 100% REPAIRED! PRESS [E] AT DOOR TO DRIVE!', 2.4);
+      }
+    }
+    const repairPct = playerRepairTimer > 0
+      ? Math.min(99, Math.max(0, Math.round((1 - playerRepairTimer / PLAYER_REPAIR_DURATION) * 100)))
+      : 100;
+    const nowEjected = Boolean(playerGirl?.isEjected?.());
+    hud.setOnFootState?.({
+      isOnFoot: Boolean(playerGirl?.isOnFoot?.()),
+      nearCarDoor: Boolean(playerGirl?.isNearCarDoor?.()),
+      repairPct,
+      canDrive: playerRepairTimer <= 0
+    });
+    if (nowEjected) {
+      playerPhysics.ejectedTimer = Math.max(playerPhysics.ejectedTimer, 0.25);
+      wasPlayerEjected = true;
+    } else if (wasPlayerEjected) {
+      wasPlayerEjected = false;
+      playerRepairTimer = 0;
+      playerPhysics.recoverInPlace();
+      prevPlayerDamage = 0;
+      playerCar.setWrecked?.(false);
+      playerCar.setDamage?.(0);
+      hud.showBanner('BACK IN CAR! DRIVE ON!', 1.4);
+    }
+    _aiGirlFrame = (_aiGirlFrame + 1) % 3;
+    _aiGirlAccumDt += dt;
+    const stepSeatedAiGirls = _aiGirlFrame === 0;
+    const seatedAiDt = _aiGirlAccumDt;
+    if (stepSeatedAiGirls) _aiGirlAccumDt = 0;
+    for (let i = 0; i < aiRacers.length; i++) {
+      const ai = aiRacers[i];
+      if (!ai.updateGirl) continue;
+      if (ai.destroyed || ai.girl?.isEjected?.()) {
+        ai.updateGirl({ dt, mode: 'seated', walkProgress: 1 });
+      } else if (stepSeatedAiGirls) {
+        ai.updateGirl({ dt: seatedAiDt, mode: 'seated', walkProgress: 1 });
+      }
+    }
 
     // Particle FX emitted cleanly from the rear left & rear right tires (or roof scrape sparks on flip)
     if (Math.abs(telem.flipRoll) > 1.1 && telem.airHeight < 0.15 && telem.speedMs > 4) {
@@ -1329,14 +1598,15 @@ function animate(now) {
     cameraRig.update({
       dt,
       carPos: playerPhysics.position,
-      airHeight: playerPhysics.airHeight,
+      airHeight: Math.max(playerPhysics.airHeight, playerPhysics.ejectedTimer > 0 ? 0.45 : 0),
       yaw: playerPhysics.yaw,
       velX: playerPhysics.velocity.x,
       velZ: playerPhysics.velocity.z,
       speedMs: telem.speedMs,
       curbRumble: telem.curbRumble,
       wallImpact: telem.wallImpact,
-      resolveCameraPos: track?.resolveCameraPos
+      resolveCameraPos: track?.resolveCameraPos,
+      humanCam: playerGirl?.getHumanCameraRig?.()
     });
 
     hud.update({
@@ -1378,6 +1648,7 @@ function animate(now) {
       dt,
       playerCar,
       playerPhysics,
+      playerGirl,
       aiCars: aiRacers,
       track,
       trackProgress,
@@ -1400,7 +1671,9 @@ function animate(now) {
     const elapsedRaceMs = now - raceStartTime;
     for (const ai of aiRacers) {
       ai.step(dt, true, config.totalLaps, elapsedRaceMs, aiRacers);
+      ai.updateGirl?.({ dt, mode: 'seated', walkProgress: 1 });
     }
+    playerGirl?.setState({ dt, mode: 'seated', walkProgress: 1, steerAngle: playerPhysics.steerAngle });
     if (playerFinishParkPos) {
       const dx = playerFinishParkPos.x - playerPhysics.position.x;
       const dz = playerFinishParkPos.z - playerPhysics.position.z;
