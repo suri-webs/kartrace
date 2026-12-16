@@ -221,7 +221,12 @@ export class HUD {
     if (this.elWeaponPanel) {
       if (weapon) {
         this.elWeaponPanel.classList.remove('hidden');
-        this.elWeaponIcon.textContent = weapon.def.icon;
+        const nextIcon = weapon.def.iconImg || '';
+        if (nextIcon && this._cache.weaponIcon !== nextIcon) {
+          this._cache.weaponIcon = nextIcon;
+          this.elWeaponIcon.src = nextIcon;
+          this.elWeaponIcon.alt = weapon.def.name;
+        }
         this.elWeaponName.textContent = weapon.def.name;
         this.elWeaponAmmo.textContent = weapon.ammo > 0 ? `${weapon.ammo}/${weapon.maxAmmo}` : 'FIRING!';
         if (this.elTouchFire) this.elTouchFire.classList.toggle('hidden', weapon.ammo <= 0);
