@@ -8,8 +8,7 @@ export const WEAPON_DEFS = [
   {
     id: 'rocket',
     name: 'ROCKET LAUNCHER',
-    icon: '🚀',
-    iconImg: '/weapon-rocket.jpg',
+    iconImg: '/weapon-rocket.png',
     file: '/ultrakill_rocket_launcher_remake_fixed_fan_art.glb',
     targetLength: 1.25,
     rotY: 0,
@@ -26,8 +25,7 @@ export const WEAPON_DEFS = [
   {
     id: 'snowball',
     name: 'SNOWBALL CANNON',
-    icon: '❄️',
-    iconImg: '/weapon-snowball.jpg',
+    iconImg: '/weapon-snowball.png',
     file: '/snow_conversor_snowball_launcher.glb',
     targetLength: 1.05,
     rotY: -Math.PI / 2,
@@ -45,8 +43,7 @@ export const WEAPON_DEFS = [
   {
     id: 'energy',
     name: 'ENERGY BLASTER',
-    icon: '⚡',
-    iconImg: '/weapon-energy.jpg',
+    iconImg: '/weapon-energy.png',
     file: '/energy_gun.glb',
     targetLength: 1.05,
     rotY: Math.PI,
@@ -1330,7 +1327,7 @@ export class WeaponSystem {
               opacity: 0.95
             });
             if (onPickupBanner) {
-              onPickupBanner(`${picked.icon} ${picked.name} EQUIPPED! [F / CLICK TO FIRE]`, 2.4);
+              onPickupBanner(`${picked.name} EQUIPPED! [F / CLICK TO FIRE]`, 2.4);
             }
           }
         }

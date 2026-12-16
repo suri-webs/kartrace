@@ -20,9 +20,9 @@ function serveRootAssets() {
     '/snow_conversor_snowball_launcher.glb',
     '/energy_gun.glb',
     '/boot-bg.jpg',
-    '/weapon-rocket.jpg',
-    '/weapon-snowball.jpg',
-    '/weapon-energy.jpg'
+    '/weapon-rocket.png',
+    '/weapon-snowball.png',
+    '/weapon-energy.png'
   ]);
   const attachMiddleware = (middlewares) => {
     middlewares.use((req, res, next) => {
@@ -31,7 +31,11 @@ function serveRootAssets() {
         const filePath = path.resolve(process.cwd(), '.' + cleanUrl);
         if (fs.existsSync(filePath)) {
           const stat = fs.statSync(filePath);
-          const contentType = cleanUrl.endsWith('.jpg') ? 'image/jpeg' : 'model/gltf-binary';
+          const contentType = cleanUrl.endsWith('.jpg')
+            ? 'image/jpeg'
+            : cleanUrl.endsWith('.png')
+              ? 'image/png'
+              : 'model/gltf-binary';
           res.setHeader('Content-Type', contentType);
           res.setHeader('Content-Length', stat.size);
           res.setHeader('Cache-Control', 'public, max-age=3600');
