@@ -10,14 +10,231 @@
       href="https://fonts.googleapis.com/css2?family=Fredoka:wght@600;700&family=Orbitron:wght@700;900&family=Inter:wght@500;600;700&display=swap"
       rel="stylesheet"
     />
-    <script type="module" crossorigin src="/assets/index-D-9UJpK8.js"></script>
+    <style>
+      html, body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: #060b16;
+        color: #f8fafc;
+        font-family: 'Inter', system-ui, -apple-system, sans-serif;
+      }
+      .hidden { display: none !important; }
+      #game-canvas { display: block; width: 100%; height: 100%; }
+
+      #boot-screen {
+        position: fixed;
+        inset: 0;
+        z-index: 9999;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 24px;
+        background:
+          radial-gradient(circle at 50% 34%, rgba(34, 211, 238, 0.14) 0%, transparent 48%),
+          radial-gradient(circle at 50% 82%, rgba(249, 115, 22, 0.16) 0%, transparent 55%),
+          linear-gradient(160deg, #0b1426 0%, #060b16 55%, #04070f 100%);
+        transition: opacity 0.42s ease, visibility 0.42s ease;
+      }
+      #boot-screen::before {
+        content: '';
+        position: absolute;
+        inset: 0;
+        background-image:
+          linear-gradient(rgba(56, 189, 248, 0.05) 1px, transparent 1px),
+          linear-gradient(90deg, rgba(56, 189, 248, 0.05) 1px, transparent 1px);
+        background-size: 46px 46px;
+        mask-image: radial-gradient(circle at 50% 50%, black 25%, transparent 78%);
+        pointer-events: none;
+      }
+      #boot-screen.boot-done {
+        opacity: 0;
+        visibility: hidden;
+        pointer-events: none;
+      }
+      .boot-card {
+        position: relative;
+        width: 100%;
+        max-width: 470px;
+        padding: 30px 28px 26px;
+        border-radius: 26px;
+        text-align: center;
+        background: linear-gradient(160deg, rgba(22, 34, 58, 0.92), rgba(10, 17, 32, 0.96));
+        border: 2px solid rgba(56, 189, 248, 0.38);
+        box-shadow:
+          0 0 42px rgba(34, 211, 238, 0.18),
+          0 24px 60px rgba(0, 0, 0, 0.65),
+          inset 0 1px 0 rgba(255, 255, 255, 0.18);
+      }
+      .boot-badge {
+        display: inline-block;
+        padding: 5px 14px;
+        border-radius: 999px;
+        font-size: 11px;
+        font-weight: 800;
+        letter-spacing: 0.12em;
+        text-transform: uppercase;
+        color: #fff;
+        background: linear-gradient(135deg, #f97316, #ea580c);
+        box-shadow: 0 4px 16px rgba(249, 115, 22, 0.38);
+        margin-bottom: 14px;
+      }
+      .boot-ring-wrap {
+        position: relative;
+        width: 82px;
+        height: 82px;
+        margin: 0 auto 14px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .boot-ring-spin {
+        position: absolute;
+        inset: 0;
+        border-radius: 50%;
+        border: 3.5px solid rgba(148, 163, 184, 0.16);
+        border-top-color: #f97316;
+        border-right-color: #22d3ee;
+        animation: boot-spin 0.9s linear infinite;
+      }
+      .boot-ring-inner {
+        position: absolute;
+        inset: 9px;
+        border-radius: 50%;
+        border: 2px dashed rgba(250, 204, 21, 0.35);
+        animation: boot-spin-rev 2.2s linear infinite;
+      }
+      .boot-wheel-icon {
+        font-size: 28px;
+        filter: drop-shadow(0 0 10px rgba(249, 115, 22, 0.55));
+      }
+      @keyframes boot-spin { to { transform: rotate(360deg); } }
+      @keyframes boot-spin-rev { to { transform: rotate(-360deg); } }
+      .boot-title {
+        margin: 0;
+        font-family: 'Orbitron', 'Fredoka', system-ui, sans-serif;
+        font-size: clamp(26px, 4vw, 34px);
+        font-weight: 900;
+        letter-spacing: 0.04em;
+        color: #ffffff;
+        text-shadow: 0 4px 18px rgba(34, 211, 238, 0.32);
+      }
+      .boot-title span {
+        color: #facc15;
+      }
+      .boot-sub {
+        margin: 6px 0 22px;
+        font-size: 13px;
+        color: #94a3b8;
+      }
+      .boot-progress-head {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        font-size: 12px;
+        font-weight: 700;
+        color: #e2e8f0;
+        margin-bottom: 8px;
+      }
+      #boot-pct {
+        font-family: 'Orbitron', monospace;
+        color: #38bdf8;
+        font-size: 13px;
+      }
+      .boot-track {
+        width: 100%;
+        height: 11px;
+        border-radius: 999px;
+        background: rgba(15, 23, 42, 0.95);
+        border: 1px solid rgba(148, 163, 184, 0.25);
+        overflow: hidden;
+      }
+      #boot-bar {
+        width: 6%;
+        height: 100%;
+        border-radius: 999px;
+        background: linear-gradient(90deg, #f97316 0%, #facc15 55%, #22d3ee 100%);
+        box-shadow: 0 0 14px rgba(249, 115, 22, 0.6);
+        transition: width 0.2s ease;
+      }
+      #boot-detail {
+        margin-top: 10px;
+        font-size: 12px;
+        color: #94a3b8;
+        min-height: 16px;
+      }
+      .boot-tip {
+        margin-top: 18px;
+        padding: 10px 14px;
+        border-radius: 12px;
+        background: rgba(15, 23, 42, 0.72);
+        border: 1px solid rgba(56, 189, 248, 0.18);
+        font-size: 11.5px;
+        line-height: 1.45;
+        color: #cbd5e1;
+      }
+      .boot-tip strong {
+        color: #facc15;
+      }
+      .boot-tip kbd {
+        display: inline-block;
+        padding: 1px 6px;
+        border-radius: 5px;
+        background: rgba(30, 41, 59, 0.95);
+        border: 1px solid rgba(148, 163, 184, 0.35);
+        color: #f8fafc;
+        font-size: 11px;
+        font-weight: 700;
+      }
+      #boot-retry {
+        margin-top: 14px;
+        padding: 10px 22px;
+        border: none;
+        border-radius: 12px;
+        font-weight: 800;
+        font-size: 13px;
+        color: #fff;
+        background: linear-gradient(135deg, #f97316, #ea580c);
+        cursor: pointer;
+      }
+    </style>
+    <script type="module" crossorigin src="/assets/index-CzbQG14z.js"></script>
     <link rel="stylesheet" crossorigin href="/assets/index-CPKcoln3.css">
   </head>
   <body>
     <canvas id="game-canvas"></canvas>
 
+    <!-- Instant Full-Screen Game Boot / Loading Screen -->
+    <div id="boot-screen" role="status" aria-live="polite">
+      <div class="boot-card">
+        <div class="boot-badge">GRAND PRIX COMBAT RACING</div>
+        <div class="boot-ring-wrap">
+          <div class="boot-ring-spin"></div>
+          <div class="boot-ring-inner"></div>
+          <span class="boot-wheel-icon">🏎️</span>
+        </div>
+        <h1 class="boot-title">CARTOON GP <span>3D</span></h1>
+        <p class="boot-sub">Warming up engines, physics &amp; 3D race circuits</p>
+
+        <div class="boot-progress-head">
+          <span id="boot-label">Initializing Game Engine…</span>
+          <span id="boot-pct">6%</span>
+        </div>
+        <div class="boot-track">
+          <div id="boot-bar"></div>
+        </div>
+        <div id="boot-detail">Preparing WebGL renderer &amp; track shaders…</div>
+        <div class="boot-tip" id="boot-tip">
+          <strong>PRO TIP:</strong> Hit <kbd>?</kbd> crates for Rocket Launchers, Snowball Cannons &amp; Energy Lasers — hold <kbd>Shift</kbd> for Nitro!
+        </div>
+        <button id="boot-retry" class="hidden" onclick="location.reload()">RETRY LOADING</button>
+      </div>
+    </div>
+
     <!-- Main Menu / Garage Overlay -->
-    <div id="menu-overlay" class="overlay">
+    <div id="menu-overlay" class="overlay hidden">
       <div class="menu-card">
         <div class="badge-row">
           <span class="badge accent">GRAND PRIX CIRCUIT</span>

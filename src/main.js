@@ -165,6 +165,12 @@ function clearInputs() {
 }
 
 // UI elements
+const elBootScreen = document.getElementById('boot-screen');
+const elBootBar = document.getElementById('boot-bar');
+const elBootPct = document.getElementById('boot-pct');
+const elBootLabel = document.getElementById('boot-label');
+const elBootDetail = document.getElementById('boot-detail');
+const elBootRetry = document.getElementById('boot-retry');
 const elMenuOverlay = document.getElementById('menu-overlay');
 const elLoadingBox = document.getElementById('loading-box');
 const elSetupPanel = document.getElementById('setup-panel');
@@ -694,14 +700,19 @@ function computePlayerStanding() {
 async function init() {
   let trackProg = 0;
   let carProg = 0;
-  const updateProgressUI = (msg) => {
-    const pct = Math.round((trackProg * 0.8 + carProg * 0.2) * 100);
+  const updateProgressUI = (msg, label = null) => {
+    const pct = Math.max(8, Math.round((trackProg * 0.8 + carProg * 0.2) * 100));
     elLoadingBar.style.width = `${pct}%`;
     elLoadingPct.textContent = `${pct}%`;
     if (msg) elLoadingDetail.textContent = msg;
+    if (elBootBar) elBootBar.style.width = `${pct}%`;
+    if (elBootPct) elBootPct.textContent = `${pct}%`;
+    if (msg && elBootDetail) elBootDetail.textContent = msg;
+    if (label && elBootLabel) elBootLabel.textContent = label;
   };
 
   try {
+    updateProgressUI('Downloading 3D track & car models…', 'Loading 3D Track & Vehicles…');
     // Load only the active track + selected car first for fastest startup bandwidth
     const [loadedTrack] = await Promise.all([
       loadRaceTrack(scene, renderer, config.trackId, (p) => {
@@ -718,7 +729,7 @@ async function init() {
     track = loadedTrack;
     trackProgress = loadedTrack.progress || trackProgress;
     applyMapEnvironment(loadedTrack.meta);
-    updateProgressUI('Finalizing vehicle rig & BVH physics...');
+    updateProgressUI('Finalizing vehicle rig & BVH physics…', 'Starting Engine…');
 
     playerCar = createCarInstance({ carId: config.carId, isPlayer: true });
     scene.add(playerCar.root);
@@ -730,9 +741,19 @@ async function init() {
     // Pre-compile WebGL shaders so there is zero stutter when entering first corners
     renderer.compile(scene, camera);
 
+    trackProg = 1;
+    carProg = 1;
+    updateProgressUI('Ready to Race!', 'Track Loaded');
+
     elLoadingBox.classList.add('hidden');
     elSetupPanel.classList.remove('hidden');
+    elMenuOverlay.classList.remove('hidden');
     state = 'menu';
+
+    if (elBootScreen) {
+      elBootScreen.classList.add('boot-done');
+      setTimeout(() => elBootScreen.classList.add('hidden'), 460);
+    }
 
     // Now stream compact lootbox & weapon GLBs (~2.6 MB total) without competing with initial load
     weapons.preloadAssets(renderer, camera);
@@ -757,6 +778,9 @@ async function init() {
   } catch (err) {
     console.error('Asset load failed:', err);
     elLoadingDetail.textContent = `Error loading 3D assets: ${err.message}`;
+    if (elBootLabel) elBootLabel.textContent = 'Asset Load Error';
+    if (elBootDetail) elBootDetail.textContent = `Error loading 3D assets: ${err.message}`;
+    if (elBootRetry) elBootRetry.classList.remove('hidden');
   }
 }
 
