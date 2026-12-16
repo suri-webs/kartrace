@@ -937,6 +937,29 @@ function animate(now) {
 
     // Step Player
     const telem = playerPhysics.step(dt, input, aiRacers);
+    if (telem.justFellHazard) {
+      const spPos = telem.justFellHazard.pos;
+      particles.emit(spPos, 0xe0f2fe, 10, 4.5, {
+        scaleStart: 0.45,
+        scaleEnd: 2.4,
+        upMin: 2.5,
+        upMax: 6.2,
+        gravity: 5.5,
+        maxLife: 0.85,
+        yOffset: 0.2,
+        opacity: 0.72
+      });
+      particles.spawnDebris?.(spPos, 14, 7.5, [0xe0f2fe, 0xbae6fd, 0xffffff], {
+        scaleMin: 0.16,
+        scaleMax: 0.34,
+        upMin: 3.5,
+        upMax: 8.5,
+        groundY: spPos.y
+      });
+      audio.playExplosion?.('snowball');
+      hud.showBanner('SPLASH! BACK ON TRACK', 1.8);
+      cameraRig.snap(playerPhysics.position, playerPhysics.yaw);
+    }
     const isPlayerFrozen = playerPhysics.frozenTimer > 0;
     if (isPlayerFrozen !== prevPlayerFrozen) {
       prevPlayerFrozen = isPlayerFrozen;

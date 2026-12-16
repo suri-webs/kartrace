@@ -29,6 +29,7 @@ export class CarPhysics {
     this.slipAmount = 0;
     this.curbRumble = 0;
     this.lastWallImpact = 0;
+    this.justFellHazard = null;
     this.damage = 0;
     this.damageCooldown = 0;
     this.damageRecoveryDelay = 0;
@@ -212,6 +213,7 @@ export class CarPhysics {
   }
 
   step(dt, input, aiCars = []) {
+    this.justFellHazard = null;
     if (this.damageCooldown > 0) this.damageCooldown = Math.max(0, this.damageCooldown - dt);
     if (this.damage > 0) {
       if (this.damageRecoveryDelay > 0) this.damageRecoveryDelay = Math.max(0, this.damageRecoveryDelay - dt);
@@ -280,6 +282,8 @@ export class CarPhysics {
         }
       }
     }
+
+    const mapCfg = this.trackProgress?.mapConfig;
 
     if (hits > 0) {
       // Prefer road/curb height if any wheel is on tarmac/curb so micro-seams never drop car
@@ -353,12 +357,21 @@ export class CarPhysics {
       this.slopePitch = THREE.MathUtils.lerp(this.slopePitch || 0, targetSlopePitch, 1 - Math.exp(-attitudeRate * dt));
       this.slopeRoll = THREE.MathUtils.lerp(this.slopeRoll || 0, targetSlopeRoll, 1 - Math.exp(-attitudeRate * dt));
     } else {
-      // Fallback: keep cleanly on roadRefY if off mesh
-      this.position.y = THREE.MathUtils.lerp(this.position.y, roadRefY, 1 - Math.exp(-24 * dt));
-      if (curProj.distanceFromCenter < 24 && this.position.y < roadRefY - 1.5) {
-        this.position.y = roadRefY;
+      if (mapCfg?.hazardWaterY != null) {
+        // Open water / abyss off bridge: let gravity pull the car down into the pond before respawning
+        const fallFloor = mapCfg.hazardWaterY - 0.65;
+        const worldYBefore = this.position.y + this.airHeight;
+        this.position.y = fallFloor;
+        this.airHeight = Math.max(0.02, worldYBefore - fallFloor);
+        this.prevGroundY = fallFloor;
+      } else {
+        // Fallback: keep cleanly on roadRefY if off mesh
+        this.position.y = THREE.MathUtils.lerp(this.position.y, roadRefY, 1 - Math.exp(-24 * dt));
+        if (curProj.distanceFromCenter < 24 && this.position.y < roadRefY - 1.5) {
+          this.position.y = roadRefY;
+        }
+        this.prevGroundY = this.position.y;
       }
-      this.prevGroundY = this.position.y;
       offHits = 4;
     }
 
@@ -374,7 +387,6 @@ export class CarPhysics {
       this.surface === SURFACE.ROAD ? 0.004 : this.surface === SURFACE.CURB ? 0.005 : 0.006;
     this.curbRumble = this.surface === SURFACE.CURB && speedMag > 6 ? Math.min(1, speedMag / 40) : 0;
 
-    const mapCfg = this.trackProgress?.mapConfig;
     const speedScale = (mapCfg?.speedScale ?? 1.0) * (this.paceScale ?? 1.0);
     const accelScale = (mapCfg?.accelScale ?? 1.0) * (this.paceScale ?? 1.0);
 
@@ -727,6 +739,23 @@ export class CarPhysics {
       }
     }
 
+    if (mapCfg?.hazardWaterY != null && hits === 0 && (this.position.y + this.airHeight) <= mapCfg.hazardWaterY + 0.12) {
+      const splashPos = this.position.clone().setY(mapCfg.hazardWaterY + 0.12);
+      const count = this.trackProgress.count;
+      const backSteps = mapCfg.hazardRespawnBack ?? 10;
+      const safeIdx = this.trackProgress.isPointToPoint
+        ? Math.max(0, this.hintIndex - backSteps)
+        : (this.hintIndex - backSteps + count) % count;
+      const safePt = this.trackProgress.points[safeIdx];
+      const safeTan = this.trackProgress.tangents[safeIdx];
+      const safeYaw = Math.atan2(safeTan.x, safeTan.z);
+      const preservedDmg = this.damage;
+      this.resetToPose(safePt, safeYaw);
+      this.damage = preservedDmg;
+      this.velocity.set(Math.sin(safeYaw) * 6, 0, Math.cos(safeYaw) * 6);
+      this.justFellHazard = { pos: splashPos };
+    }
+
     return {
       speedKmh: Math.round(speedMag * 3.6 * SPEED_DISPLAY_SCALE),
       signedSpeedMs: newForward,
@@ -740,7 +769,8 @@ export class CarPhysics {
       flipPitch: this.flipPitch,
       flipRoll: this.flipRoll,
       airHeight: this.airHeight,
-      damage: this.damage
+      damage: this.damage,
+      justFellHazard: this.justFellHazard
     };
   }
 }
