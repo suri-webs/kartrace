@@ -7,11 +7,12 @@ const GEAR_MAX_SPEEDS = [0, 12, 21, 30, 39, 47, 54];
 export const SPEED_DISPLAY_SCALE = 1.85;
 
 export class CarPhysics {
-  constructor({ track, trackProgress, gearbox = 'auto', paceScale = 1.0 }) {
+  constructor({ track, trackProgress, gearbox = 'auto', paceScale = 1.0, carProfile = null }) {
     this.track = track;
     this.trackProgress = trackProgress;
     this.gearbox = gearbox;
     this.paceScale = paceScale;
+    this.carProfile = carProfile || {};
 
     this.position = new THREE.Vector3();
     this.velocity = new THREE.Vector3();
@@ -60,6 +61,10 @@ export class CarPhysics {
     this.track = track;
     this.trackProgress = trackProgress;
     this.hintIndex = -1;
+  }
+
+  setCarProfile(carProfile) {
+    this.carProfile = carProfile || {};
   }
 
   resetToPose(pos, yaw) {
@@ -381,14 +386,19 @@ export class CarPhysics {
     else if (curbHits >= 1) this.surface = SURFACE.CURB;
     else this.surface = SURFACE.ROAD;
 
+    const carPhys = this.carProfile || {};
     const surfaceGrip =
-      this.surface === SURFACE.ROAD ? 1.0 : this.surface === SURFACE.CURB ? 0.96 : 0.92;
+      this.surface === SURFACE.ROAD
+        ? 1.0
+        : this.surface === SURFACE.CURB
+          ? 0.96
+          : Math.min(1.0, 0.92 * (carPhys.offroadGripScale ?? 1.0));
     const rollingDrag =
       this.surface === SURFACE.ROAD ? 0.004 : this.surface === SURFACE.CURB ? 0.005 : 0.006;
     this.curbRumble = this.surface === SURFACE.CURB && speedMag > 6 ? Math.min(1, speedMag / 40) : 0;
 
-    const speedScale = (mapCfg?.speedScale ?? 1.0) * (this.paceScale ?? 1.0);
-    const accelScale = (mapCfg?.accelScale ?? 1.0) * (this.paceScale ?? 1.0);
+    const speedScale = (mapCfg?.speedScale ?? 1.0) * (this.paceScale ?? 1.0) * (carPhys.topSpeedScale ?? 1.0);
+    const accelScale = (mapCfg?.accelScale ?? 1.0) * (this.paceScale ?? 1.0) * (carPhys.accelScale ?? 1.0);
 
     // 6-speed gearbox scaled smoothly per map
     this.shiftCooldown = Math.max(0, this.shiftCooldown - dt);
@@ -443,7 +453,7 @@ export class CarPhysics {
         this.braking = true;
       }
     } else if (!isFlipped && !isAirborne && this.gear >= 1) {
-      const boostMul = input.boost && forwardSpeed > 2 ? 1.28 : 1.0;
+      const boostMul = input.boost && forwardSpeed > 2 ? (carPhys.boostMul ?? 1.28) : 1.0;
       if (throttle || (input.boost && !brakeInput)) {
         const maxGearSpd = GEAR_MAX_SPEEDS[this.gear] * speedScale;
         const topLimit = (input.boost ? 61.0 : 53.6) * speedScale;
@@ -457,7 +467,7 @@ export class CarPhysics {
       if (brakeInput > 0) {
         this.braking = true;
         if (forwardSpeed > 0.5) {
-          driveForce -= 32.0 * surfaceGrip * brakeInput;
+          driveForce -= 32.0 * (carPhys.brakeScale ?? 1.0) * surfaceGrip * brakeInput;
         } else if (this.gearbox === 'auto') {
           this.gear = -1;
         }
@@ -488,7 +498,7 @@ export class CarPhysics {
     const Lf = 1.32;
     const Lr = 1.40;
     const wheelbase = Lf + Lr;
-    const Iz = 1.18;
+    const Iz = carPhys.inertiaZ ?? 1.18;
     const brakeBias = brakeInput && forwardSpeed > 1 ? 0.12 : throttle && !brakeInput ? -0.05 : 0;
 
     for (let stepIdx = 0; stepIdx < tireSubSteps; stepIdx++) {
@@ -501,9 +511,9 @@ export class CarPhysics {
       const spd = Math.hypot(vFwd, vLat);
 
       const speedNorm = THREE.MathUtils.clamp(spd / speedDenom, 0, 1);
-      const maxSteer = THREE.MathUtils.lerp(0.56, 0.21, Math.pow(speedNorm, 0.68));
+      const maxSteer = THREE.MathUtils.lerp(carPhys.maxSteerLow ?? 0.56, carPhys.maxSteerHigh ?? 0.21, Math.pow(speedNorm, 0.68));
       const targetSteer = steerInput * maxSteer;
-      const steerSmooth = steerInput !== 0 ? 7.2 : 13.0;
+      const steerSmooth = steerInput !== 0 ? (carPhys.steerSmooth ?? 7.2) : 13.0;
       this.steerAngle = THREE.MathUtils.lerp(this.steerAngle, targetSteer, 1 - Math.exp(-steerSmooth * subDt));
 
       this.velocity.x += fx * (netForwardAccel * subDt);
@@ -532,10 +542,13 @@ export class CarPhysics {
         const alphaF = effSteer - Math.atan2(vLatF, absFwd);
         const alphaR = -Math.atan2(vLatR, absFwd);
 
-        const maxGripF = 17.5 * surfaceGrip * (1 + brakeBias);
-        const maxGripR = (handbrake ? 12.0 : 18.2) * surfaceGrip * (1 - brakeBias);
-        const stiffF = 6.4;
-        const stiffR = handbrake ? 4.2 : 7.0;
+        const baseGripF = carPhys.gripF ?? 17.5;
+        const baseGripR = carPhys.gripR ?? 18.2;
+        const maxGripF = baseGripF * surfaceGrip * (1 + brakeBias);
+        const maxGripR = (handbrake ? Math.min(12.0, baseGripR * 0.66) : baseGripR) * surfaceGrip * (1 - brakeBias);
+        const stiffF = carPhys.stiffF ?? 6.4;
+        const baseStiffR = carPhys.stiffR ?? 7.0;
+        const stiffR = handbrake ? baseStiffR * 0.60 : baseStiffR;
 
         const fyF = maxGripF * Math.tanh(stiffF * alphaF);
         const fyR = maxGripR * Math.tanh(stiffR * alphaR);
@@ -648,12 +661,16 @@ export class CarPhysics {
         if (relVn < 0) {
           const hitSpd = Math.abs(relVn);
           const impulse = hitSpd * 0.95;
-          // Player reacts
-          this.velocity.x += nx * impulse * 0.65;
-          this.velocity.z += nz * impulse * 0.65;
+          const selfMass = carPhys.massScale ?? 1.0;
+          const aiMass = ai.physics?.carProfile?.massScale ?? 1.0;
+          const selfKnock = THREE.MathUtils.clamp(aiMass / Math.max(0.5, selfMass), 0.72, 1.35);
+          const aiKnock = THREE.MathUtils.clamp(selfMass / Math.max(0.5, aiMass), 0.72, 1.35);
+          // Player reacts proportionally to vehicle mass
+          this.velocity.x += nx * impulse * 0.65 * selfKnock;
+          this.velocity.z += nz * impulse * 0.65 * selfKnock;
           this.velocity.multiplyScalar(0.92);
           // AI visibly gets knocked sideways AND flips/barrel-rolls on hard ramming!
-          ai.applyImpact(-nx, -nz, Math.max(4.5, impulse * 1.25), hitSpd);
+          ai.applyImpact(-nx, -nz, Math.max(4.5, impulse * 1.25 * aiKnock), hitSpd);
           // Hard high-speed T-bone/corner collision flips/tilts player car realistically
           if (hitSpd > 18 && this.airHeight < 0.2) {
             const sideSign = (nx * this._right.x + nz * this._right.z) >= 0 ? -1 : 1;
@@ -685,7 +702,7 @@ export class CarPhysics {
 
     this.landingPitchKick = THREE.MathUtils.lerp(this.landingPitchKick || 0, 0, 1 - Math.exp(-10 * dt));
     const dynamicPitch = -netForwardAccel * 0.0026 + this.landingPitchKick;
-    const dynamicRoll = isAirborne ? 0 : (this.angularVel * speedMag) * 0.0032;
+    const dynamicRoll = isAirborne ? 0 : (this.angularVel * speedMag) * 0.0032 * (carPhys.rollFactor ?? 1.0);
     this.pitch = (this.slopePitch || 0) + THREE.MathUtils.clamp(dynamicPitch, -0.065, 0.085);
     this.roll = (this.slopeRoll || 0) + THREE.MathUtils.clamp(dynamicRoll, -0.075, 0.075);
 

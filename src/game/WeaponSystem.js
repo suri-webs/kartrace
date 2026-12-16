@@ -18,7 +18,7 @@ export const WEAPON_DEFS = [
     cooldown: 0.45,
     clearDelay: 1.38,
     projSpeed: 54,
-    hitRadius: 4.1,
+    hitRadius: 4.8,
     colorHex: 0xff5a1f,
     trailColor: 0xff9a3c
   },
@@ -36,7 +36,7 @@ export const WEAPON_DEFS = [
     cooldown: 0.35,
     clearDelay: 0.55,
     projSpeed: 84,
-    hitRadius: 3.9,
+    hitRadius: 4.3,
     colorHex: 0x38bdf8,
     trailColor: 0xe0f2fe
   },
@@ -54,7 +54,7 @@ export const WEAPON_DEFS = [
     cooldown: 0.30,
     clearDelay: 1.05,
     projSpeed: 165,
-    hitRadius: 3.6,
+    hitRadius: 4.0,
     colorHex: 0x22d3ee,
     trailColor: 0xa5f3fc
   }
@@ -526,6 +526,7 @@ export class WeaponSystem {
     this.beams = [];
     this.explosions = [];
     this.shockwaves = [];
+    this.blastFx = [];
 
     this.equipped = null; // { def, ammo, maxAmmo, cooldown, pendingClearTimer, group, mixer, animAction, beamNodes }
     this.aiWeapons = new Map(); // ai.id -> { def, ammo, cooldown, pendingClearTimer, group, mixer, animAction, beamNodes, animAge, fireAnimPlaying }
@@ -560,6 +561,9 @@ export class WeaponSystem {
     this._explosionGeo = new THREE.SphereGeometry(1, 14, 10);
     this._shockwaveGeo = new THREE.RingGeometry(0.45, 0.95, 24);
     this._shockwaveGeo.rotateX(-Math.PI / 2);
+    this._iceSpikeGeo = new THREE.ConeGeometry(0.20, 1.55, 5);
+    this._iceSpikeGeo.translate(0, 0.775, 0);
+    this._plasmaTorusGeo = new THREE.TorusGeometry(1.0, 0.042, 6, 28);
     this._beamGeo = new THREE.CylinderGeometry(0.13, 0.19, 1, 10, 1, true);
     this._beamGeo.rotateX(Math.PI / 2);
     this._beamGeo.translate(0, 0, 0.5);
@@ -665,7 +669,7 @@ export class WeaponSystem {
 
       const maxDim = Math.max(boxSize.x, boxSize.y, boxSize.z, 0.5);
       const cam = new THREE.PerspectiveCamera(34, 1, 0.05, 20);
-      cam.position.set(maxDim * 0.98, maxDim * 0.34, maxDim * 0.86);
+      cam.position.set(maxDim * 1.42, maxDim * 0.48, maxDim * 1.08);
       cam.lookAt(0, 0, 0);
 
       rt = new THREE.WebGLRenderTarget(size, size, {
@@ -696,10 +700,6 @@ export class WeaponSystem {
       const dst = imgData.data;
       const gamma = 1 / 2.2;
 
-      let minX = size;
-      let minY = size;
-      let maxX = -1;
-      let maxY = -1;
       for (let y = 0; y < size; y++) {
         const srcRow = (size - 1 - y) * size * 4;
         const dstRow = y * size * 4;
@@ -713,31 +713,10 @@ export class WeaponSystem {
           dst[di + 1] = Math.min(255, Math.round(Math.pow(Math.min(1, (pixels[si + 1] * invA) / 255), gamma) * 255));
           dst[di + 2] = Math.min(255, Math.round(Math.pow(Math.min(1, (pixels[si + 2] * invA) / 255), gamma) * 255));
           dst[di + 3] = a;
-          if (a > 16) {
-            if (x < minX) minX = x;
-            if (x > maxX) maxX = x;
-            if (y < minY) minY = y;
-            if (y > maxY) maxY = y;
-          }
         }
       }
       ctx.putImageData(imgData, 0, 0);
-      if (maxX > minX && maxY > minY) {
-        const bw = maxX - minX + 1;
-        const bh = maxY - minY + 1;
-        const outCanvas = document.createElement('canvas');
-        outCanvas.width = size;
-        outCanvas.height = size;
-        const octx = outCanvas.getContext('2d');
-        const targetSpan = size * 0.86;
-        const fitScale = Math.min(targetSpan / bw, targetSpan / bh);
-        const dw = bw * fitScale;
-        const dh = bh * fitScale;
-        octx.drawImage(canvas, minX, minY, bw, bh, (size - dw) * 0.5, (size - dh) * 0.5, dw, dh);
-        def.iconImg = outCanvas.toDataURL('image/png');
-      } else {
-        def.iconImg = canvas.toDataURL('image/png');
-      }
+      def.iconImg = canvas.toDataURL('image/png');
     } catch {
       // Keep headless/Node contexts clean
     } finally {
@@ -850,6 +829,23 @@ export class WeaponSystem {
     this.lootboxes = [];
   }
 
+  refreshLootboxesForLap(track, trackProgress) {
+    if (!this.lootboxes.length) {
+      this.spawnLootboxes(track, trackProgress);
+      return;
+    }
+    for (const lb of this.lootboxes) {
+      if (track && trackProgress) {
+        const spot = this._pickRandomLootSpot(track, trackProgress, lb.zoneMin, lb.zoneMax);
+        lb.pos.copy(spot.pos);
+        lb.container.position.copy(spot.pos);
+      }
+      lb.active = true;
+      lb.container.visible = true;
+      lb.claimedByAi.clear();
+    }
+  }
+
   clearProjectiles() {
     for (const p of this.projectiles) {
       this.scene.remove(p.mesh);
@@ -870,6 +866,12 @@ export class WeaponSystem {
       sw.mesh.material?.dispose?.();
     }
     this.shockwaves = [];
+    for (const fx of this.blastFx) {
+      this.scene.remove(fx.mesh);
+      if (fx.disposeGeo) fx.mesh.geometry?.dispose?.();
+      fx.mesh.material?.dispose?.();
+    }
+    this.blastFx = [];
   }
 
   _instantiateWeaponVisual(def, tmpl) {
@@ -959,7 +961,7 @@ export class WeaponSystem {
     return def;
   }
 
-  _launchShot({ stateObj, ownerId, ownerName, ownerCar, origin, dir, forwardSpeed, bestTargetDist }) {
+  _launchShot({ stateObj, ownerId, ownerName, ownerCar, origin, dir, forwardSpeed, ownerVel = null, bestTargetDist }) {
     const def = stateObj.def;
     stateObj.ammo -= 1;
     stateObj.cooldown = def.cooldown;
@@ -985,34 +987,87 @@ export class WeaponSystem {
       }
     }
 
-    if (ownerCar?.triggerWeaponRecoil) ownerCar.triggerWeaponRecoil();
+    if (ownerCar?.triggerWeaponRecoil) {
+      const kick = def.id === 'rocket' ? 0.28 : def.id === 'energy' ? 0.22 : 0.20;
+      const climb = def.id === 'rocket' ? 0.20 : def.id === 'energy' ? 0.14 : 0.12;
+      ownerCar.triggerWeaponRecoil(kick, climb);
+    }
     if (this.audio?.playWeaponFire) this.audio.playWeaponFire(def.id);
 
-    // Realistic launch muzzle flash + backblast/cryo vapor smoke plume
-    this.particles?.emit(origin, def.id === 'rocket' ? 0xffe4b5 : def.colorHex, 10, 4.2, {
-      scaleStart: 0.30,
-      scaleEnd: 1.05,
+    const vxBase = ownerVel ? ownerVel.x : dir.x * Math.max(0, forwardSpeed);
+    const vzBase = ownerVel ? ownerVel.z : dir.z * Math.max(0, forwardSpeed);
+    const flashOrigin = origin.clone().addScaledVector(dir, 0.30);
+
+    // Incandescent muzzle flash flame + forward sparks + propellant plume anchored to moving car speed
+    if (this.particles?.emitFlames && def.id !== 'snowball') {
+      this.particles.emitFlames(flashOrigin, 5, 1.4, {
+        colorHex: def.id === 'energy' ? 0x38bdf8 : 0xffb347,
+        scaleStart: 0.38,
+        scaleEnd: def.id === 'rocket' ? 1.55 : 1.15,
+        upMin: 0.2,
+        upMax: 1.2,
+        maxLife: 0.16,
+        baseVelX: vxBase * 0.96 + dir.x * 6.5,
+        baseVelZ: vzBase * 0.96 + dir.z * 6.5
+      });
+    }
+    if (this.particles?.emitSparks) {
+      const mSparks = def.id === 'snowball'
+        ? [0xffffff, 0xe0f2fe, 0x7dd3fc]
+        : def.id === 'energy'
+          ? [0xffffff, 0x67e8f9, 0x22d3ee]
+          : [0xfff5c0, 0xffbe3b, 0xff7714];
+      this.particles.emitSparks(flashOrigin, 8, 6.5, {
+        colors: mSparks,
+        upMin: 0.6,
+        upMax: 3.4,
+        posJitter: 0.14,
+        baseVelX: vxBase * 0.96 + dir.x * 16.0,
+        baseVelZ: vzBase * 0.96 + dir.z * 16.0
+      });
+    }
+    this.particles?.emit(flashOrigin, def.id === 'rocket' ? 0xffe4b5 : def.colorHex, 12, 3.4, {
+      scaleStart: 0.36,
+      scaleEnd: 1.25,
       maxLife: 0.22,
       yOffset: 0,
       posJitter: 0.08,
-      opacity: 0.95
+      opacity: 0.96,
+      baseVelX: vxBase * 0.95 + dir.x * 5.0,
+      baseVelZ: vzBase * 0.95 + dir.z * 5.0
     });
     if (def.id === 'rocket') {
-      this.particles?.emit(origin, 0xcbd5e1, 8, 2.8, {
-        scaleStart: 0.35,
-        scaleEnd: 1.55,
+      const ventPos = origin.clone().addScaledVector(dir, -0.45);
+      this.particles?.emit(ventPos, 0xcbd5e1, 9, 2.6, {
+        scaleStart: 0.38,
+        scaleEnd: 1.75,
         upMin: 0.5,
-        upMax: 2.0,
-        maxLife: 0.65,
+        upMax: 2.1,
+        maxLife: 0.62,
         yOffset: 0,
         posJitter: 0.14,
-        opacity: 0.68
+        opacity: 0.72,
+        baseVelX: vxBase * 0.76 - dir.x * 4.0,
+        baseVelZ: vzBase * 0.76 - dir.z * 4.0
+      });
+    } else if (def.id === 'snowball') {
+      this.particles?.emit(flashOrigin, 0xe0f2fe, 8, 2.8, {
+        scaleStart: 0.28,
+        scaleEnd: 1.15,
+        upMin: 0.4,
+        upMax: 1.8,
+        maxLife: 0.40,
+        yOffset: 0,
+        posJitter: 0.12,
+        opacity: 0.80,
+        baseVelX: vxBase * 0.88 + dir.x * 4.5,
+        baseVelZ: vzBase * 0.88 + dir.z * 4.5
       });
     }
 
     if (def.id === 'energy') {
       const beamLen = bestTargetDist ? Math.min(58, bestTargetDist + 1.5) : 54;
-      this._spawnLaserBeam(origin, dir, beamLen, 0x22d3ee);
+      this._spawnLaserBeam(flashOrigin, dir, beamLen, 0x22d3ee, ownerCar);
     }
 
     let projMesh;
@@ -1023,17 +1078,20 @@ export class WeaponSystem {
       projMesh = new THREE.Mesh(this._projGeos[def.id] || this._projGeos.snowball, mat);
       if (def.id === 'energy') projMesh.scale.set(0.75, 0.75, 2.6);
     }
-    projMesh.position.copy(origin);
-    projMesh.lookAt(origin.x + dir.x * 5, origin.y + dir.y * 5, origin.z + dir.z * 5);
+    // Offset rocket slightly forward along barrel so its tail exhaust flame clears the roof mount
+    const spawnLead = def.id === 'rocket' ? 0.58 : 0.26;
+    const spawnPos = origin.clone().addScaledVector(dir, spawnLead);
+    projMesh.position.copy(spawnPos);
+    projMesh.lookAt(spawnPos.x + dir.x * 5, spawnPos.y + dir.y * 5, spawnPos.z + dir.z * 5);
     this.scene.add(projMesh);
 
-    const totalSpeed = def.projSpeed + Math.max(0, forwardSpeed) * 0.65;
+    const totalSpeed = def.projSpeed + Math.max(0, forwardSpeed) * 0.92;
     this.projectiles.push({
       def,
       ownerId,
       ownerName,
       mesh: projMesh,
-      pos: origin.clone(),
+      pos: spawnPos,
       vel: dir.clone().multiplyScalar(totalSpeed),
       age: 0,
       maxLife: 2.2,
@@ -1064,14 +1122,23 @@ export class WeaponSystem {
     st.animAge += dt;
     if (st.mixer) {
       st.mixer.update(dt);
-      if (st.def.id === 'rocket' && !st.fireAnimPlaying && st.group) {
-        st.group.rotation.x = Math.sin(st.animAge * 3.5) * 0.025;
+      if (st.group) {
+        if (st.fireAnimPlaying) {
+          const t = Math.min(1, st.animAge / 0.42);
+          const kick = Math.sin(t * Math.PI) * (1 - t * 0.35);
+          st.group.rotation.x = -kick * 0.18;
+          if (t >= 1) st.fireAnimPlaying = false;
+        } else {
+          st.group.rotation.x = Math.sin(st.animAge * 3.5) * 0.025;
+        }
       }
     } else if (st.group) {
       if (st.fireAnimPlaying) {
-        const kick = Math.sin(Math.min(1, st.animAge * 4.5) * Math.PI);
-        st.group.rotation.x = -kick * 0.24;
-        st.group.position.z = -kick * 0.14;
+        const t = Math.min(1, st.animAge / 0.38);
+        const kick = Math.sin(t * Math.PI) * (1 - t * 0.3);
+        st.group.rotation.x = -kick * 0.28;
+        st.group.position.z = -kick * 0.18;
+        if (t >= 1) st.fireAnimPlaying = false;
       } else {
         st.group.rotation.x = -0.04 + Math.sin(st.animAge * 3.8) * 0.035;
         st.group.position.y = Math.sin(st.animAge * 5.0) * 0.014;
@@ -1087,7 +1154,7 @@ export class WeaponSystem {
     }
   }
 
-  _spawnLaserBeam(origin, dir, length = 54, colorHex = 0x22d3ee) {
+  _spawnLaserBeam(origin, dir, length = 54, colorHex = 0x22d3ee, ownerCar = null) {
     const outerMat = new THREE.MeshBasicMaterial({
       color: colorHex,
       transparent: true,
@@ -1115,7 +1182,16 @@ export class WeaponSystem {
     group.lookAt(this._beamEnd);
     group.scale.set(1.25, 1.25, 2.0);
     this.scene.add(group);
-    this.beams.push({ mesh: group, outerMat, coreMat, targetLength: length, age: 0, maxLife: 0.42 });
+    this.beams.push({
+      mesh: group,
+      outerMat,
+      coreMat,
+      ownerCar,
+      dir: dir.clone(),
+      targetLength: length,
+      age: 0,
+      maxLife: 0.42
+    });
   }
 
   _isRacerDowned(racer) {
@@ -1185,6 +1261,7 @@ export class WeaponSystem {
       origin: this._tmpOrigin,
       dir: this._tmpDir,
       forwardSpeed: carFwdSpeed,
+      ownerVel: playerPhysics.velocity,
       bestTargetDist: bestAi ? bestScore : 0
     });
     return true;
@@ -1210,6 +1287,7 @@ export class WeaponSystem {
       origin: this._tmpOrigin,
       dir: this._tmpDir,
       forwardSpeed: ai.speed || 0,
+      ownerVel: ai.velocity || null,
       bestTargetDist: targetDist
     });
   }
@@ -1217,124 +1295,346 @@ export class WeaponSystem {
   _spawnExplosion(pos, def, isCarHit = true) {
     const isCryo = def.id === 'snowball';
     const isEnergy = def.id === 'energy';
+    const power = isCarHit ? 1.0 : 0.56;
 
-    // 1. Velocity-stretched incandescent metal/plasma sparks + additive flame burst
+    // 1. Velocity-stretched element sparks
     if (this.particles?.emitSparks) {
       const sparkColors = isCryo
-        ? [0xffffff, 0xe0f2fe, 0x7dd3fc]
+        ? [0xffffff, 0xe0f2fe, 0x7dd3fc, 0x38bdf8]
         : isEnergy
-          ? [0xffffff, 0x67e8f9, 0x22d3ee]
-          : [0xfff5c0, 0xffbe3b, 0xff7714, 0xff4500];
-      this.particles.emitSparks(pos, isCarHit ? 22 : 10, isCarHit ? 14.5 : 8.5, {
+          ? [0xffffff, 0xa5f3fc, 0x22d3ee, 0x818cf8]
+          : [0xfffbeb, 0xfde047, 0xff8c1a, 0xff3d00];
+      this.particles.emitSparks(pos, Math.round(44 * power), 20.5 * (0.65 + 0.35 * power), {
         colors: sparkColors,
-        upMin: 2.5,
-        upMax: isCarHit ? 10.5 : 6.0,
-        posJitter: 0.65
-      });
-    }
-    if (!isCryo && this.particles?.emitFlames) {
-      this.particles.emitFlames(pos, isCarHit ? 8 : 4, isCarHit ? 3.2 : 1.6, {
-        colorHex: isEnergy ? 0x38bdf8 : 0xff7a1a,
-        scaleStart: 0.45,
-        scaleEnd: isCarHit ? 2.1 : 1.1,
-        upMin: 1.5,
-        upMax: 5.0,
-        maxLife: 0.36
+        upMin: 3.5,
+        upMax: 15.5 * (0.65 + 0.35 * power),
+        posJitter: 1.05 * power,
+        maxLife: isEnergy ? 0.42 : 0.50
       });
     }
 
-    // 2. Main fireball (cools into dark soot) / cryo shatter burst + rising thick charcoal smoke plume
-    this.particles?.emit(pos, def.colorHex, isCarHit ? 18 : 9, isCarHit ? 6.5 : 3.5, {
-      scaleStart: 0.55,
-      scaleEnd: isCarHit ? 3.1 : 1.6,
-      upMin: 1.5,
-      upMax: isCarHit ? 5.8 : 3.2,
-      gravity: 3.5,
-      maxLife: isCarHit ? 0.82 : 0.48,
-      yOffset: 0.35,
-      posJitter: 0.55,
-      opacity: 0.90,
-      endColorHex: isCryo ? 0xffffff : 0x1e242c
-    });
-
-    if (!isCryo) {
-      // Thick rising black/charcoal detonation smoke cloud (stays aloft & expands cleanly)
-      this.particles?.emit(pos, 0x1e242c, isCarHit ? 14 : 7, 3.8, {
+    if (isCryo) {
+      // === REALISTIC ICE / CRYO SHATTER BLAST ===
+      // Heavy cryogenic nitrogen fog hugging & rolling across the track tarmac
+      this.particles?.emit(pos, 0xe0f2fe, Math.round(28 * power), 8.2 * power, {
         scaleStart: 0.75,
-        scaleEnd: isCarHit ? 4.2 : 2.3,
-        upMin: 1.8,
-        upMax: isCarHit ? 5.2 : 3.0,
-        gravity: -0.7,
-        maxLife: isCarHit ? 1.85 : 1.1,
+        scaleEnd: 4.8 * (0.65 + 0.35 * power),
+        upMin: 0.4,
+        upMax: 3.2,
+        gravity: 5.5,
+        maxLife: 1.35 * (0.7 + 0.3 * power),
+        yOffset: 0.30,
+        posJitter: 1.05,
+        opacity: 0.86,
+        endColorHex: 0xbae6fd
+      });
+      // High frosty ice spray mist
+      this.particles?.emit(pos, 0xffffff, Math.round(16 * power), 6.2 * power, {
+        scaleStart: 0.45,
+        scaleEnd: 3.1 * (0.65 + 0.35 * power),
+        upMin: 2.5,
+        upMax: 8.0,
+        gravity: 3.0,
+        maxLife: 0.85,
         yOffset: 0.5,
         posJitter: 0.75,
-        opacity: 0.78,
+        opacity: 0.90,
+        endColorHex: 0x7dd3fc
+      });
+      // Erupting 3D jagged crystalline ice spikes
+      const spikeCount = isCarHit ? 14 : 8;
+      for (let i = 0; i < spikeCount; i++) {
+        const ang = (i / spikeCount) * Math.PI * 2 + (Math.random() - 0.5) * 0.35;
+        const tilt = 0.25 + Math.random() * 0.78;
+        const spikeMat = new THREE.MeshPhongMaterial({
+          color: i % 2 === 0 ? 0xe0f2fe : 0x7dd3fc,
+          emissive: 0x0284c7,
+          emissiveIntensity: 0.55,
+          transparent: true,
+          opacity: 0.90,
+          shininess: 110,
+          flatShading: true
+        });
+        const spike = new THREE.Mesh(this._iceSpikeGeo, spikeMat);
+        spike.position.set(
+          pos.x + Math.cos(ang) * (0.35 + Math.random() * 0.55),
+          pos.y + 0.05,
+          pos.z + Math.sin(ang) * (0.35 + Math.random() * 0.55)
+        );
+        spike.rotation.set(Math.sin(ang) * tilt, ang, -Math.cos(ang) * tilt);
+        const targetH = (0.95 + Math.random() * 1.15) * (0.65 + 0.35 * power);
+        const targetW = 0.65 + Math.random() * 0.65;
+        spike.scale.set(targetW, 0.15, targetW);
+        this.scene.add(spike);
+        this.blastFx.push({
+          kind: 'iceSpike',
+          mesh: spike,
+          age: 0,
+          maxLife: 0.62 + Math.random() * 0.28,
+          velX: Math.cos(ang) * (2.6 + Math.random() * 2.2) * power,
+          velZ: Math.sin(ang) * (2.6 + Math.random() * 2.2) * power,
+          targetW,
+          targetH,
+          baseOpacity: 0.90
+        });
+      }
+      // Crisp brief cryo core flash
+      const iceFlashMat = new THREE.MeshBasicMaterial({
+        color: 0xe0f9ff,
+        transparent: true,
+        opacity: 0.90,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        toneMapped: false
+      });
+      const iceFlash = new THREE.Mesh(this._explosionGeo, iceFlashMat);
+      iceFlash.position.copy(pos).setY(pos.y + 0.45);
+      iceFlash.scale.setScalar(0.6);
+      this.scene.add(iceFlash);
+      this.explosions.push({ mesh: iceFlash, age: 0, maxLife: 0.18, maxRadius: 3.4 * power });
+    } else if (isEnergy) {
+      // === REALISTIC PLASMA / EMP ARC DETONATION ===
+      // Twin-tone ionized cyan + electric violet plasma flare billows
+      if (this.particles?.emitFlames) {
+        this.particles.emitFlames(pos, Math.round(14 * power), 5.2 * power, {
+          colorHex: 0x22d3ee,
+          scaleStart: 0.72,
+          scaleEnd: 4.0 * (0.65 + 0.35 * power),
+          upMin: 1.8,
+          upMax: 7.2,
+          maxLife: 0.45
+        });
+        this.particles.emitFlames(pos, Math.round(8 * power), 4.2 * power, {
+          colorHex: 0x818cf8,
+          scaleStart: 0.55,
+          scaleEnd: 3.2 * (0.65 + 0.35 * power),
+          upMin: 1.5,
+          upMax: 6.0,
+          maxLife: 0.40
+        });
+      }
+      // Vaporized dark-ozone plasma smoke puff
+      this.particles?.emit(pos, 0x22d3ee, Math.round(20 * power), 8.5 * power, {
+        scaleStart: 0.85,
+        scaleEnd: 4.6 * (0.65 + 0.35 * power),
+        upMin: 1.8,
+        upMax: 6.5,
+        gravity: 1.4,
+        maxLife: 0.78,
+        yOffset: 0.45,
+        posJitter: 0.9,
+        opacity: 0.88,
+        endColorHex: 0x1e1b4b
+      });
+      // Crackling 3D jagged electric lightning arcs radiating outward
+      const arcCount = isCarHit ? 10 : 6;
+      for (let i = 0; i < arcCount; i++) {
+        const ang = (i / arcCount) * Math.PI * 2 + Math.random() * 0.4;
+        const elev = (Math.random() - 0.1) * 1.15;
+        const maxLen = (3.4 + Math.random() * 2.6) * (0.65 + 0.35 * power);
+        const pts = [];
+        const segs = 5;
+        for (let s = 0; s <= segs; s++) {
+          const f = s / segs;
+          const jit = s === 0 ? 0 : (0.35 + f * 0.35);
+          pts.push(new THREE.Vector3(
+            Math.cos(ang) * Math.cos(elev) * maxLen * f + (Math.random() - 0.5) * jit,
+            0.55 + Math.sin(elev) * maxLen * f * 0.7 + (Math.random() - 0.5) * jit,
+            Math.sin(ang) * Math.cos(elev) * maxLen * f + (Math.random() - 0.5) * jit
+          ));
+        }
+        const arcGeo = new THREE.BufferGeometry().setFromPoints(pts);
+        const arcMat = new THREE.LineBasicMaterial({
+          color: i % 3 === 0 ? 0xffffff : (i % 2 === 0 ? 0x22d3ee : 0xa5b4fc),
+          transparent: true,
+          opacity: 0.98,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+          toneMapped: false
+        });
+        const arcLine = new THREE.Line(arcGeo, arcMat);
+        arcLine.position.copy(pos);
+        this.scene.add(arcLine);
+        this.blastFx.push({
+          kind: 'plasmaArc',
+          mesh: arcLine,
+          disposeGeo: true,
+          age: 0,
+          maxLife: 0.42 + Math.random() * 0.16,
+          baseOpacity: 0.98
+        });
+      }
+      // Tilted electromagnetic containment plasma torus rings
+      for (let r = 0; r < 2; r++) {
+        const tMat = new THREE.MeshBasicMaterial({
+          color: r === 0 ? 0x67e8f9 : 0x818cf8,
+          transparent: true,
+          opacity: 0.92,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+          toneMapped: false
+        });
+        const torus = new THREE.Mesh(this._plasmaTorusGeo, tMat);
+        torus.position.copy(pos).setY(pos.y + 0.65);
+        torus.rotation.set(r === 0 ? 0.55 : -0.65, r * 1.1, r === 0 ? 0.35 : -0.45);
+        torus.scale.setScalar(0.6);
+        this.scene.add(torus);
+        this.blastFx.push({
+          kind: 'plasmaRing',
+          mesh: torus,
+          age: 0,
+          maxLife: 0.50 + r * 0.10,
+          maxScale: (8.8 - r * 1.6) * (0.65 + 0.35 * power),
+          spinRate: r === 0 ? 6.5 : -7.5,
+          baseOpacity: 0.92
+        });
+      }
+      // Fast blinding white-cyan ionized core flash
+      const pCoreMat = new THREE.MeshBasicMaterial({
+        color: 0xe0ffff,
+        transparent: true,
+        opacity: 0.98,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        toneMapped: false
+      });
+      const pCore = new THREE.Mesh(this._explosionGeo, pCoreMat);
+      pCore.position.copy(pos).setY(pos.y + 0.55);
+      pCore.scale.setScalar(0.6);
+      this.scene.add(pCore);
+      this.explosions.push({ mesh: pCore, age: 0, maxLife: 0.22, maxRadius: 4.0 * (0.65 + 0.35 * power) });
+    } else {
+      // === REALISTIC FUEL-AIR FIRE DETONATION ===
+      // Layered scorching flame tongues (bright white-gold core + deep orange combustion)
+      if (this.particles?.emitFlames) {
+        this.particles.emitFlames(pos, Math.round(16 * power), 5.4 * power, {
+          colorHex: 0xffc145,
+          scaleStart: 0.78,
+          scaleEnd: 4.1 * (0.65 + 0.35 * power),
+          upMin: 2.4,
+          upMax: 7.8,
+          maxLife: 0.52
+        });
+        this.particles.emitFlames(pos, Math.round(12 * power), 6.2 * power, {
+          colorHex: 0xff4500,
+          scaleStart: 0.92,
+          scaleEnd: 4.8 * (0.65 + 0.35 * power),
+          upMin: 3.0,
+          upMax: 9.2,
+          maxLife: 0.60
+        });
+      }
+      // Churning fireball cooling quickly into dense dark soot
+      this.particles?.emit(pos, 0xff6b1a, Math.round(28 * power), 9.6 * power, {
+        scaleStart: 0.95,
+        scaleEnd: 5.5 * (0.65 + 0.35 * power),
+        upMin: 2.4,
+        upMax: 8.6,
+        gravity: 2.6,
+        maxLife: 1.05 * (0.7 + 0.3 * power),
+        yOffset: 0.45,
+        posJitter: 0.95,
+        opacity: 0.94,
+        endColorHex: 0x18181b
+      });
+      // Rising heavy black mushroom smoke column
+      this.particles?.emit(pos, 0x18181b, Math.round(24 * power), 5.6 * power, {
+        scaleStart: 1.25,
+        scaleEnd: 7.4 * (0.65 + 0.35 * power),
+        upMin: 3.2,
+        upMax: 8.4,
+        gravity: -1.1,
+        maxLife: 2.55 * (0.7 + 0.3 * power),
+        yOffset: 0.80,
+        posJitter: 1.15,
+        opacity: 0.86,
         endColorHex: 0x334155
       });
+      // Rapid blinding ignition core flash (short-lived so it flashes instead of looking like a plastic ball)
+      const coreMat = new THREE.MeshBasicMaterial({
+        color: 0xfff8dc,
+        transparent: true,
+        opacity: 0.98,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        toneMapped: false
+      });
+      const coreMesh = new THREE.Mesh(this._explosionGeo, coreMat);
+      coreMesh.position.copy(pos).setY(pos.y + 0.50);
+      coreMesh.scale.setScalar(0.75);
+      this.scene.add(coreMesh);
+      this.explosions.push({ mesh: coreMesh, age: 0, maxLife: 0.16, maxRadius: 4.4 * (0.65 + 0.35 * power) });
+
+      const flashMat = new THREE.MeshBasicMaterial({
+        color: 0xff6200,
+        transparent: true,
+        opacity: 0.78,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        toneMapped: false
+      });
+      const flash = new THREE.Mesh(this._explosionGeo, flashMat);
+      flash.position.copy(pos).setY(pos.y + 0.55);
+      flash.scale.setScalar(0.9);
+      this.scene.add(flash);
+      this.explosions.push({ mesh: flash, age: 0, maxLife: 0.26, maxRadius: 6.4 * (0.65 + 0.35 * power) });
     }
 
-    // 3. Tumbling 3D shrapnel / ice crystal shards with ground bounce
+    // 3. Tumbling 3D shrapnel / ice crystal / ionized shards with ground bounce
     const debrisPalette = isCryo
       ? [0xffffff, 0xe0f2fe, 0x7dd3fc, 0x38bdf8]
       : isEnergy
-        ? [0x0f172a, 0x334155, 0x22d3ee, 0xffffff]
-        : [0x1e293b, 0x475569, 0x94a3b8, 0xf97316, 0xfacc15];
-    this.particles?.spawnDebris(pos, isCarHit ? 16 : 8, isCarHit ? 11.5 : 7.0, debrisPalette, {
-      upMin: 4.5,
-      upMax: isCarHit ? 11.5 : 7.5
+        ? [0x0f172a, 0x1e293b, 0x22d3ee, 0xa5f3fc]
+        : [0x18181b, 0x334155, 0x78350f, 0xff7714, 0xfacc15];
+    this.particles?.spawnDebris(pos, Math.round(28 * power), 16.0 * (0.65 + 0.35 * power), debrisPalette, {
+      upMin: 5.8,
+      upMax: 15.8 * (0.65 + 0.35 * power),
+      scaleMin: 0.85,
+      scaleMax: 1.90
     });
 
-    // 4. Layered volumetric flash core + fireball sphere
-    const coreMat = new THREE.MeshBasicMaterial({
-      color: isCryo ? 0xffffff : (isEnergy ? 0xe0f9ff : 0xfff5d6),
-      transparent: true,
-      opacity: 0.96,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-      toneMapped: false
-    });
-    const coreMesh = new THREE.Mesh(this._explosionGeo, coreMat);
-    coreMesh.position.copy(pos).setY(pos.y + 0.35);
-    coreMesh.scale.setScalar(0.5);
-    this.scene.add(coreMesh);
-    this.explosions.push({ mesh: coreMesh, age: 0, maxLife: 0.18, maxRadius: isCarHit ? 2.6 : 1.3 });
-
-    const flashMat = new THREE.MeshBasicMaterial({
-      color: def.colorHex,
-      transparent: true,
-      opacity: 0.78,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-      toneMapped: false
-    });
-    const flash = new THREE.Mesh(this._explosionGeo, flashMat);
-    flash.position.copy(pos).setY(pos.y + 0.35);
-    flash.scale.setScalar(0.6);
-    this.scene.add(flash);
-    this.explosions.push({
-      mesh: flash,
-      age: 0,
-      maxLife: isCarHit ? 0.42 : 0.25,
-      maxRadius: isCarHit ? 4.6 : 2.2
-    });
-
-    // 5. Realistic ground concussion dust/blast ring on road impact or car hit
-    const ringColor = isCryo ? 0xbae6fd : (isEnergy ? 0x22d3ee : 0x94a3b8);
+    // 4. Dual expanding supersonic shockwave + ground pressure/frost/EMP rings
+    const ringColor = isCryo ? 0xbae6fd : (isEnergy ? 0x22d3ee : 0xffb347);
     const ringMat = new THREE.MeshBasicMaterial({
       color: ringColor,
       transparent: true,
-      opacity: isCarHit ? 0.65 : 0.42,
+      opacity: isCarHit ? 0.82 : 0.54,
       side: THREE.DoubleSide,
       depthWrite: false,
-      toneMapped: isCryo || isEnergy ? false : true
+      toneMapped: false
     });
     const ring = new THREE.Mesh(this._shockwaveGeo, ringMat);
-    ring.position.copy(pos).setY(pos.y + 0.10);
-    ring.scale.setScalar(0.8);
+    ring.position.copy(pos).setY(pos.y + 0.12);
+    ring.scale.setScalar(1.0);
     this.scene.add(ring);
-    this.shockwaves.push({ mesh: ring, age: 0, maxLife: isCarHit ? 0.55 : 0.35, maxScale: isCarHit ? 6.5 : 3.2, baseOpacity: ringMat.opacity });
+    this.shockwaves.push({
+      mesh: ring,
+      age: 0,
+      maxLife: isCarHit ? 0.62 : 0.42,
+      maxScale: (isCarHit ? 13.5 : 7.0),
+      baseOpacity: ringMat.opacity
+    });
 
-    if (this._onExplosion) this._onExplosion(pos, isCarHit ? 1.0 : 0.45);
+    const dustRingMat = new THREE.MeshBasicMaterial({
+      color: isCryo ? 0xe0f2fe : (isEnergy ? 0x818cf8 : 0x78716c),
+      transparent: true,
+      opacity: isCarHit ? 0.58 : 0.38,
+      side: THREE.DoubleSide,
+      depthWrite: false
+    });
+    const dustRing = new THREE.Mesh(this._shockwaveGeo, dustRingMat);
+    dustRing.position.copy(pos).setY(pos.y + 0.09);
+    dustRing.scale.setScalar(1.2);
+    this.scene.add(dustRing);
+    this.shockwaves.push({
+      mesh: dustRing,
+      age: 0,
+      maxLife: isCarHit ? 0.88 : 0.55,
+      maxScale: (isCarHit ? 16.0 : 8.2),
+      baseOpacity: dustRingMat.opacity
+    });
+
+    if (this._onExplosion) this._onExplosion(pos, isCarHit ? 1.4 : 0.68);
     if (this.audio?.playExplosion) this.audio.playExplosion(def.id);
   }
 
@@ -1671,7 +1971,7 @@ export class WeaponSystem {
       }
     }
 
-    // 3b. Shoot-out and fade active dual-layer energy plasma beams
+    // 3b. Shoot-out and fade active dual-layer energy plasma beams (anchored to moving car barrel)
     for (let i = this.beams.length - 1; i >= 0; i--) {
       const b = this.beams[i];
       b.age += dt;
@@ -1682,6 +1982,13 @@ export class WeaponSystem {
         b.coreMat?.dispose?.();
         this.beams.splice(i, 1);
         continue;
+      }
+      if (b.ownerCar?.getWeaponMuzzleWorldPos && b.dir) {
+        b.ownerCar.getWeaponMuzzleWorldPos(this._tmpOrigin);
+        this._tmpOrigin.addScaledVector(b.dir, 0.28);
+        b.mesh.position.copy(this._tmpOrigin);
+        this._beamEnd.copy(this._tmpOrigin).addScaledVector(b.dir, b.targetLength || 54);
+        b.mesh.lookAt(this._beamEnd);
       }
       const shootFrac = Math.min(1, b.age / 0.07);
       b.mesh.scale.z = THREE.MathUtils.lerp(2.0, b.targetLength || 54, shootFrac);
@@ -1724,6 +2031,38 @@ export class WeaponSystem {
       sw.mesh.scale.setScalar(sc);
       if (sw.mesh.material) {
         sw.mesh.material.opacity = (1 - frac) * (sw.baseOpacity ?? 0.65);
+      }
+    }
+
+    // 6. Animate elemental 3D Ice Spikes, Lightning Plasma Arcs & EMP Torus Rings
+    for (let i = this.blastFx.length - 1; i >= 0; i--) {
+      const fx = this.blastFx[i];
+      fx.age += dt;
+      const frac = fx.age / fx.maxLife;
+      if (frac >= 1) {
+        this.scene.remove(fx.mesh);
+        if (fx.disposeGeo) fx.mesh.geometry?.dispose?.();
+        fx.mesh.material?.dispose?.();
+        this.blastFx.splice(i, 1);
+        continue;
+      }
+      if (fx.kind === 'iceSpike') {
+        const erupt = Math.min(1, frac / 0.16);
+        const shrink = frac > 0.58 ? 1 - (frac - 0.58) / 0.42 : 1;
+        fx.mesh.position.x += fx.velX * dt * (1 - frac * 0.6);
+        fx.mesh.position.z += fx.velZ * dt * (1 - frac * 0.6);
+        fx.mesh.scale.set(fx.targetW * (0.4 + 0.6 * erupt) * shrink, fx.targetH * erupt * shrink, fx.targetW * (0.4 + 0.6 * erupt) * shrink);
+        fx.mesh.material.opacity = fx.baseOpacity * (1 - Math.pow(frac, 2.0));
+      } else if (fx.kind === 'plasmaArc') {
+        const jitterS = 0.88 + Math.random() * 0.28;
+        fx.mesh.scale.setScalar((0.6 + Math.min(0.6, frac * 1.8)) * jitterS);
+        fx.mesh.rotation.y += dt * (i % 2 === 0 ? 4.5 : -4.5);
+        fx.mesh.material.opacity = fx.baseOpacity * (1 - frac) * (0.65 + Math.random() * 0.35);
+      } else if (fx.kind === 'plasmaRing') {
+        const sc = THREE.MathUtils.lerp(0.6, fx.maxScale, Math.pow(frac, 0.48));
+        fx.mesh.scale.setScalar(sc);
+        fx.mesh.rotation.z += fx.spinRate * dt;
+        fx.mesh.material.opacity = fx.baseOpacity * Math.pow(1 - frac, 1.3);
       }
     }
   }

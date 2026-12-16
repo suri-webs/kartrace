@@ -1,10 +1,12 @@
 import * as THREE from 'three';
 import { CarPhysics } from './CarPhysics.js';
+import { getCarMeta } from '../data/carCatalog.js';
 
 export class AIRacer {
-  constructor({ id, name, carModel, track, trackProgress, gridSlot, paceFactor, laneOffset }) {
+  constructor({ id, name, carId = 'cartoon_sports', carModel, track, trackProgress, gridSlot, paceFactor, laneOffset }) {
     this.id = id;
     this.name = name;
+    this.carId = carId;
     this.car = carModel;
     this.track = track;
     this.trackProgress = trackProgress;
@@ -16,7 +18,8 @@ export class AIRacer {
       track,
       trackProgress,
       gearbox: 'auto',
-      paceScale: paceFactor
+      paceScale: paceFactor,
+      carProfile: getCarMeta(carId).physics
     });
     this._right = new THREE.Vector3();
     this._peerList = [];

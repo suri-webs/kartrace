@@ -15,17 +15,17 @@ import { HUD, formatTime } from './ui/HUD.js';
 
 const canvas = document.getElementById('game-canvas');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
-renderer.setPixelRatio(1);
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.15));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.15;
+renderer.toneMappingExposure = 1.12;
 renderer.shadowMap.enabled = false;
 renderer.shadowMap.type = THREE.PCFShadowMap;
 setCarTextureAnisotropy(renderer.capabilities.getMaxAnisotropy());
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x8bb6e2);
-scene.fog = new THREE.FogExp2(0xa7c4e3, 0.00055);
+scene.fog = new THREE.FogExp2(0xa7c4e3, 0.00042);
 scene.environment = buildOutdoorEnvironment(renderer);
 
 const camera = new THREE.PerspectiveCamera(64, window.innerWidth / window.innerHeight, 0.14, 700);
@@ -76,7 +76,7 @@ scene.add(hemiLight);
 
 const sunLight = new THREE.DirectionalLight(0xffe9cc, 2.5);
 sunLight.castShadow = false;
-sunLight.shadow.mapSize.set(512, 512);
+sunLight.shadow.mapSize.set(1024, 1024);
 sunLight.shadow.camera.near = 10;
 sunLight.shadow.camera.far = 160;
 const d = 38;
@@ -233,6 +233,7 @@ async function switchCar(carId) {
     cameraRig.setCockpitConfig(getCarMeta(carId).cockpit);
     playerCar.setCockpitView?.(cameraRig.modeIdx === 3 && state !== 'menu');
     if (playerPhysics) {
+      playerPhysics.setCarProfile(getCarMeta(carId).physics);
       playerCar.root.position.copy(playerPhysics.position);
       playerCar.root.rotation.set(0, playerPhysics.yaw, 0);
     }
@@ -296,17 +297,17 @@ function bindSegmented(id, key, parseVal = (v) => v) {
 function applyQuality() {
   const dpr = window.devicePixelRatio || 1;
   if (config.quality === 'high') {
-    renderer.setPixelRatio(Math.min(dpr, 1.4));
+    renderer.setPixelRatio(Math.min(dpr, 1.45));
     renderer.shadowMap.enabled = true;
     sunLight.castShadow = true;
     camera.far = 900;
   } else if (config.quality === 'balanced') {
-    renderer.setPixelRatio(1);
+    renderer.setPixelRatio(Math.min(dpr, 1.15));
     renderer.shadowMap.enabled = false;
     sunLight.castShadow = false;
     camera.far = 700;
   } else {
-    renderer.setPixelRatio(0.75);
+    renderer.setPixelRatio(Math.min(dpr, 0.85));
     renderer.shadowMap.enabled = false;
     sunLight.castShadow = false;
     camera.far = 520;
@@ -321,6 +322,7 @@ bindSegmented('mode-select', 'mode');
 bindSegmented('laps-select', 'totalLaps', Number);
 bindSegmented('gearbox-select', 'gearbox');
 bindSegmented('quality-select', 'quality');
+applyQuality();
 
 // Touch detection
 if ('ontouchstart' in window || navigator.maxTouchPoints > 0) {
@@ -349,17 +351,10 @@ if ('ontouchstart' in window || navigator.maxTouchPoints > 0) {
   }
 }
 
+let pendingWeaponFire = false;
 function tryFireWeapon() {
   if (state !== 'racing' || !playerCar || !playerPhysics) return;
-  const fired = weapons.firePlayerWeapon({
-    playerCar,
-    playerPhysics,
-    aiCars: aiRacers,
-    onHitBanner: (msg, dur) => hud.showBanner(msg, dur)
-  });
-  if (fired) {
-    cameraRig.shake = Math.max(cameraRig.shake, 0.22);
-  }
+  pendingWeaponFire = true;
 }
 
 canvas.addEventListener('pointerdown', (e) => {
@@ -631,6 +626,7 @@ function setupGridAndCars() {
       const ai = new AIRacer({
         id: cfg.id,
         name: cfg.name,
+        carId: aiCarId,
         carModel: car,
         track,
         trackProgress,
@@ -741,7 +737,12 @@ async function init() {
     scene.add(playerCar.root);
     cameraRig.setCockpitConfig(getCarMeta(config.carId).cockpit);
 
-    playerPhysics = new CarPhysics({ track, trackProgress, gearbox: config.gearbox });
+    playerPhysics = new CarPhysics({
+      track,
+      trackProgress,
+      gearbox: config.gearbox,
+      carProfile: getCarMeta(config.carId).physics
+    });
     setupGridAndCars();
     updateProgressUI('Compiling WebGL track shaders…', 'LOADING…', 94);
     await nextFrame();
@@ -780,7 +781,7 @@ async function init() {
           await preloadCarModel(c.id);
           preloadedCarIds.add(c.id);
           warmed++;
-        } catch {}
+        } catch { }
         await new Promise((r) => setTimeout(r, 250));
       }
     })();
@@ -862,7 +863,7 @@ function animate(now) {
   requestAnimationFrame(animate);
   const rawDt = Math.min(0.05, Math.max(0.002, (now - prevTime) / 1000));
   prevTime = now;
-  smoothDt = THREE.MathUtils.lerp(smoothDt, rawDt, 0.28);
+  smoothDt = THREE.MathUtils.lerp(smoothDt, rawDt, 0.42);
   const dt = smoothDt;
 
   fpsAccum += rawDt;
@@ -880,9 +881,9 @@ function animate(now) {
     // Gently sway inside the open road corridor so cliffs/walls never block the car,
     // and shift lookAt slightly left so the hero car frames cleanly on the right of the menu!
     const angle = playerPhysics.yaw + Math.PI + 0.38 + Math.sin(menuOrbitAngle) * 0.22;
-    const camX = p.x + Math.sin(angle) * 5.8;
-    const camZ = p.z + Math.cos(angle) * 5.8;
-    camera.position.set(camX, p.y + 2.05, camZ);
+    const camX = p.x + Math.sin(angle) * 6.5;
+    const camZ = p.z + Math.cos(angle) * 6.5;
+    camera.position.set(camX, p.y + 1.92, camZ);
 
     const viewFwdX = p.x - camX;
     const viewFwdZ = p.z - camZ;
@@ -890,7 +891,7 @@ function animate(now) {
     // Vector pointing to the screen's left = (viewFwdZ, -viewFwdX) normalized
     const camLeftX = viewFwdZ / vLen;
     const camLeftZ = -viewFwdX / vLen;
-    camera.lookAt(p.x + camLeftX * 1.45, p.y + 0.85, p.z + camLeftZ * 1.45);
+    camera.lookAt(p.x + camLeftX * 1.28, p.y + 0.62, p.z + camLeftZ * 1.28);
 
     sunLight.position.set(p.x + 45, p.y + 70, p.z + 35);
     sunLight.target.position.copy(p);
@@ -1217,6 +1218,18 @@ function animate(now) {
     } else {
       particles.breakSkidStroke();
     }
+    if (pendingWeaponFire) {
+      pendingWeaponFire = false;
+      const fired = weapons.firePlayerWeapon({
+        playerCar,
+        playerPhysics,
+        aiCars: aiRacers,
+        onHitBanner: (msg, dur) => hud.showBanner(msg, dur)
+      });
+      if (fired) {
+        cameraRig.shake = Math.max(cameraRig.shake, 0.22);
+      }
+    }
     weapons.update({
       dt,
       playerCar,
@@ -1256,6 +1269,7 @@ function animate(now) {
           lap++;
           lapStartTime = now;
           sectorMask = 0;
+          weapons.refreshLootboxesForLap(track, trackProgress);
           const resetPose = trackProgress.getGridPose(0);
           playerPhysics.resetToPose(resetPose.pos, resetPose.yaw);
         }
@@ -1283,6 +1297,8 @@ function animate(now) {
           sectorMask = 0;
           if (config.mode === 'race' && lap > config.totalLaps) {
             finishRace();
+          } else {
+            weapons.refreshLootboxesForLap(track, trackProgress);
           }
         }
       }
@@ -1357,6 +1373,7 @@ function animate(now) {
       particles.launchCelebration(playerPhysics.position, 32);
       if (Math.random() < 0.55) playerCar.triggerBackfire();
     }
+    pendingWeaponFire = false;
     weapons.update({
       dt,
       playerCar,

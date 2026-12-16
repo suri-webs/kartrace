@@ -19,7 +19,24 @@ export const CAR_CATALOG = [
     detachParts: ['windowstampers', 'windowsnumberplate'],
     exhaustNode: 'exeost',
     exhaustTips: [[0.355, -0.360, -1.582]],
-    exhaustTipYaw: -0.14
+    exhaustTipYaw: -0.14,
+    physics: {
+      topSpeedScale: 0.96,
+      accelScale: 0.98,
+      boostMul: 1.29,
+      brakeScale: 1.02,
+      gripF: 17.6,
+      gripR: 16.5,
+      stiffF: 6.6,
+      stiffR: 6.2,
+      maxSteerLow: 0.59,
+      maxSteerHigh: 0.225,
+      steerSmooth: 7.8,
+      inertiaZ: 1.06,
+      offroadGripScale: 0.96,
+      rollFactor: 1.05,
+      massScale: 0.94
+    }
   },
   {
     id: 'awesome_jdm',
@@ -48,7 +65,24 @@ export const CAR_CATALOG = [
     detachParts: ['mirrors', 'frontbumper', 'rearbumper', 'sideskirts', 'hood', 'trunk'],
     exhaustNode: 'exhaust',
     exhaustTips: [[0.322, -0.377, -1.598]],
-    exhaustTipYaw: -0.14
+    exhaustTipYaw: -0.14,
+    physics: {
+      topSpeedScale: 1.03,
+      accelScale: 1.05,
+      boostMul: 1.34,
+      brakeScale: 1.04,
+      gripF: 18.1,
+      gripR: 17.3,
+      stiffF: 6.7,
+      stiffR: 6.6,
+      maxSteerLow: 0.57,
+      maxSteerHigh: 0.215,
+      steerSmooth: 7.4,
+      inertiaZ: 1.14,
+      offroadGripScale: 0.95,
+      rollFactor: 1.0,
+      massScale: 1.0
+    }
   },
   {
     id: 'fennec',
@@ -73,7 +107,24 @@ export const CAR_CATALOG = [
     exhaustTips: [
       [0.46, -0.38, -1.55],
       [-0.46, -0.38, -1.55]
-    ]
+    ],
+    physics: {
+      topSpeedScale: 0.95,
+      accelScale: 1.13,
+      boostMul: 1.36,
+      brakeScale: 1.14,
+      gripF: 19.4,
+      gripR: 19.8,
+      stiffF: 7.3,
+      stiffR: 7.6,
+      maxSteerLow: 0.60,
+      maxSteerHigh: 0.23,
+      steerSmooth: 8.5,
+      inertiaZ: 0.98,
+      offroadGripScale: 1.08,
+      rollFactor: 0.88,
+      massScale: 1.02
+    }
   },
   {
     id: 'cyberpunk',
@@ -100,7 +151,24 @@ export const CAR_CATALOG = [
     exhaustTips: [
       [0.385, -0.264, -1.52],
       [-0.385, -0.264, -1.52]
-    ]
+    ],
+    physics: {
+      topSpeedScale: 1.11,
+      accelScale: 1.08,
+      boostMul: 1.32,
+      brakeScale: 0.95,
+      gripF: 17.3,
+      gripR: 17.0,
+      stiffF: 6.1,
+      stiffR: 6.1,
+      maxSteerLow: 0.53,
+      maxSteerHigh: 0.195,
+      steerSmooth: 6.6,
+      inertiaZ: 1.34,
+      offroadGripScale: 0.90,
+      rollFactor: 1.10,
+      massScale: 1.18
+    }
   },
   {
     id: 'modern_sports',
@@ -125,7 +193,24 @@ export const CAR_CATALOG = [
     exhaustTips: [
       [0.316, -0.224, -1.59],
       [-0.316, -0.224, -1.59]
-    ]
+    ],
+    physics: {
+      topSpeedScale: 1.16,
+      accelScale: 1.14,
+      boostMul: 1.30,
+      brakeScale: 1.20,
+      gripF: 20.2,
+      gripR: 21.0,
+      stiffF: 7.5,
+      stiffR: 7.9,
+      maxSteerLow: 0.55,
+      maxSteerHigh: 0.21,
+      steerSmooth: 7.9,
+      inertiaZ: 1.12,
+      offroadGripScale: 0.88,
+      rollFactor: 0.72,
+      massScale: 1.04
+    }
   },
   {
     id: 'cartoon_racer',
@@ -155,7 +240,24 @@ export const CAR_CATALOG = [
     exhaustTips: [
       [-0.402, -0.455, -1.520],
       [-0.277, -0.455, -1.520]
-    ]
+    ],
+    physics: {
+      topSpeedScale: 0.89,
+      accelScale: 1.01,
+      boostMul: 1.28,
+      brakeScale: 1.16,
+      gripF: 18.7,
+      gripR: 19.3,
+      stiffF: 7.2,
+      stiffR: 7.7,
+      maxSteerLow: 0.63,
+      maxSteerHigh: 0.24,
+      steerSmooth: 9.0,
+      inertiaZ: 0.88,
+      offroadGripScale: 0.98,
+      rollFactor: 1.12,
+      massScale: 0.84
+    }
   }
 ];
 

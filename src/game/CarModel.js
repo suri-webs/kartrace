@@ -134,10 +134,13 @@ function getSharedShadowTexture() {
 
 function getSharedGlassMaterial() {
   if (sharedGlassMat) return sharedGlassMat;
-  sharedGlassMat = new THREE.MeshLambertMaterial({
-    color: 0x0f1c2e,
+  sharedGlassMat = new THREE.MeshStandardMaterial({
+    color: 0x0b1728,
+    roughness: 0.08,
+    metalness: 0.16,
+    envMapIntensity: 1.45,
     transparent: true,
-    opacity: 0.44,
+    opacity: 0.54,
     side: THREE.DoubleSide,
     depthWrite: false
   });
@@ -531,23 +534,20 @@ function optimizeCarMaterial(obj, meta, liveryColor, isPlayer, cleanObjName = ''
   }
 
   if (matName === meta.paintMat) {
-    const paintMat = isPlayer
-      ? mat.clone()
-      : new THREE.MeshPhongMaterial({
-          map: mat.map || null,
-          color: liveryColor ?? (mat.color ? mat.color.getHex() : 0xffffff),
-          shininess: 65
-        });
-    if (isPlayer) {
+    let paintMat = instMatCache?.get(mat);
+    if (!paintMat) {
+      paintMat = mat.clone();
       if (liveryColor) paintMat.color.set(liveryColor);
-      if (paintMat.envMapIntensity !== undefined) paintMat.envMapIntensity = 1.25;
-      if (typeof paintMat.roughness === 'number') paintMat.roughness = Math.min(paintMat.roughness, 0.28);
+      paintMat.color.multiplyScalar(0.88);
+      if (paintMat.envMapIntensity !== undefined) paintMat.envMapIntensity = 0.88;
+      if (typeof paintMat.roughness === 'number') paintMat.roughness = THREE.MathUtils.clamp(paintMat.roughness, 0.18, 0.28);
       if ('clearcoat' in paintMat) {
-        paintMat.clearcoat = Math.max(paintMat.clearcoat || 0, 0.65);
-        paintMat.clearcoatRoughness = 0.14;
+        paintMat.clearcoat = isPlayer ? Math.max(paintMat.clearcoat || 0, 0.55) : 0;
+        paintMat.clearcoatRoughness = 0.12;
       }
+      paintMat.name = mat.name;
+      instMatCache?.set(mat, paintMat);
     }
-    paintMat.name = mat.name;
     obj.material = paintMat;
     return null;
   }
@@ -566,30 +566,21 @@ function optimizeCarMaterial(obj, meta, liveryColor, isPlayer, cleanObjName = ''
     return rMat;
   }
 
-  // Keep player's original materials & textures intact so all factory colors/details match 100%
-  // (cloned per player instance so progressive damage never leaks to AI);
-  // simplify AI non-paint parts to fast Lambert (while preserving original color & texture map!)
+  // Lightweight high-quality PBR materials for BOTH player and AI cars (fast shaders, zero stutter)
   const activeMat = obj.material;
-  if (!isPlayer) {
-    const lambert = new THREE.MeshLambertMaterial({
-      map: activeMat.map || null,
-      color: activeMat.color ? activeMat.color.clone() : new THREE.Color(0xffffff),
-      transparent: Boolean(activeMat.transparent),
-      opacity: activeMat.opacity ?? 1,
-      alphaTest: activeMat.alphaTest ?? 0
-    });
-    lambert.name = activeMat.name;
-    obj.material = lambert;
-  } else {
-    let cloned = instMatCache?.get(activeMat);
-    if (!cloned) {
-      cloned = activeMat.clone();
-      cloned.name = activeMat.name;
-      if (cloned.envMapIntensity !== undefined) cloned.envMapIntensity = 0.95;
-      instMatCache?.set(activeMat, cloned);
+  let cloned = instMatCache?.get(activeMat);
+  if (!cloned) {
+    cloned = activeMat.clone();
+    cloned.name = activeMat.name;
+    const isTrimOrWheel = matName.includes('wheel') || matName.includes('rim') || matName.includes('tire') || matName.includes('light');
+    if (cloned.color) {
+      cloned.color.multiplyScalar(isTrimOrWheel ? 0.94 : 0.88);
     }
-    obj.material = cloned;
+    if (cloned.envMapIntensity !== undefined) cloned.envMapIntensity = 0.78;
+    if (!isPlayer && 'clearcoat' in cloned) cloned.clearcoat = 0;
+    instMatCache?.set(activeMat, cloned);
   }
+  obj.material = cloned;
   return null;
 }
 
@@ -639,7 +630,7 @@ export function createCarInstance({ carId = 'cartoon_sports', liveryColor = null
   const glassMeshes = [];
   const detachMatchMap = new Map();
   const detachPrefixes = Array.isArray(meta.detachParts) ? meta.detachParts : [];
-  const instMatCache = isPlayer ? new Map() : null;
+  const instMatCache = new Map();
   let rearSplitCandidate = null;
   let frontAxleNode = null;
   let rearAxleNode = null;
@@ -674,18 +665,18 @@ export function createCarInstance({ carId = 'cartoon_sports', liveryColor = null
     obj.castShadow = isPlayer;
     obj.receiveShadow = false;
 
-    // Decimate ultra-dense AI meshes once & cache by geometry UUID so 3 AI rivals never lag GPU
+    // Decimate dense AI meshes cleanly (>8500 tris, fine 0.011 cell) so 3 bots never lag GPU
     if (!isPlayer && obj.geometry) {
       const triCount = obj.geometry.index
         ? obj.geometry.index.count / 3
         : obj.geometry.attributes.position.count / 3;
-      if (triCount > 6000) {
+      if (triCount > 8500) {
         let decGeo = aiDecimatedGeoCache.get(obj.geometry.uuid);
         if (!decGeo) {
           const wScale = new THREE.Vector3();
           obj.matrixWorld.decompose(new THREE.Vector3(), new THREE.Quaternion(), wScale);
           const objWorldScale = Math.max(Math.abs(wScale.x), Math.abs(wScale.y), Math.abs(wScale.z)) || 1;
-          decGeo = decimateGeometry(obj.geometry, 0.016 / objWorldScale);
+          decGeo = decimateGeometry(obj.geometry, 0.011 / objWorldScale);
           aiDecimatedGeoCache.set(obj.geometry.uuid, decGeo);
         }
         obj.geometry = decGeo;
@@ -1022,6 +1013,8 @@ export function createCarInstance({ carId = 'cartoon_sports', liveryColor = null
   let equippedWeaponObj = null;
   let weaponMuzzleLocal = new THREE.Vector3(0, 0.22, 0.65);
   let weaponRecoil = 0;
+  let weaponRecoilPitch = 0;
+  let weaponRecoilVel = 0;
 
   let wheelSpinAccum = 0;
   let flameTimer = 0;
@@ -1154,7 +1147,10 @@ export function createCarInstance({ carId = 'cartoon_sports', liveryColor = null
         if (muzzleOffset) weaponMuzzleLocal.copy(muzzleOffset);
         else weaponMuzzleLocal.set(0, 0.22, 0.68);
         weaponRecoil = 0;
+        weaponRecoilPitch = 0;
+        weaponRecoilVel = 0;
         weaponSocket.position.z = 0;
+        weaponSocket.rotation.x = 0;
       } else {
         roofMountPivot.visible = false;
       }
@@ -1166,8 +1162,10 @@ export function createCarInstance({ carId = 'cartoon_sports', liveryColor = null
       equippedWeaponObj = null;
       roofMountPivot.visible = false;
     },
-    triggerWeaponRecoil() {
-      weaponRecoil = 0.16;
+    triggerWeaponRecoil(kickDist = 0.24, kickPitch = 0.16) {
+      weaponRecoil = kickDist;
+      weaponRecoilPitch = kickPitch;
+      weaponRecoilVel = 0;
     },
     getWeaponMuzzleWorldPos(outVec) {
       carRoot.updateMatrixWorld(true);
@@ -1247,11 +1245,14 @@ export function createCarInstance({ carId = 'cartoon_sports', liveryColor = null
         w.steerPivot.rotation.y = (w.isFront ? steerAngle : 0) + (severeWheelFactor > 0 ? w.bentToe * severeWheelFactor : 0);
       }
 
-      if (weaponRecoil > 0.001) {
-        weaponRecoil = Math.max(0, weaponRecoil - dt * 1.15);
+      if (weaponRecoil > 0.001 || weaponRecoilPitch > 0.001) {
+        weaponRecoil = Math.max(0, weaponRecoil - dt * 1.05);
+        weaponRecoilPitch = Math.max(0, weaponRecoilPitch - dt * 0.78);
         weaponSocket.position.z = -weaponRecoil;
-      } else if (weaponSocket.position.z !== 0) {
+        weaponSocket.rotation.x = -weaponRecoilPitch;
+      } else if (weaponSocket.position.z !== 0 || weaponSocket.rotation.x !== 0) {
         weaponSocket.position.z = 0;
+        weaponSocket.rotation.x = 0;
       }
 
       const dmgSagRoll = bentFactor * 0.085;
