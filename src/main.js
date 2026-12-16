@@ -717,7 +717,7 @@ async function init() {
   const nextFrame = () => new Promise((r) => requestAnimationFrame(r));
 
   try {
-    updateProgressUI('Downloading 3D track & car models…', 'Loading 3D Track & Vehicles…');
+    updateProgressUI('Downloading 3D track & car models…', 'LOADING…');
     // Load only the active track + selected car first for fastest startup bandwidth
     const [loadedTrack] = await Promise.all([
       loadRaceTrack(scene, renderer, config.trackId, (p) => {
@@ -734,7 +734,7 @@ async function init() {
     track = loadedTrack;
     trackProgress = loadedTrack.progress || trackProgress;
     applyMapEnvironment(loadedTrack.meta);
-    updateProgressUI('Finalizing vehicle rig & BVH physics…', 'Building Track Colliders…', 84);
+    updateProgressUI('Finalizing vehicle rig & BVH physics…', 'LOADING…', 84);
     await nextFrame();
 
     playerCar = createCarInstance({ carId: config.carId, isPlayer: true });
@@ -743,13 +743,13 @@ async function init() {
 
     playerPhysics = new CarPhysics({ track, trackProgress, gearbox: config.gearbox });
     setupGridAndCars();
-    updateProgressUI('Compiling WebGL track shaders…', 'Starting Engine…', 94);
+    updateProgressUI('Compiling WebGL track shaders…', 'LOADING…', 94);
     await nextFrame();
 
     // Pre-compile WebGL shaders so there is zero stutter when entering first corners
     renderer.compile(scene, camera);
 
-    updateProgressUI('Ready to Race!', 'Track Ready', 100);
+    updateProgressUI('Ready to Race!', 'READY!', 100);
     await nextFrame();
 
     elLoadingBox.classList.add('hidden');

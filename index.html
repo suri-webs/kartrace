@@ -64,8 +64,8 @@
         position: relative;
         z-index: 2;
         width: 100%;
-        max-width: 492px;
-        padding: 18px 22px 18px;
+        max-width: 440px;
+        padding: 20px 24px;
         border-radius: 24px;
         text-align: left;
         background: rgba(16, 26, 46, 0.78);
@@ -80,38 +80,12 @@
           padding: 12px;
         }
       }
-      .boot-badge-row {
-        display: flex;
-        justify-content: flex-start;
-        gap: 8px;
-        flex-wrap: wrap;
-        margin-bottom: 8px;
-      }
-      .boot-badge {
-        display: inline-block;
-        padding: 5px 13px;
-        border-radius: 999px;
-        font-family: 'Fredoka', system-ui, sans-serif;
-        font-size: 11px;
-        font-weight: 700;
-        letter-spacing: 0.06em;
-        text-transform: uppercase;
-        color: #fff;
-        background: linear-gradient(180deg, #fb923c 0%, #ea580c 100%);
-        border: 1.5px solid rgba(255, 255, 255, 0.72);
-        box-shadow: 0 3px 0 #9a3412;
-      }
-      .boot-badge.secondary {
-        background: rgba(15, 23, 42, 0.85);
-        border-color: rgba(103, 232, 249, 0.5);
-        color: #e2e8f0;
-        box-shadow: 0 3px 0 rgba(8, 15, 28, 0.75);
-      }
       .boot-title-row {
         display: flex;
         align-items: center;
         justify-content: space-between;
         gap: 12px;
+        margin-bottom: 14px;
       }
       .boot-ring-wrap {
         position: relative;
@@ -158,12 +132,6 @@
       .boot-title span {
         color: #facc15;
       }
-      .boot-sub {
-        margin: 4px 0 14px;
-        font-size: 12px;
-        line-height: 1.35;
-        color: #cbd5e1;
-      }
       .boot-progress-box {
         padding: 13px 15px;
         border-radius: 16px;
@@ -199,50 +167,6 @@
         background: linear-gradient(90deg, #f97316 0%, #facc15 55%, #22d3ee 100%);
         box-shadow: 0 0 12px rgba(249, 115, 22, 0.65);
       }
-      #boot-detail {
-        margin-top: 8px;
-        font-size: 11.5px;
-        color: #94a3b8;
-        min-height: 15px;
-      }
-      .boot-tip {
-        margin-top: 10px;
-        padding: 8px 11px;
-        border-radius: 14px;
-        background: rgba(10, 18, 34, 0.56);
-        border: 1.5px solid rgba(255, 255, 255, 0.18);
-        font-size: 11px;
-        line-height: 1.45;
-        color: #e2e8f0;
-        display: flex;
-        flex-wrap: wrap;
-        gap: 6px 10px;
-      }
-      .boot-tip kbd {
-        display: inline-block;
-        padding: 1px 6px;
-        border-radius: 6px;
-        background: #ffffff;
-        color: #0f172a;
-        font-size: 10px;
-        font-weight: 800;
-        box-shadow: 0 2px 0 rgba(15, 23, 42, 0.45);
-      }
-      .boot-btn-placeholder {
-        margin-top: 12px;
-        width: 100%;
-        padding: 11px 18px;
-        border-radius: 16px;
-        border: 2px solid rgba(255, 255, 255, 0.45);
-        background: linear-gradient(180deg, rgba(249, 115, 22, 0.52) 0%, rgba(194, 65, 12, 0.52) 100%);
-        color: rgba(255, 255, 255, 0.85);
-        font-family: 'Fredoka', system-ui, sans-serif;
-        font-size: 15px;
-        font-weight: 700;
-        letter-spacing: 0.06em;
-        text-align: center;
-        cursor: wait;
-      }
       #boot-retry {
         margin-top: 12px;
         width: 100%;
@@ -266,10 +190,6 @@
       <img class="boot-bg-img" src="/boot-bg.jpg" alt="" aria-hidden="true" />
 
       <div class="boot-card">
-        <div class="boot-badge-row">
-          <span class="boot-badge">GRAND PRIX CIRCUIT</span>
-          <span class="boot-badge secondary">CARTOON GP</span>
-        </div>
         <div class="boot-title-row">
           <h1 class="boot-title">CARTOON GP <span>3D</span></h1>
           <div class="boot-ring-wrap">
@@ -284,28 +204,17 @@
             </svg>
           </div>
         </div>
-        <p class="boot-sub">Stylized Cartoon Racer on the Grand Prix Circuit with Drifting, AI Rivals &amp; Lap Timing</p>
 
         <div class="boot-progress-box">
           <div class="boot-progress-head">
-            <span id="boot-label">Loading 3D Track &amp; Vehicle Assets…</span>
+            <span id="boot-label">LOADING…</span>
             <span id="boot-pct">8%</span>
           </div>
           <div class="boot-track">
             <div id="boot-bar"></div>
           </div>
-          <div id="boot-detail">Preparing Three.js WebGL &amp; BVH physics…</div>
         </div>
 
-        <div class="boot-tip" id="boot-tip">
-          <div><kbd>W</kbd><kbd>↑</kbd> Throttle</div>
-          <div><kbd>S</kbd><kbd>↓</kbd> Brake</div>
-          <div><kbd>A</kbd><kbd>D</kbd> Steer</div>
-          <div><kbd>Space</kbd> Handbrake</div>
-          <div><kbd>Shift</kbd> Nitro</div>
-          <div><kbd>F</kbd><kbd>Click</kbd> Fire Weapon</div>
-        </div>
-        <div class="boot-btn-placeholder">LOADING GARAGE &amp; CIRCUIT…</div>
         <button id="boot-retry" class="hidden" onclick="location.reload()">RETRY LOADING</button>
       </div>
     </div>
