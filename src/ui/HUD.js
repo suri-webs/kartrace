@@ -219,20 +219,20 @@ export class HUD {
     }
 
     if (this.elWeaponPanel) {
-      if (weapon) {
+      const nextIcon = weapon?.def?.iconImg || '';
+      if (weapon && nextIcon) {
         this.elWeaponPanel.classList.remove('hidden');
-        const nextIcon = weapon.def.iconImg || '';
-        if (nextIcon && this._cache.weaponIcon !== nextIcon) {
+        if (this._cache.weaponIcon !== nextIcon) {
           this._cache.weaponIcon = nextIcon;
           this.elWeaponIcon.src = nextIcon;
           this.elWeaponIcon.alt = weapon.def.name;
         }
-        this.elWeaponName.textContent = weapon.def.name;
-        this.elWeaponAmmo.textContent = weapon.ammo > 0 ? `${weapon.ammo}/${weapon.maxAmmo}` : 'FIRING!';
+        if (this.elWeaponName) this.elWeaponName.textContent = weapon.def.name;
+        if (this.elWeaponAmmo) this.elWeaponAmmo.textContent = weapon.ammo > 0 ? `${weapon.ammo}/${weapon.maxAmmo}` : 'FIRING!';
         if (this.elTouchFire) this.elTouchFire.classList.toggle('hidden', weapon.ammo <= 0);
       } else {
         this.elWeaponPanel.classList.add('hidden');
-        if (this.elTouchFire) this.elTouchFire.classList.add('hidden');
+        if (this.elTouchFire) this.elTouchFire.classList.toggle('hidden', !(weapon && weapon.ammo > 0));
       }
       if (this.elWeaponKills) {
         this.elWeaponKills.classList.toggle('hidden', kills <= 0);

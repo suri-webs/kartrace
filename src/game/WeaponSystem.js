@@ -8,7 +8,7 @@ export const WEAPON_DEFS = [
   {
     id: 'rocket',
     name: 'ROCKET LAUNCHER',
-    iconImg: '/weapon-rocket.png',
+    iconImg: '',
     file: '/ultrakill_rocket_launcher_remake_fixed_fan_art.glb',
     targetLength: 1.25,
     rotY: 0,
@@ -25,7 +25,7 @@ export const WEAPON_DEFS = [
   {
     id: 'snowball',
     name: 'SNOWBALL CANNON',
-    iconImg: '/weapon-snowball.png',
+    iconImg: '',
     file: '/snow_conversor_snowball_launcher.glb',
     targetLength: 1.05,
     rotY: -Math.PI / 2,
@@ -43,7 +43,7 @@ export const WEAPON_DEFS = [
   {
     id: 'energy',
     name: 'ENERGY BLASTER',
-    iconImg: '/weapon-energy.png',
+    iconImg: '',
     file: '/energy_gun.glb',
     targetLength: 1.05,
     rotY: Math.PI,
@@ -603,7 +603,7 @@ export class WeaponSystem {
         compileWarmup(group);
         this.lootboxTemplate = group;
         this._refreshActiveLootboxModels();
-      } catch {}
+      } catch { }
 
       const order = { snowball: 0, rocket: 1, energy: 2 };
       const orderedDefs = [...WEAPON_DEFS].sort((a, b) => (order[a.id] ?? 9) - (order[b.id] ?? 9));
@@ -627,11 +627,97 @@ export class WeaponSystem {
             simplifyMaterials: def.id === 'energy'
           });
           compileWarmup(norm.group);
+          this._renderWeaponThumbnail(def, norm, renderer);
           this.weaponTemplates.set(def.id, norm);
           this._upgradeFallbackWeapon(def);
-        } catch {}
+        } catch { }
       }
     })();
+  }
+
+  _renderWeaponThumbnail(def, norm, renderer) {
+    if (!renderer || typeof document === 'undefined' || !norm?.group) return;
+    const size = 224;
+    let rt = null;
+    try {
+      const thumbScene = new THREE.Scene();
+      thumbScene.environment = this.scene?.environment || null;
+      thumbScene.add(new THREE.HemisphereLight(0xf8fafc, 0x334155, 1.55));
+      const key = new THREE.DirectionalLight(0xffffff, 2.3);
+      key.position.set(3.2, 4.5, 3.0);
+      const rim = new THREE.DirectionalLight(0x93c5fd, 1.5);
+      rim.position.set(-3.0, 2.0, -2.5);
+      thumbScene.add(key, rim);
+
+      const inst = this._instantiateWeaponVisual(def, norm);
+      if (inst.mixer) inst.mixer.update(0);
+      inst.group.updateMatrixWorld(true);
+      const box = computeFilteredBox(inst.group, def.hideBeamPrefix);
+      const center = new THREE.Vector3();
+      const boxSize = new THREE.Vector3();
+      box.getCenter(center);
+      box.getSize(boxSize);
+
+      const pivot = new THREE.Group();
+      inst.group.position.sub(center);
+      pivot.add(inst.group);
+      thumbScene.add(pivot);
+
+      const maxDim = Math.max(boxSize.x, boxSize.y, boxSize.z, 0.5);
+      const cam = new THREE.PerspectiveCamera(34, 1, 0.05, 20);
+      cam.position.set(maxDim * 1.42, maxDim * 0.48, maxDim * 1.08);
+      cam.lookAt(0, 0, 0);
+
+      rt = new THREE.WebGLRenderTarget(size, size, {
+        format: THREE.RGBAFormat,
+        type: THREE.UnsignedByteType,
+        depthBuffer: true
+      });
+      const prevTarget = renderer.getRenderTarget();
+      const prevClearCol = renderer.getClearColor(new THREE.Color());
+      const prevClearAlpha = renderer.getClearAlpha();
+
+      renderer.setRenderTarget(rt);
+      renderer.setClearColor(0x000000, 0);
+      renderer.clear(true, true, true);
+      renderer.render(thumbScene, cam);
+
+      const pixels = new Uint8Array(size * size * 4);
+      renderer.readRenderTargetPixels(rt, 0, 0, size, size, pixels);
+
+      renderer.setRenderTarget(prevTarget);
+      renderer.setClearColor(prevClearCol, prevClearAlpha);
+
+      const canvas = document.createElement('canvas');
+      canvas.width = size;
+      canvas.height = size;
+      const ctx = canvas.getContext('2d');
+      const imgData = ctx.createImageData(size, size);
+      const dst = imgData.data;
+      const gamma = 1 / 2.2;
+
+      for (let y = 0; y < size; y++) {
+        const srcRow = (size - 1 - y) * size * 4;
+        const dstRow = y * size * 4;
+        for (let x = 0; x < size; x++) {
+          const si = srcRow + x * 4;
+          const di = dstRow + x * 4;
+          const a = pixels[si + 3];
+          if (a === 0) continue;
+          const invA = a < 255 ? 255 / a : 1;
+          dst[di] = Math.min(255, Math.round(Math.pow(Math.min(1, (pixels[si] * invA) / 255), gamma) * 255));
+          dst[di + 1] = Math.min(255, Math.round(Math.pow(Math.min(1, (pixels[si + 1] * invA) / 255), gamma) * 255));
+          dst[di + 2] = Math.min(255, Math.round(Math.pow(Math.min(1, (pixels[si + 2] * invA) / 255), gamma) * 255));
+          dst[di + 3] = a;
+        }
+      }
+      ctx.putImageData(imgData, 0, 0);
+      def.iconImg = canvas.toDataURL('image/png');
+    } catch {
+      // Keep headless/Node contexts clean
+    } finally {
+      rt?.dispose?.();
+    }
   }
 
   _upgradeFallbackWeapon(def) {

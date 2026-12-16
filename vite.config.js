@@ -19,10 +19,7 @@ function serveRootAssets() {
     '/ultrakill_rocket_launcher_remake_fixed_fan_art.glb',
     '/snow_conversor_snowball_launcher.glb',
     '/energy_gun.glb',
-    '/boot-bg.jpg',
-    '/weapon-rocket.png',
-    '/weapon-snowball.png',
-    '/weapon-energy.png'
+    '/boot-bg.jpg'
   ]);
   const attachMiddleware = (middlewares) => {
     middlewares.use((req, res, next) => {
