@@ -18,7 +18,8 @@ function serveRootAssets() {
     '/super_mario_box.glb',
     '/ultrakill_rocket_launcher_remake_fixed_fan_art.glb',
     '/snow_conversor_snowball_launcher.glb',
-    '/energy_gun.glb'
+    '/energy_gun.glb',
+    '/boot-bg.jpg'
   ]);
   const attachMiddleware = (middlewares) => {
     middlewares.use((req, res, next) => {
@@ -27,7 +28,8 @@ function serveRootAssets() {
         const filePath = path.resolve(process.cwd(), '.' + cleanUrl);
         if (fs.existsSync(filePath)) {
           const stat = fs.statSync(filePath);
-          res.setHeader('Content-Type', 'model/gltf-binary');
+          const contentType = cleanUrl.endsWith('.jpg') ? 'image/jpeg' : 'model/gltf-binary';
+          res.setHeader('Content-Type', contentType);
           res.setHeader('Content-Length', stat.size);
           res.setHeader('Cache-Control', 'public, max-age=3600');
           fs.createReadStream(filePath).pipe(res);
