@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { decimateGeometry } from './GeometryOptimizer.js';
 import { getCarMeta } from '../data/carCatalog.js';
 
@@ -13,6 +14,8 @@ export function setCarTextureAnisotropy(val) {
   carTextureAnisotropy = Math.max(1, Math.min(8, Number(val) || 4));
 }
 let sharedGlassMat = null;
+let sharedCockpitGlassMat = null;
+let sharedCrackedGlassMat = null;
 let sharedFlameTex = null;
 let sharedCoreTex = null;
 let sharedNozzleGlowTex = null;
@@ -132,13 +135,70 @@ function getSharedShadowTexture() {
 function getSharedGlassMaterial() {
   if (sharedGlassMat) return sharedGlassMat;
   sharedGlassMat = new THREE.MeshLambertMaterial({
-    color: 0x162436,
+    color: 0x0f1c2e,
     transparent: true,
-    opacity: 0.20,
+    opacity: 0.44,
     side: THREE.DoubleSide,
     depthWrite: false
   });
   return sharedGlassMat;
+}
+
+function getSharedCockpitGlassMaterial() {
+  if (sharedCockpitGlassMat) return sharedCockpitGlassMat;
+  sharedCockpitGlassMat = new THREE.MeshLambertMaterial({
+    color: 0x162436,
+    transparent: true,
+    opacity: 0.14,
+    side: THREE.DoubleSide,
+    depthWrite: false
+  });
+  return sharedCockpitGlassMat;
+}
+
+function getSharedCrackedGlassMaterial() {
+  if (sharedCrackedGlassMat) return sharedCrackedGlassMat;
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 256;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = 'rgba(18, 28, 42, 0.58)';
+  ctx.fillRect(0, 0, 256, 256);
+
+  // Spiderweb shattered windshield fractures from corner impact
+  const cx = 165;
+  const cy = 115;
+  ctx.strokeStyle = 'rgba(226, 240, 255, 0.85)';
+  ctx.lineWidth = 1.6;
+  for (let i = 0; i < 16; i++) {
+    const ang = (i / 16) * Math.PI * 2 + Math.sin(i * 3.1) * 0.12;
+    const len = 45 + ((i * 37) % 85);
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(cx + Math.cos(ang) * len * 0.5, cy + Math.sin(ang) * len * 0.5);
+    ctx.lineTo(cx + Math.cos(ang + 0.08) * len, cy + Math.sin(ang + 0.08) * len);
+    ctx.stroke();
+  }
+  ctx.lineWidth = 1.1;
+  ctx.strokeStyle = 'rgba(200, 225, 250, 0.65)';
+  for (const r of [16, 34, 56, 82]) {
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  sharedCrackedGlassMat = new THREE.MeshLambertMaterial({
+    map: tex,
+    color: 0xdce7f5,
+    transparent: true,
+    opacity: 0.72,
+    side: THREE.DoubleSide,
+    depthWrite: false
+  });
+  return sharedCrackedGlassMat;
 }
 
 function computeVisibleBox(rootObj, hideMats = []) {
@@ -168,6 +228,7 @@ export async function preloadCarModel(carIdOrMeta = 'cartoon_sports', onProgress
 
   const loadPromise = (async () => {
     const loader = new GLTFLoader();
+    loader.setMeshoptDecoder(MeshoptDecoder);
     const gltf = await new Promise((resolve, reject) => {
       loader.load(
         meta.file,
@@ -438,7 +499,7 @@ function buildWheelParts(meshes, toChassisFn, filterBucketFn, chassisPivot, isFr
   return created;
 }
 
-function optimizeCarMaterial(obj, meta, liveryColor, isPlayer, cleanObjName = '', parentCleanName = '') {
+function optimizeCarMaterial(obj, meta, liveryColor, isPlayer, cleanObjName = '', parentCleanName = '', instMatCache = null) {
   const mat = obj.material;
   if (!mat) return null;
   const matName = (mat.name || '').toLowerCase();
@@ -491,14 +552,22 @@ function optimizeCarMaterial(obj, meta, liveryColor, isPlayer, cleanObjName = ''
     return null;
   }
 
-  if (meta.rearLightMat && matName === meta.rearLightMat) {
+  const rearLightNodes = Array.isArray(meta.rearLightNodes)
+    ? meta.rearLightNodes
+    : (meta.rearLightNode ? [meta.rearLightNode] : []);
+  const isRearLightNode =
+    rearLightNodes.includes(cleanObjName) || rearLightNodes.includes(parentCleanName);
+  if ((meta.rearLightMat && matName === meta.rearLightMat) || isRearLightNode) {
     const rMat = mat.clone();
     rMat.name = mat.name;
+    rMat.userData.origColorHex = rMat.color ? rMat.color.getHex() : 0xffffff;
+    rMat.userData.origEmissiveHex = rMat.emissive ? rMat.emissive.getHex() : 0x000000;
     obj.material = rMat;
     return rMat;
   }
 
-  // Keep player's original materials & textures intact so all factory colors/details match 100%;
+  // Keep player's original materials & textures intact so all factory colors/details match 100%
+  // (cloned per player instance so progressive damage never leaks to AI);
   // simplify AI non-paint parts to fast Lambert (while preserving original color & texture map!)
   const activeMat = obj.material;
   if (!isPlayer) {
@@ -511,8 +580,15 @@ function optimizeCarMaterial(obj, meta, liveryColor, isPlayer, cleanObjName = ''
     });
     lambert.name = activeMat.name;
     obj.material = lambert;
-  } else if (activeMat.envMapIntensity !== undefined) {
-    activeMat.envMapIntensity = 0.95;
+  } else {
+    let cloned = instMatCache?.get(activeMat);
+    if (!cloned) {
+      cloned = activeMat.clone();
+      cloned.name = activeMat.name;
+      if (cloned.envMapIntensity !== undefined) cloned.envMapIntensity = 0.95;
+      instMatCache?.set(activeMat, cloned);
+    }
+    obj.material = cloned;
   }
   return null;
 }
@@ -557,8 +633,14 @@ export function createCarInstance({ carId = 'cartoon_sports', liveryColor = null
   model.position.y -= halfH;
   rollPivot.add(model);
 
-  let rearLightMat = null;
+  const rearLightMats = [];
   const paintMaterials = [];
+  const damageMaterials = [];
+  const glassMeshes = [];
+  const detachMatchMap = new Map();
+  const detachPrefixes = Array.isArray(meta.detachParts) ? meta.detachParts : [];
+  const instMatCache = isPlayer ? new Map() : null;
+  let rearSplitCandidate = null;
   let frontAxleNode = null;
   let rearAxleNode = null;
   let flNode = null;
@@ -614,12 +696,47 @@ export function createCarInstance({ carId = 'cartoon_sports', liveryColor = null
       wheelMeshesQuad.push(obj);
     }
 
+    if (meta.rearSplitMat && origMatName === meta.rearSplitMat && !rearSplitCandidate) {
+      rearSplitCandidate = obj;
+    }
     const parentCleanName = (obj.parent?.name || '').replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
-    const rMat = optimizeCarMaterial(obj, meta, liveryColor, isPlayer, cleanName, parentCleanName);
-    if (rMat) rearLightMat = rMat;
+    const rMat = optimizeCarMaterial(obj, meta, liveryColor, isPlayer, cleanName, parentCleanName, instMatCache);
+    if (rMat && !rearLightMats.includes(rMat)) rearLightMats.push(rMat);
+
+    const isAnyGlass =
+      (Array.isArray(meta.cockpitGlassMats) && meta.cockpitGlassMats.includes(origMatName)) ||
+      (Array.isArray(meta.glassMats) && meta.glassMats.includes(origMatName)) ||
+      (Array.isArray(meta.glassNodes) && (meta.glassNodes.includes(cleanName) || meta.glassNodes.includes(parentCleanName)));
+    if (isAnyGlass && obj.material) {
+      const isCockpitGlass = isPlayer;
+      glassMeshes.push({ obj, outerMat: obj.material, isCockpitGlass });
+    } else if (
+      obj.material &&
+      obj.visible &&
+      !rMat &&
+      !origMatName.includes('wheel') &&
+      !origMatName.includes('tire') &&
+      !origMatName.includes('rim') &&
+      !damageMaterials.includes(obj.material)
+    ) {
+      if (obj.material.color && obj.material.userData.origColorHex === undefined) {
+        obj.material.userData.origColorHex = obj.material.color.getHex();
+      }
+      if (typeof obj.material.roughness === 'number' && obj.material.userData.origRoughness === undefined) {
+        obj.material.userData.origRoughness = obj.material.roughness;
+      }
+      damageMaterials.push(obj.material);
+    }
+
     if (origMatName === meta.paintMat && obj.material && !paintMaterials.includes(obj.material)) {
       obj.material.userData.origColorHex = obj.material.color.getHex();
       paintMaterials.push(obj.material);
+    }
+
+    for (const prefix of detachPrefixes) {
+      if ((cleanName.startsWith(prefix) || parentCleanName.startsWith(prefix)) && !detachMatchMap.has(prefix)) {
+        detachMatchMap.set(prefix, obj);
+      }
     }
   });
 
@@ -627,6 +744,71 @@ export function createCarInstance({ carId = 'cartoon_sports', liveryColor = null
   rollPivot.updateMatrixWorld(true);
   const invRoll = new THREE.Matrix4().copy(rollPivot.matrixWorld).invert();
   const getRelMat = (m) => new THREE.Matrix4().multiplyMatrices(invRoll, m.matrixWorld);
+
+  // Split combined front/rear lamp mesh so only rear taillight triangles glow red on braking
+  if (rearSplitCandidate && rearSplitCandidate.geometry) {
+    const m = rearSplitCandidate;
+    const toChassis = getRelMat(m);
+    const geom = m.geometry;
+    const pos = geom.attributes.position;
+    const norm = geom.attributes.normal;
+    const uv = geom.attributes.uv;
+    const idx = geom.index;
+    const triCount = idx ? Math.floor(idx.count / 3) : Math.floor(pos.count / 3);
+    const frontIdx = [];
+    const rearIdx = [];
+    const tv = new THREE.Vector3();
+    for (let t = 0; t < triCount; t++) {
+      const i0 = idx ? idx.getX(t * 3) : t * 3;
+      const i1 = idx ? idx.getX(t * 3 + 1) : t * 3 + 1;
+      const i2 = idx ? idx.getX(t * 3 + 2) : t * 3 + 2;
+      tv.fromBufferAttribute(pos, i0).applyMatrix4(toChassis);
+      if (tv.z < 0) rearIdx.push(i0, i1, i2);
+      else frontIdx.push(i0, i1, i2);
+    }
+    if (rearIdx.length && frontIdx.length) {
+      const buildSubGeo = (indices) => {
+        const g = new THREE.BufferGeometry();
+        const pArr = new Float32Array(indices.length * 3);
+        const nArr = norm ? new Float32Array(indices.length * 3) : null;
+        const uArr = uv ? new Float32Array(indices.length * 2) : null;
+        for (let i = 0; i < indices.length; i++) {
+          const vi = indices[i];
+          pArr[i * 3] = pos.getX(vi);
+          pArr[i * 3 + 1] = pos.getY(vi);
+          pArr[i * 3 + 2] = pos.getZ(vi);
+          if (nArr && norm) {
+            nArr[i * 3] = norm.getX(vi);
+            nArr[i * 3 + 1] = norm.getY(vi);
+            nArr[i * 3 + 2] = norm.getZ(vi);
+          }
+          if (uArr && uv) {
+            uArr[i * 2] = uv.getX(vi);
+            uArr[i * 2 + 1] = uv.getY(vi);
+          }
+        }
+        g.setAttribute('position', new THREE.BufferAttribute(pArr, 3));
+        if (nArr) g.setAttribute('normal', new THREE.BufferAttribute(nArr, 3));
+        else g.computeVertexNormals();
+        if (uArr) g.setAttribute('uv', new THREE.BufferAttribute(uArr, 2));
+        return g;
+      };
+      m.geometry = buildSubGeo(frontIdx);
+      const rMat = m.material.clone();
+      rMat.name = `${m.material.name || 'lamp'}_rear`;
+      rMat.userData.origColorHex = rMat.color ? rMat.color.getHex() : 0xffffff;
+      rMat.userData.origEmissiveHex = rMat.emissive ? rMat.emissive.getHex() : 0x000000;
+      rMat.userData.isSplitRear = true;
+      const rearMesh = new THREE.Mesh(buildSubGeo(rearIdx), rMat);
+      rearMesh.position.copy(m.position);
+      rearMesh.quaternion.copy(m.quaternion);
+      rearMesh.scale.copy(m.scale);
+      rearMesh.castShadow = m.castShadow;
+      rearMesh.receiveShadow = m.receiveShadow;
+      m.parent.add(rearMesh);
+      rearLightMats.push(rMat);
+    }
+  }
 
   let wheels = [];
   const wheelAlign = meta.wheelAlignments || meta.frontWheelYawFix || 0;
@@ -844,11 +1026,123 @@ export function createCarInstance({ carId = 'cartoon_sports', liveryColor = null
   let wheelSpinAccum = 0;
   let flameTimer = 0;
   let flameMaxDur = 0.25;
+  let damageLevel = 0;
+  let cockpitEnabled = false;
+  let frozenState = false;
   const _tireScratch = new THREE.Vector3();
+  const _dmgOrigCol = new THREE.Color();
+  const _dmgScorchCol = new THREE.Color(0x1f232a);
+
+  wheels.forEach((w, idx) => {
+    w.bentCamber = (idx % 2 === 0 ? 1 : -1) * (0.12 + (idx % 3) * 0.04);
+    w.bentToe = (idx === 0 || idx === 3 ? 1 : -1) * 0.10;
+    w.wobblePhase = idx * 1.7;
+  });
+
+  // Queue ordered detachable 3D parts (mirrors, bumpers, spoilers, hood, and one breakaway wheel at 0.90)
+  const detachableParts = [];
+  const matchedList = detachPrefixes.map((p) => detachMatchMap.get(p)).filter(Boolean);
+  matchedList.forEach((node, i) => {
+    const threshold = 0.25 + (i / Math.max(1, matchedList.length - 1)) * 0.58;
+    detachableParts.push({ node, threshold, broken: false });
+  });
+  if (wheels.length >= 3) {
+    const breakWheel = wheels[2]?.spinPivot || wheels[0]?.spinPivot;
+    if (breakWheel) {
+      detachableParts.push({ node: breakWheel, threshold: 0.90, broken: false });
+    }
+  }
+
+  // Fallback painted body panels for merged-mesh cars (e.g. Fennec, 488, Cartoon GT) so bumpers/hood still tear off
+  const syntheticPanels = [];
+  if (matchedList.length < 3) {
+    const primaryPaintHex = liveryColor ?? paintMaterials[0]?.userData?.origColorHex ?? damageMaterials[0]?.userData?.origColorHex ?? 0x334155;
+    syntheticPanels.push(
+      { size: [1.18, 0.20, 0.22], offset: [0, -0.20, halfL * 0.92], color: primaryPaintHex, threshold: 0.36, broken: false },
+      { size: [0.96, 0.07, 0.30], offset: [0, 0.40, -halfL * 0.88], color: 0x1e242c, threshold: 0.56, broken: false },
+      { size: [0.94, 0.06, 0.72], offset: [0, 0.14, halfL * 0.52], color: primaryPaintHex, threshold: 0.78, broken: false }
+    );
+  }
+
+  const processDetachments = (particles, carVel, groundY) => {
+    if (damageLevel <= 0.01) {
+      for (const p of detachableParts) {
+        if (p.broken) {
+          p.broken = false;
+          p.node.visible = true;
+        }
+      }
+      for (const sp of syntheticPanels) sp.broken = false;
+      return;
+    }
+    if (!particles?.spawnDetachedPart) return;
+    for (const p of detachableParts) {
+      if (!p.broken && damageLevel >= p.threshold) {
+        p.broken = true;
+        p.node.visible = false;
+        particles.spawnDetachedPart(p.node, carVel, groundY);
+      }
+    }
+    for (const sp of syntheticPanels) {
+      if (!sp.broken && damageLevel >= sp.threshold) {
+        sp.broken = true;
+        const panelMesh = new THREE.Mesh(
+          new THREE.BoxGeometry(sp.size[0], sp.size[1], sp.size[2]),
+          new THREE.MeshLambertMaterial({ color: sp.color })
+        );
+        panelMesh.position.set(sp.offset[0], sp.offset[1], sp.offset[2]);
+        rollPivot.add(panelMesh);
+        particles.spawnDetachedPart(panelMesh, carVel, groundY);
+        rollPivot.remove(panelMesh);
+      }
+    }
+  };
+
+  const syncGlassMaterials = () => {
+    const cockpitMat = getSharedCockpitGlassMaterial();
+    const crackedMat = getSharedCrackedGlassMaterial();
+    for (const entry of glassMeshes) {
+      if (cockpitEnabled && entry.isCockpitGlass) {
+        entry.obj.material = cockpitMat;
+      } else if (damageLevel >= 0.45) {
+        entry.obj.material = crackedMat;
+      } else {
+        entry.obj.material = entry.outerMat;
+      }
+    }
+  };
+
+  const applyBodyState = () => {
+    const targets = damageMaterials.length ? damageMaterials : paintMaterials;
+    for (const dm of targets) {
+      if (frozenState) {
+        if (dm.color) dm.color.setHex(0x7dd3fc);
+        if (dm.emissive) dm.emissive.setHex(0x0c4a6e);
+      } else {
+        if (dm.color) {
+          _dmgOrigCol.setHex(dm.userData.origColorHex ?? 0xffffff);
+          _dmgOrigCol.lerp(_dmgScorchCol, damageLevel * 0.88);
+          dm.color.copy(_dmgOrigCol);
+        }
+        if (typeof dm.roughness === 'number') {
+          const origR = dm.userData.origRoughness ?? 0.35;
+          dm.roughness = THREE.MathUtils.lerp(origR, 0.94, damageLevel);
+        }
+        if (dm.emissive) {
+          dm.emissive.setHex(damageLevel >= 0.85 ? 0x1e0600 : 0x000000);
+        }
+      }
+    }
+    syncGlassMaterials();
+  };
 
   return {
     root: carRoot,
     chassisPivot,
+    setCockpitView(enabled) {
+      cockpitEnabled = Boolean(enabled);
+      syncGlassMaterials();
+    },
     equipWeapon(weaponObj, muzzleOffset = null) {
       while (weaponSocket.children.length) {
         weaponSocket.remove(weaponSocket.children[0]);
@@ -881,29 +1175,33 @@ export function createCarInstance({ carId = 'cartoon_sports', liveryColor = null
       weaponSocket.localToWorld(outVec);
       return outVec;
     },
-    setWrecked(isWrecked) {
-      if (isWrecked) freezeShellGroup.visible = false;
-      for (const pm of paintMaterials) {
-        if (isWrecked) {
-          pm.color.setHex(0x23272f);
-          if (pm.emissive) pm.emissive.setHex(0x2a0800);
-        } else {
-          pm.color.setHex(pm.userData.origColorHex ?? 0xffffff);
-          if (pm.emissive) pm.emissive.setHex(0x000000);
-        }
+    getHoodWorldPos(outVec) {
+      carRoot.updateMatrixWorld(true);
+      outVec.set(0, halfH * 0.42, halfL * 0.56);
+      rollPivot.localToWorld(outVec);
+      return outVec;
+    },
+    setDamage(level = 0, particles = null, carVel = null, groundY = 0.06) {
+      const clamped = THREE.MathUtils.clamp(level, 0, 1);
+      if (Math.abs(clamped - damageLevel) < 0.02 && clamped !== 0 && clamped !== 1) return;
+      damageLevel = clamped;
+      if (damageLevel >= 0.95) freezeShellGroup.visible = false;
+      processDetachments(particles, carVel, groundY);
+      applyBodyState();
+    },
+    setWrecked(isWrecked, particles = null, carVel = null, groundY = 0.06) {
+      if (isWrecked) {
+        frozenState = false;
+        freezeShellGroup.visible = false;
       }
+      damageLevel = isWrecked ? 1.0 : 0.0;
+      processDetachments(particles, carVel, groundY);
+      applyBodyState();
     },
     setFrozen(isFrozen) {
-      freezeShellGroup.visible = Boolean(isFrozen);
-      for (const pm of paintMaterials) {
-        if (isFrozen) {
-          pm.color.setHex(0x7dd3fc);
-          if (pm.emissive) pm.emissive.setHex(0x0c4a6e);
-        } else {
-          pm.color.setHex(pm.userData.origColorHex ?? 0xffffff);
-          if (pm.emissive) pm.emissive.setHex(0x000000);
-        }
-      }
+      frozenState = Boolean(isFrozen);
+      freezeShellGroup.visible = frozenState;
+      applyBodyState();
     },
     getTireContactPositions(outPositions, rearOnly = true) {
       chassisPivot.updateMatrixWorld(true);
@@ -940,9 +1238,13 @@ export function createCarInstance({ carId = 'cartoon_sports', liveryColor = null
       const maxStep = 0.34;
       const dAngle = Math.abs(rawStep) > maxStep ? Math.sign(rawStep) * maxStep : rawStep;
       wheelSpinAccum = (wheelSpinAccum + dAngle) % (Math.PI * 2);
+      const bentFactor = damageLevel > 0.25 ? (damageLevel - 0.25) / 0.75 : 0;
+      const severeWheelFactor = damageLevel > 0.72 ? (damageLevel - 0.72) / 0.28 : 0;
       for (const w of wheels) {
         w.spinPivot.rotation.x = wheelSpinAccum;
-        if (w.isFront) w.steerPivot.rotation.y = steerAngle;
+        w.spinPivot.rotation.z = severeWheelFactor > 0 ? Math.sin(wheelSpinAccum * 2.0 + w.wobblePhase) * 0.08 * severeWheelFactor : 0;
+        w.steerPivot.rotation.z = severeWheelFactor > 0 ? w.bentCamber * severeWheelFactor : 0;
+        w.steerPivot.rotation.y = (w.isFront ? steerAngle : 0) + (severeWheelFactor > 0 ? w.bentToe * severeWheelFactor : 0);
       }
 
       if (weaponRecoil > 0.001) {
@@ -952,28 +1254,40 @@ export function createCarInstance({ carId = 'cartoon_sports', liveryColor = null
         weaponSocket.position.z = 0;
       }
 
+      const dmgSagRoll = bentFactor * 0.085;
+      const dmgSagPitch = bentFactor * 0.042;
+      const dmgDropY = bentFactor * 0.075;
       if (Math.abs(flipRoll) > 0.04 || Math.abs(flipPitch) > 0.04 || airHeight > 0.01) {
-        rollPivot.rotation.x = pitch + flipPitch;
-        rollPivot.rotation.z = roll + flipRoll;
+        rollPivot.rotation.x = pitch + dmgSagPitch + flipPitch;
+        rollPivot.rotation.z = roll + dmgSagRoll + flipRoll;
         rollPivot.updateMatrix();
         const e = rollPivot.matrix.elements;
         const supportH = Math.abs(e[1]) * halfW + Math.abs(e[5]) * halfH + Math.abs(e[9]) * halfL;
         rollPivot.position.y = airHeight + supportH;
       } else {
-        rollPivot.rotation.x = THREE.MathUtils.lerp(rollPivot.rotation.x, pitch, 1 - Math.exp(-10 * dt));
-        rollPivot.rotation.z = THREE.MathUtils.lerp(rollPivot.rotation.z, roll, 1 - Math.exp(-10 * dt));
+        rollPivot.rotation.x = THREE.MathUtils.lerp(rollPivot.rotation.x, pitch + dmgSagPitch, 1 - Math.exp(-10 * dt));
+        rollPivot.rotation.z = THREE.MathUtils.lerp(rollPivot.rotation.z, roll + dmgSagRoll, 1 - Math.exp(-10 * dt));
         const tiltLift =
           Math.abs(Math.sin(rollPivot.rotation.z)) * halfW * 0.18 +
           Math.abs(Math.sin(rollPivot.rotation.x)) * halfL * 0.12 +
           0.025;
-        rollPivot.position.y = THREE.MathUtils.lerp(rollPivot.position.y, halfH + tiltLift, 1 - Math.exp(-16 * dt));
+        rollPivot.position.y = THREE.MathUtils.lerp(rollPivot.position.y, halfH + tiltLift - dmgDropY, 1 - Math.exp(-16 * dt));
       }
 
-      if (rearLightMat) {
-        if (rearLightMat.emissive) rearLightMat.emissive.setHex(0xff1414);
-        if (rearLightMat.emissiveIntensity !== undefined) {
-          rearLightMat.emissiveIntensity = braking ? 4.2 : 0.65;
+      const isBraking = Boolean(braking);
+      for (const rMat of rearLightMats) {
+        if (rMat.emissiveMap) {
+          if (rMat.emissive) rMat.emissive.setHex(isBraking ? 0xff3838 : (rMat.userData.origEmissiveHex ?? 0xffffff));
+          if (rMat.emissiveIntensity !== undefined) rMat.emissiveIntensity = isBraking ? 6.5 : 1.25;
+        } else {
+          if (rMat.color) {
+            const idleCol = rMat.userData.isSplitRear ? 0xaa1212 : (rMat.userData.origColorHex ?? 0xffffff);
+            rMat.color.setHex(isBraking ? 0xff1e1e : idleCol);
+          }
+          if (rMat.emissive) rMat.emissive.setHex(isBraking ? 0xff0808 : 0xb80808);
+          if (rMat.emissiveIntensity !== undefined) rMat.emissiveIntensity = isBraking ? 3.2 : 0.7;
         }
+        rMat.toneMapped = !isBraking;
       }
       if (brakeLensMat && brakeHaloMat) {
         brakeLensMat.opacity = braking ? 0.92 : 0;
@@ -991,8 +1305,10 @@ export function createCarInstance({ carId = 'cartoon_sports', liveryColor = null
         outerFlameMat.opacity = Math.min(0.95, fireStrength * (0.82 + Math.random() * 0.22));
         innerFlameMat.opacity = Math.min(1.0, fireStrength * (0.9 + Math.random() * 0.25));
         nozzleGlowMat.opacity = Math.min(0.9, fireStrength * 0.85);
-        const xy = (0.72 + fireStrength * 0.42) * pulseW;
-        const zLen = (0.55 + fireStrength * 0.92) * flicker;
+        const baseSX = meta.exhaustScaleX ?? 1;
+        const baseSZ = meta.exhaustScaleZ ?? 1;
+        const xy = (0.72 + fireStrength * 0.42) * pulseW * baseSX;
+        const zLen = (0.55 + fireStrength * 0.92) * flicker * baseSZ;
         for (const pf of pipeFlames) {
           pf.visible = true;
           pf.scale.set(xy, xy, zLen);

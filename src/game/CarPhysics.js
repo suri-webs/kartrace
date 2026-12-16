@@ -28,6 +28,9 @@ export class CarPhysics {
     this.slipAmount = 0;
     this.curbRumble = 0;
     this.lastWallImpact = 0;
+    this.damage = 0;
+    this.damageCooldown = 0;
+    this.damageRecoveryDelay = 0;
     this.hintIndex = -1;
 
     // Crash rollover / barrel-roll state
@@ -87,6 +90,9 @@ export class CarPhysics {
     this.groundVertVel = 0;
     this.landingPitchKick = 0;
     this.throttleLevel = 0;
+    this.damage = 0;
+    this.damageCooldown = 0;
+    this.damageRecoveryDelay = 0;
   }
 
   shiftUp() {
@@ -141,7 +147,14 @@ export class CarPhysics {
         if (vn < 0) {
           const impactSpd = Math.abs(vn);
           if (impactSpd > 2.2) {
-            this.lastWallImpact = Math.max(this.lastWallImpact, Math.min(1, impactSpd / 22));
+            if (impactSpd > 5.0) {
+              this.lastWallImpact = Math.max(this.lastWallImpact, Math.min(1, impactSpd / 22));
+            }
+            if (impactSpd > 7.5 && this.damageCooldown <= 0) {
+              this.damage = Math.min(1, this.damage + Math.min(0.28, (impactSpd - 6.5) / 55));
+              this.damageCooldown = 0.38;
+              this.damageRecoveryDelay = 5.5;
+            }
             this.velocity.x -= 1.04 * vn * nx;
             this.velocity.z -= 1.04 * vn * nz;
             this.velocity.multiplyScalar(Math.max(0.95, 1 - impactSpd * 0.008));
@@ -192,9 +205,17 @@ export class CarPhysics {
     this.airVelY = Math.max(this.airVelY, weaponId === 'rocket' ? 5.6 : 4.2);
     this.flipRollVel += (Math.random() > 0.5 ? 1 : -1) * 4.8;
     this.flipPitchVel += (Math.random() - 0.5) * 3.0;
+    this.damage = Math.min(1, this.damage + (weaponId === 'rocket' ? 0.48 : 0.38));
+    this.damageRecoveryDelay = 6.5;
+    this.lastWallImpact = Math.max(this.lastWallImpact, 0.85);
   }
 
   step(dt, input, aiCars = []) {
+    if (this.damageCooldown > 0) this.damageCooldown = Math.max(0, this.damageCooldown - dt);
+    if (this.damage > 0) {
+      if (this.damageRecoveryDelay > 0) this.damageRecoveryDelay = Math.max(0, this.damageRecoveryDelay - dt);
+      else this.damage = Math.max(0, this.damage - dt * 0.055);
+    }
     if (this.frozenTimer > 0) {
       this.frozenTimer = Math.max(0, this.frozenTimer - dt);
     }
@@ -610,6 +631,11 @@ export class CarPhysics {
             this.airVelY = Math.max(this.airVelY, 1.8 + sev * 2.8);
             this.flipRollVel += sideSign * (2.8 + sev * 3.2);
           }
+          if (hitSpd > 8.5 && this.damageCooldown <= 0) {
+            this.damage = Math.min(1, this.damage + Math.min(0.24, (hitSpd - 7.5) / 60));
+            this.damageCooldown = 0.38;
+            this.damageRecoveryDelay = 5.5;
+          }
           this.lastWallImpact = Math.max(this.lastWallImpact, Math.min(1, hitSpd / 18));
         }
       }
@@ -643,7 +669,9 @@ export class CarPhysics {
         this.landingPitchKick = THREE.MathUtils.clamp(-preLandVelY * 0.011, 0.015, 0.09);
         if (preLandVelY < -4.2) {
           this.airVelY = -preLandVelY * 0.22; // Heavy realistic chassis bounce
-          this.lastWallImpact = Math.max(this.lastWallImpact, Math.min(0.65, -preLandVelY / 16));
+          if (preLandVelY < -10.5) {
+            this.lastWallImpact = Math.max(this.lastWallImpact, Math.min(0.65, -preLandVelY / 20));
+          }
           // Scrub angular spin on tarmac hit
           this.flipRollVel *= 0.65;
           this.flipPitchVel *= 0.55;
@@ -703,7 +731,8 @@ export class CarPhysics {
       wallImpact: this.lastWallImpact,
       flipPitch: this.flipPitch,
       flipRoll: this.flipRoll,
-      airHeight: this.airHeight
+      airHeight: this.airHeight,
+      damage: this.damage
     };
   }
 }

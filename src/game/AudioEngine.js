@@ -1,105 +1,132 @@
+function makeSaturationCurve(amount = 14) {
+  const n = 256;
+  const curve = new Float32Array(n);
+  const k = Math.max(0.5, amount);
+  for (let i = 0; i < n; i++) {
+    const x = (i * 2) / n - 1;
+    curve[i] = ((3 + k) * x * 20 * (Math.PI / 180)) / (Math.PI + k * Math.abs(x));
+  }
+  return curve;
+}
+
 const CAR_SOUND_PROFILES = {
   cartoon_sports: {
-    // Punchy V8 Muscle Coupe: deep throaty rumble + fifth + sub-octave
+    // AE86 Levin GT: 4A-GE twin-cam 4-cyl induction rasp & sharp exhaust bark
     osc1Type: 'sawtooth',
     osc2Type: 'triangle',
     osc3Type: 'sine',
-    baseHz: 30,
-    spanHz: 135,
-    ratio2: 1.505,
+    baseHz: 34,
+    spanHz: 148,
+    ratio2: 1.504,
     ratio3: 0.5,
-    gain1: 0.55,
+    gain1: 0.54,
     gain2: 0.42,
-    gain3: 0.36,
-    cutoffBase: 220,
-    cutoffSpan: 1050,
-    q: 3.6,
-    volMul: 1.0
+    gain3: 0.34,
+    cutoffBase: 240,
+    cutoffSpan: 1180,
+    exhaustHz: 145,
+    drive: 12,
+    q: 3.4,
+    volMul: 0.98
   },
   awesome_jdm: {
-    // Widebody JDM: high-revving inline-6 rasp + turbo whistle at boost/high RPM
+    // Nissan 180SX: SR20DET inline-4 street drift + turbo spool & BOV flutter
     osc1Type: 'sawtooth',
     osc2Type: 'square',
     osc3Type: 'sine',
-    baseHz: 42,
-    spanHz: 192,
-    ratio2: 2.004,
-    ratio3: 0, // Special turbo spool whistle
+    baseHz: 38,
+    spanHz: 178,
+    ratio2: 2.003,
+    ratio3: 0,
     turboWhistle: true,
-    gain1: 0.52,
+    hasBov: true,
+    gain1: 0.50,
     gain2: 0.16,
     gain3: 0.14,
-    cutoffBase: 300,
-    cutoffSpan: 1450,
-    q: 4.4,
+    cutoffBase: 280,
+    cutoffSpan: 1420,
+    exhaustHz: 165,
+    drive: 16,
+    q: 4.1,
     volMul: 0.96
   },
   fennec: {
-    // Fennec RL: choppy rally boxer growl + rocket boost punch
+    // Fennec GT: Uneven Flat-4 Boxer rally growl + turbo boost & anti-lag pops
     osc1Type: 'sawtooth',
     osc2Type: 'sawtooth',
     osc3Type: 'triangle',
-    baseHz: 35,
-    spanHz: 155,
-    ratio2: 1.26,
-    ratio3: 0.506,
+    baseHz: 32,
+    spanHz: 144,
+    ratio2: 1.252,
+    ratio3: 0.504,
+    hasBov: true,
     gain1: 0.48,
-    gain2: 0.36,
-    gain3: 0.34,
-    cutoffBase: 250,
-    cutoffSpan: 1220,
-    q: 4.8,
+    gain2: 0.38,
+    gain3: 0.36,
+    cutoffBase: 220,
+    cutoffSpan: 1160,
+    exhaustHz: 120,
+    drive: 18,
+    q: 4.5,
     volMul: 0.98
   },
   cyberpunk: {
-    // Cyberpunk GT: futuristic EV turbine whine + resonant synth bass
+    // Quadra Turbo-R: Dual-inverter EV hypercar turbine + deep resonant synth bass
     osc1Type: 'sine',
     osc2Type: 'triangle',
     osc3Type: 'sawtooth',
-    baseHz: 62,
-    spanHz: 275,
+    baseHz: 58,
+    spanHz: 265,
     ratio2: 2.02,
-    ratio3: 0.498,
+    ratio3: 0.5,
     gain1: 0.56,
     gain2: 0.44,
-    gain3: 0.24,
+    gain3: 0.22,
     cutoffBase: 360,
     cutoffSpan: 1950,
-    q: 5.4,
+    exhaustHz: 230,
+    drive: 3,
+    q: 5.2,
     volMul: 0.94
   },
   modern_sports: {
-    // 488 Cartoon: exotic Italian flat-plane supercar howl
+    // Ferrari 488 GTB: Flat-plane crank twin-turbo V8 Italian exotic scream
     osc1Type: 'sawtooth',
     osc2Type: 'sawtooth',
     osc3Type: 'triangle',
-    baseHz: 46,
-    spanHz: 230,
+    baseHz: 48,
+    spanHz: 232,
     ratio2: 1.498,
-    ratio3: 2.99,
+    ratio3: 2.995,
+    hasBov: true,
     gain1: 0.48,
     gain2: 0.38,
-    gain3: 0.22,
-    cutoffBase: 340,
-    cutoffSpan: 1800,
-    q: 3.2,
+    gain3: 0.24,
+    cutoffBase: 350,
+    cutoffSpan: 1880,
+    exhaustHz: 205,
+    drive: 15,
+    q: 3.1,
     volMul: 0.96
   },
   cartoon_racer: {
-    // Aero Racer: zippy high-RPM track rotary / kart buzz
+    // Abarth 595 Corsa: Brappy Italian 1.4T Record Monza dual-exhaust burble
     osc1Type: 'square',
     osc2Type: 'sawtooth',
     osc3Type: 'sine',
-    baseHz: 52,
-    spanHz: 240,
+    baseHz: 40,
+    spanHz: 185,
     ratio2: 1.335,
     ratio3: 0.5,
+    hasBov: true,
     gain1: 0.34,
     gain2: 0.46,
-    gain3: 0.30,
-    cutoffBase: 360,
-    cutoffSpan: 1620,
-    q: 4.0,
+    gain3: 0.32,
+    cutoffBase: 300,
+    cutoffSpan: 1480,
+    exhaustHz: 155,
+    drive: 15,
+    q: 3.8,
     volMul: 0.94
   }
 };
@@ -133,6 +160,12 @@ export class AudioEngine {
     this.osc2Gain.gain.setTargetAtTime(p.gain2, now, 0.04);
     this.osc3Gain.gain.setTargetAtTime(p.turboWhistle ? 0 : p.gain3, now, 0.04);
     this.engineFilter.Q.setTargetAtTime(p.q, now, 0.04);
+    if (this.exhaustResonator) {
+      this.exhaustResonator.frequency.setTargetAtTime(p.exhaustHz || 155, now, 0.05);
+    }
+    if (this.engineDrive) {
+      this.engineDrive.curve = makeSaturationCurve(p.drive || 12);
+    }
   }
 
   init() {
@@ -164,17 +197,36 @@ export class AudioEngine {
     this.engineFilter.frequency.value = 340;
     this.engineFilter.Q.value = 3.5;
 
+    this.engineDrive = this.ctx.createWaveShaper ? this.ctx.createWaveShaper() : null;
+    if (this.engineDrive) {
+      this.engineDrive.curve = makeSaturationCurve(12);
+      this.engineDrive.oversample = '2x';
+    }
+
+    // Resonant exhaust tailpipe formant boost
+    this.exhaustResonator = this.ctx.createBiquadFilter();
+    this.exhaustResonator.type = 'peaking';
+    this.exhaustResonator.frequency.value = 155;
+    this.exhaustResonator.Q.value = 1.8;
+    this.exhaustResonator.gain.value = 5.5;
+
     this.engineGain = this.ctx.createGain();
     this.engineGain.gain.value = 0;
 
     this.osc1.connect(this.osc1Gain);
     this.osc2.connect(this.osc2Gain);
     this.osc3.connect(this.osc3Gain);
-    this.osc1Gain.connect(this.engineFilter);
-    this.osc2Gain.connect(this.engineFilter);
-    // Route turbo whistle (osc3 when turboWhistle) post-filter or through filter cleanly
+    if (this.engineDrive) {
+      this.osc1Gain.connect(this.engineDrive);
+      this.osc2Gain.connect(this.engineDrive);
+      this.engineDrive.connect(this.engineFilter);
+    } else {
+      this.osc1Gain.connect(this.engineFilter);
+      this.osc2Gain.connect(this.engineFilter);
+    }
     this.osc3Gain.connect(this.engineFilter);
-    this.engineFilter.connect(this.engineGain);
+    this.engineFilter.connect(this.exhaustResonator);
+    this.exhaustResonator.connect(this.engineGain);
     this.engineGain.connect(this.master);
 
     this.osc1.start();
@@ -225,8 +277,11 @@ export class AudioEngine {
 
   silenceDriveLoops() {
     if (!this.started || !this.ctx) return;
-    this._rampGain(this.engineGain?.gain, 0, 0.04);
-    this._rampGain(this.screechGain?.gain, 0, 0.03);
+    this._rampGain(this.engineGain?.gain, 0, 0.025);
+    this._rampGain(this.screechGain?.gain, 0, 0.025);
+    if (this.profile?.turboWhistle) {
+      this._rampGain(this.osc3Gain?.gain, 0, 0.025);
+    }
   }
 
   /**
@@ -234,21 +289,21 @@ export class AudioEngine {
    */
   setActive(active) {
     this._clearFanfareTimer();
-    this.active = active;
+    this.active = Boolean(active);
     if (!this.started || !this.ctx) return;
 
-    if (!active) {
+    if (!this.active) {
       this.silenceDriveLoops();
-      this._rampGain(this.master?.gain, 0, 0.05);
+      this._rampGain(this.master?.gain, 0, 0.04);
       this._fanfareTimer = setTimeout(() => {
         if (!this.active && this.ctx && this.ctx.state === 'running') {
           this.ctx.suspend().catch(() => {});
         }
-      }, 90);
+      }, 65);
     } else if (!this.muted) {
       if (this.ctx.state === 'suspended') this.ctx.resume().catch(() => {});
       this._rampGain(this.master?.gain, 0.32, 0.05);
-      this._rampGain(this.engineGain?.gain, 0.16, 0.08);
+      this._rampGain(this.engineGain?.gain, 0.06, 0.08);
     }
   }
 
@@ -274,8 +329,12 @@ export class AudioEngine {
     return this.muted;
   }
 
-  update({ rpm, throttle, boost = false, slip, curbRumble, wallImpact }) {
-    if (!this.started || !this.ctx || this.muted || !this.active) return;
+  update({ rpm, throttle, boost = false, slip = 0, curbRumble = 0, wallImpact = 0 }) {
+    if (!this.started || !this.ctx) return;
+    if (this.muted || !this.active) {
+      this.silenceDriveLoops();
+      return;
+    }
     const now = this.ctx.currentTime;
     const p = this.profile;
     const rpmFrac = Math.max(0, Math.min(1.05, rpm / 7400));
@@ -286,24 +345,26 @@ export class AudioEngine {
 
     if (p.turboWhistle) {
       const whistleFreq = 820 + rpmFrac * 1750 + (boost ? 420 : 0);
-      const whistleGain = throttle || boost ? Math.max(0, (rpmFrac - 0.35) * p.gain3 * 1.4) : 0.01;
+      const whistleGain = (throttle || boost) && rpmFrac > 0.35 ? (rpmFrac - 0.35) * p.gain3 * 1.4 : 0;
       this.osc3.frequency.setTargetAtTime(whistleFreq, now, 0.04);
-      this.osc3Gain.gain.setTargetAtTime(whistleGain, now, 0.05);
+      this.osc3Gain.gain.setTargetAtTime(whistleGain, now, 0.04);
     } else {
       this.osc3.frequency.setTargetAtTime(baseFreq * p.ratio3, now, 0.03);
     }
 
     const cutoff = p.cutoffBase + rpmFrac * p.cutoffSpan + (throttle ? 340 : 0) + (boost ? 420 : 0);
     this.engineFilter.frequency.setTargetAtTime(cutoff, now, 0.04);
-    const targetGain = (throttle || boost ? 0.34 : 0.17) * p.volMul;
+    // Keep idle drone very subtle when off-throttle so stationary engine never sounds like a nonstop buzz
+    const idleMul = rpmFrac > 0.24 ? 0.11 : 0.045;
+    const targetGain = (throttle || boost ? 0.32 : idleMul) * p.volMul;
     this.engineGain.gain.setTargetAtTime(targetGain, now, 0.05);
 
-    // Tire screech + curb rumble
-    const screechLevel = Math.max(0, slip - 0.18) * 0.25 + curbRumble * 0.08;
-    this.screechGain.gain.setTargetAtTime(Math.min(0.28, screechLevel), now, 0.04);
-    this.screechFilter.frequency.setTargetAtTime(curbRumble > 0.2 ? 220 : 1200, now, 0.05);
+    // Tire screech + curb rumble (zeroed cleanly when not sliding or hitting curbs)
+    const screechLevel = Math.max(0, slip - 0.28) * 0.28 + (curbRumble > 0.22 ? curbRumble * 0.07 : 0);
+    this.screechGain.gain.setTargetAtTime(screechLevel > 0.004 ? Math.min(0.28, screechLevel) : 0, now, 0.04);
+    this.screechFilter.frequency.setTargetAtTime(curbRumble > 0.22 ? 220 : 1200, now, 0.05);
 
-    if (wallImpact > 0.12 && now - this.lastImpactAt > 0.22) {
+    if (wallImpact > 0.28 && now - this.lastImpactAt > 0.28) {
       this.lastImpactAt = now;
       this.playImpact(wallImpact);
     }
@@ -315,14 +376,85 @@ export class AudioEngine {
     const osc = this.ctx.createOscillator();
     const g = this.ctx.createGain();
     osc.type = 'triangle';
-    osc.frequency.setValueAtTime(110, now);
-    osc.frequency.exponentialRampToValueAtTime(34, now + 0.18);
-    g.gain.setValueAtTime(Math.min(0.55, 0.2 + strength * 0.4), now);
-    g.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+    osc.frequency.setValueAtTime(125, now);
+    osc.frequency.exponentialRampToValueAtTime(32, now + 0.19);
+    g.gain.setValueAtTime(Math.min(0.6, 0.22 + strength * 0.42), now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.23);
     osc.connect(g);
     g.connect(this.master);
     osc.start(now);
-    osc.stop(now + 0.24);
+    osc.stop(now + 0.25);
+
+    // Metallic crunch/scrape transient on heavier hits
+    if (strength > 0.25) {
+      const len = Math.floor(this.ctx.sampleRate * 0.16);
+      const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+      const ch = buf.getChannelData(0);
+      for (let i = 0; i < len; i++) ch[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 1.5);
+      const src = this.ctx.createBufferSource();
+      src.buffer = buf;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(950 + strength * 800, now);
+      bp.Q.setValueAtTime(1.4, now);
+      const ng = this.ctx.createGain();
+      ng.gain.setValueAtTime(Math.min(0.38, strength * 0.34), now);
+      ng.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+      src.connect(bp);
+      bp.connect(ng);
+      ng.connect(this.master);
+      src.start(now);
+    }
+  }
+
+  playExhaustPop(intensity = 0.8) {
+    if (!this.started || !this.ctx || this.muted || !this.active) return;
+    const now = this.ctx.currentTime;
+    // Subtle crisp exhaust overrun crackle (never low-frequency crash boom)
+    const len = Math.floor(this.ctx.sampleRate * 0.065);
+    const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+    const ch = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) ch[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 2.8);
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(520 + Math.random() * 180, now);
+    bp.Q.setValueAtTime(1.8, now);
+    const ng = this.ctx.createGain();
+    ng.gain.setValueAtTime(Math.min(0.14, 0.11 * intensity), now);
+    ng.gain.exponentialRampToValueAtTime(0.001, now + 0.065);
+    src.connect(bp);
+    bp.connect(ng);
+    ng.connect(this.master);
+    src.start(now);
+  }
+
+  playTurboBlowOff() {
+    if (!this.started || !this.ctx || this.muted || !this.active || !this.profile?.hasBov) return;
+    const now = this.ctx.currentTime;
+    const len = Math.floor(this.ctx.sampleRate * 0.22);
+    const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+    const ch = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) {
+      // Fluttering BOV chirp modulation
+      const flutter = 0.65 + 0.35 * Math.sin(i * 0.018);
+      ch[i] = (Math.random() * 2 - 1) * flutter * Math.pow(1 - i / len, 1.4);
+    }
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    const hp = this.ctx.createBiquadFilter();
+    hp.type = 'bandpass';
+    hp.frequency.setValueAtTime(3400, now);
+    hp.frequency.exponentialRampToValueAtTime(1550, now + 0.20);
+    hp.Q.setValueAtTime(2.6, now);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.24, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+    src.connect(hp);
+    hp.connect(g);
+    g.connect(this.master);
+    src.start(now);
   }
 
   playBeep(freq = 520, duration = 0.12) {
@@ -393,33 +525,40 @@ export class AudioEngine {
   playExplosion(weaponId = 'rocket') {
     if (!this.started || !this.ctx || this.muted || !this.active) return;
     const now = this.ctx.currentTime;
+    const isCryo = weaponId === 'snowball';
+    const isEnergy = weaponId === 'energy';
 
-    // Deep sub-bass boom
+    // Deep sub-bass concussion wave
     const osc = this.ctx.createOscillator();
     const g = this.ctx.createGain();
-    osc.type = weaponId === 'energy' ? 'sawtooth' : 'triangle';
-    osc.frequency.setValueAtTime(weaponId === 'snowball' ? 240 : 155, now);
-    osc.frequency.exponentialRampToValueAtTime(28, now + 0.42);
-    g.gain.setValueAtTime(0.55, now);
-    g.gain.exponentialRampToValueAtTime(0.001, now + 0.46);
+    osc.type = isEnergy ? 'sawtooth' : 'triangle';
+    osc.frequency.setValueAtTime(isCryo ? 280 : isEnergy ? 210 : 140, now);
+    osc.frequency.exponentialRampToValueAtTime(24, now + 0.52);
+    g.gain.setValueAtTime(0.62, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.56);
     osc.connect(g);
     g.connect(this.master);
     osc.start(now);
-    osc.stop(now + 0.48);
+    osc.stop(now + 0.58);
 
-    // Filtered explosion crunch burst
-    const len = Math.floor(this.ctx.sampleRate * 0.36);
+    // Filtered blast roar + shrapnel/ice shatter crackle
+    const dur = isCryo ? 0.38 : 0.62;
+    const len = Math.floor(this.ctx.sampleRate * dur);
     const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
     const ch = buf.getChannelData(0);
-    for (let i = 0; i < len; i++) ch[i] = (Math.random() * 2 - 1) * (1 - i / len);
+    for (let i = 0; i < len; i++) {
+      const env = Math.pow(1 - i / len, isCryo ? 1.4 : 1.15);
+      ch[i] = (Math.random() * 2 - 1) * env;
+    }
     const src = this.ctx.createBufferSource();
     src.buffer = buf;
     const filt = this.ctx.createBiquadFilter();
-    filt.type = weaponId === 'snowball' ? 'bandpass' : 'lowpass';
-    filt.frequency.setValueAtTime(weaponId === 'snowball' ? 1600 : 780, now);
+    filt.type = isCryo ? 'bandpass' : 'lowpass';
+    filt.frequency.setValueAtTime(isCryo ? 2400 : isEnergy ? 1850 : 950, now);
+    filt.frequency.exponentialRampToValueAtTime(isCryo ? 900 : 160, now + dur);
     const ng = this.ctx.createGain();
-    ng.gain.setValueAtTime(0.42, now);
-    ng.gain.exponentialRampToValueAtTime(0.001, now + 0.36);
+    ng.gain.setValueAtTime(0.50, now);
+    ng.gain.exponentialRampToValueAtTime(0.001, now + dur);
     src.connect(filt);
     filt.connect(ng);
     ng.connect(this.master);

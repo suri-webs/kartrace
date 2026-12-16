@@ -225,6 +225,7 @@ async function switchCar(carId) {
     scene.add(playerCar.root);
     audio.setCarProfile(carId);
     cameraRig.setCockpitConfig(getCarMeta(carId).cockpit);
+    playerCar.setCockpitView?.(cameraRig.modeIdx === 3 && state !== 'menu');
     if (playerPhysics) {
       playerCar.root.position.copy(playerPhysics.position);
       playerCar.root.rotation.set(0, playerPhysics.yaw, 0);
@@ -263,6 +264,7 @@ function clearCelebrationUI() {
   elModalVictoryBadge.className = 'victory-badge hidden';
   elModalCard.classList.remove('win-pop', 'tier-gold');
   particles.clearCelebration();
+  particles.clearDebris?.();
 }
 
 function bindSegmented(id, key, parseVal = (v) => v) {
@@ -400,6 +402,7 @@ window.addEventListener('keydown', (e) => {
     case 'KeyC':
       if (state === 'racing' || state === 'countdown') {
         const modeName = cameraRig.cycleMode();
+        playerCar?.setCockpitView?.(cameraRig.modeIdx === 3);
         hud.showBanner(`CAMERA: ${modeName.toUpperCase()}`, 1.4);
       }
       break;
@@ -410,10 +413,22 @@ window.addEventListener('keydown', (e) => {
       }
       break;
     case 'Escape':
-      if (state === 'racing') pauseGame();
+      if (state === 'racing' || state === 'countdown') pauseGame();
       else if (state === 'paused') resumeGame();
       break;
   }
+});
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    audio.setActive(false);
+  } else if (state === 'racing' || state === 'countdown') {
+    audio.setActive(true);
+  }
+});
+
+window.addEventListener('blur', () => {
+  if (state !== 'racing') audio.setActive(false);
 });
 
 window.addEventListener('keyup', (e) => {
@@ -447,6 +462,7 @@ window.addEventListener('keyup', (e) => {
 // HUD buttons
 document.getElementById('btn-cam').addEventListener('click', () => {
   const modeName = cameraRig.cycleMode();
+  playerCar?.setCockpitView?.(cameraRig.modeIdx === 3 && state !== 'menu');
   hud.showBanner(`CAMERA: ${modeName.toUpperCase()}`, 1.4);
 });
 document.getElementById('btn-mute').addEventListener('click', () => {
@@ -454,7 +470,7 @@ document.getElementById('btn-mute').addEventListener('click', () => {
   hud.showBanner(muted ? 'AUDIO MUTED' : 'AUDIO UNMUTED', 1.2);
 });
 document.getElementById('btn-pause').addEventListener('click', () => {
-  if (state === 'racing') pauseGame();
+  if (state === 'racing' || state === 'countdown') pauseGame();
 });
 
 document.getElementById('btn-start').addEventListener('click', () => {
@@ -473,10 +489,13 @@ document.getElementById('btn-mainmenu').addEventListener('click', () => {
   hud.hide();
   elMenuOverlay.classList.remove('hidden');
   state = 'menu';
+  playerCar?.setCockpitView?.(false);
   setupGridAndCars();
 });
 
+let resumeTargetState = 'racing';
 function pauseGame() {
+  resumeTargetState = state === 'countdown' ? 'countdown' : 'racing';
   state = 'paused';
   clearInputs();
   audio.setActive(false);
@@ -493,7 +512,7 @@ function pauseGame() {
 function resumeGame() {
   elModalOverlay.classList.add('hidden');
   audio.setActive(true);
-  state = 'racing';
+  state = resumeTargetState;
 }
 
 function finishRace() {
@@ -618,6 +637,7 @@ function setupGridAndCars() {
   }
 
   cameraRig.snap(playerPhysics.position, playerPhysics.yaw);
+  particles.setGroundSampler?.(track);
   particles.clearSkids();
   if (weapons && track && trackProgress) {
     weapons.resetSession(playerCar, track, trackProgress, aiRacers);
@@ -652,6 +672,7 @@ function startSession() {
   hud.show(config.mode === 'race');
   if (track && track.setGantryLights) track.setGantryLights(1, false);
   hud.setStartLights(1, false, true);
+  playerCar?.setCockpitView?.(cameraRig.modeIdx === 3);
   state = 'countdown';
 }
 
@@ -681,8 +702,7 @@ async function init() {
   };
 
   try {
-    // Start streaming lootbox & weapon GLBs sequentially (pausing heavy assets during active racing)
-    weapons.preloadAssets(renderer, camera, () => state === 'menu' || state === 'loading');
+    // Load only the active track + selected car first for fastest startup bandwidth
     const [loadedTrack] = await Promise.all([
       loadRaceTrack(scene, renderer, config.trackId, (p) => {
         trackProg = p;
@@ -713,6 +733,9 @@ async function init() {
     elLoadingBox.classList.add('hidden');
     elSetupPanel.classList.remove('hidden');
     state = 'menu';
+
+    // Now stream compact lootbox & weapon GLBs (~2.6 MB total) without competing with initial load
+    weapons.preloadAssets(renderer, camera);
 
     // Sequentially warm up up to 2 extra car models ONLY while idle in menu so racing never lags
     (async () => {
@@ -749,6 +772,8 @@ let smoothDt = 1 / 60;
 let prevGear = 1;
 let prevThrottle = false;
 let prevPlayerFrozen = false;
+let prevPlayerDamage = -1;
+const _playerHoodPos = new THREE.Vector3();
 let menuOrbitAngle = 0.7;
 let fpsAccum = 0;
 let fpsFrames = 0;
@@ -756,29 +781,49 @@ let currentFps = 60;
 
 const _rearTireContacts = [];
 const _smokeOptions = {
-  scaleStart: 0.22,
-  scaleEnd: 1.05,
-  upMin: 0.35,
-  upMax: 0.85,
-  maxLife: 0.45,
-  yOffset: 0.04,
-  posJitter: 0.12,
-  opacity: 0.58,
+  scaleStart: 0.28,
+  scaleEnd: 1.75,
+  upMin: 0.4,
+  upMax: 1.05,
+  maxLife: 0.85,
+  yOffset: 0.06,
+  posJitter: 0.16,
+  opacity: 0.62,
+  endColorHex: 0x94a3b8,
   baseVelX: 0,
   baseVelZ: 0
 };
 const _dustOptions = {
-  scaleStart: 0.22,
-  scaleEnd: 1.0,
-  upMin: 0.4,
-  upMax: 0.95,
-  maxLife: 0.42,
-  yOffset: 0.04,
-  posJitter: 0.14,
-  opacity: 0.48,
+  scaleStart: 0.34,
+  scaleEnd: 2.25,
+  upMin: 0.45,
+  upMax: 1.55,
+  gravity: 1.45,
+  maxLife: 0.88,
+  yOffset: 0.14,
+  posJitter: 0.26,
+  opacity: 0.56,
+  endColorHex: 0x9b8259,
+  floorY: 0.14,
   baseVelX: 0,
   baseVelZ: 0
 };
+const _dustHazeOptions = {
+  scaleStart: 0.56,
+  scaleEnd: 3.1,
+  upMin: 0.75,
+  upMax: 1.85,
+  gravity: 0.38,
+  maxLife: 1.15,
+  yOffset: 0.22,
+  posJitter: 0.42,
+  opacity: 0.30,
+  endColorHex: 0xc2ab7e,
+  floorY: 0.24,
+  baseVelX: 0,
+  baseVelZ: 0
+};
+let _tireFxAccum = 0;
 
 function animate(now) {
   requestAnimationFrame(animate);
@@ -796,6 +841,7 @@ function animate(now) {
   }
 
   if (state === 'menu' && playerCar) {
+    if (audio.active) audio.setActive(false);
     menuOrbitAngle += dt * 0.22;
     const p = playerPhysics.position;
     // Gently sway inside the open road corridor so cliffs/walls never block the car,
@@ -896,6 +942,89 @@ function animate(now) {
       prevPlayerFrozen = isPlayerFrozen;
       if (playerCar.setFrozen) playerCar.setFrozen(isPlayerFrozen);
     }
+    const pDmg = telem.damage || 0;
+    if (Math.abs(pDmg - prevPlayerDamage) >= 0.03 || (pDmg === 0 && prevPlayerDamage !== 0)) {
+      // Shattered glass glints when crossing windshield break threshold (0.45)
+      if (prevPlayerDamage < 0.45 && pDmg >= 0.45) {
+        particles.spawnDebris?.(playerPhysics.position, 10, 7.5, [0xe0f2fe, 0x93c5fd, 0xffffff], {
+          scaleMin: 0.25,
+          scaleMax: 0.55,
+          upMin: 2.2,
+          upMax: 5.5
+        });
+      }
+      prevPlayerDamage = pDmg;
+      if (playerCar.setDamage) {
+        playerCar.setDamage(pDmg, particles, playerPhysics.velocity, playerPhysics.position.y);
+      }
+    }
+    if (telem.wallImpact > 0.14) {
+      const sparkCount = Math.min(18, Math.round(6 + telem.wallImpact * 12));
+      particles.emitSparks?.(playerPhysics.position, sparkCount, 9.5 + telem.wallImpact * 5, {
+        upMin: 1.8,
+        upMax: 6.5,
+        yOffset: 0.35,
+        posJitter: 1.0,
+        groundY: Math.max(0.03, playerPhysics.position.y + 0.03),
+        baseVelX: playerPhysics.velocity.x * 0.25,
+        baseVelZ: playerPhysics.velocity.z * 0.25
+      });
+      particles.emit(playerPhysics.position, 0xcbd5e1, 3, 3.0, {
+        scaleStart: 0.28,
+        scaleEnd: 1.25,
+        upMin: 0.6,
+        upMax: 2.0,
+        maxLife: 0.45,
+        yOffset: 0.35,
+        posJitter: 0.9,
+        opacity: 0.45
+      });
+      if (telem.wallImpact > 0.38) {
+        particles.spawnDebris?.(playerPhysics.position, 8, 9.5, [0x1e293b, 0x475569, 0x94a3b8, 0xf97316]);
+      }
+    }
+    if (pDmg >= 0.30 && Math.random() < (pDmg >= 0.80 ? 0.72 : 0.42)) {
+      const hoodPos = playerCar.getHoodWorldPos ? playerCar.getHoodWorldPos(_playerHoodPos) : playerPhysics.position;
+      const windX = -playerPhysics.velocity.x * 0.24;
+      const windZ = -playerPhysics.velocity.z * 0.24;
+      const smokeCol = pDmg >= 0.60 ? 0x222831 : 0xdce4ee;
+      particles.emit(hoodPos, smokeCol, 1, 1.4, {
+        scaleStart: 0.26,
+        scaleEnd: pDmg >= 0.80 ? 1.75 : 1.25,
+        upMin: 1.0,
+        upMax: 2.6,
+        maxLife: pDmg >= 0.80 ? 0.92 : 0.68,
+        yOffset: 0.04,
+        posJitter: 0.22,
+        opacity: pDmg >= 0.60 ? 0.80 : 0.56,
+        baseVelX: windX,
+        baseVelZ: windZ
+      });
+      if (pDmg >= 0.80 && Math.random() < 0.55) {
+        particles.emitFlames?.(hoodPos, 1, 1.2, {
+          colorHex: Math.random() < 0.5 ? 0xff5a1f : 0xffa62b,
+          scaleStart: 0.26,
+          scaleEnd: 0.86,
+          upMin: 1.6,
+          upMax: 3.4,
+          maxLife: 0.28,
+          baseVelX: windX * 0.5,
+          baseVelZ: windZ * 0.5
+        });
+      }
+      // Damaged suspension / underbody dragging sparks on high damage while rolling fast
+      if (pDmg >= 0.70 && telem.speedMs > 12 && Math.random() < 0.22) {
+        particles.emitSparks?.(playerPhysics.position, 2, 5.5, {
+          upMin: 1.2,
+          upMax: 3.8,
+          yOffset: 0.14,
+          posJitter: 0.7,
+          groundY: Math.max(0.03, playerPhysics.position.y + 0.03),
+          baseVelX: windX * 1.4,
+          baseVelZ: windZ * 1.4
+        });
+      }
+    }
     if (isPlayerFrozen && Math.random() < 0.55) {
       particles.emit(playerPhysics.position, 0xbae6fd, 1, 1.3, {
         scaleStart: 0.25,
@@ -910,10 +1039,13 @@ function animate(now) {
     }
     if (telem.gear > prevGear && prevGear >= 1) {
       playerCar.triggerBackfire(0.28);
-    } else if (telem.gear < prevGear && telem.rpm > 3800) {
+    } else if (telem.gear < prevGear && telem.rpm > 4500) {
       playerCar.triggerBackfire(0.22);
-    } else if (prevThrottle && !input.throttle && telem.rpm > 4800) {
+      audio.playExhaustPop(0.8);
+    } else if (prevThrottle && !input.throttle && telem.rpm > 5200) {
       playerCar.triggerBackfire(0.24);
+      audio.playExhaustPop(0.75);
+      audio.playTurboBlowOff();
     }
     prevGear = telem.gear;
     prevThrottle = input.throttle;
@@ -936,33 +1068,90 @@ function animate(now) {
       continuousFlame
     });
 
-    // Particle FX emitted cleanly from the rear left & rear right tires (or roof on flip)
+    // Particle FX emitted cleanly from the rear left & rear right tires (or roof scrape sparks on flip)
     if (Math.abs(telem.flipRoll) > 1.1 && telem.airHeight < 0.15 && telem.speedMs > 4) {
-      particles.emit(playerPhysics.position, 0xffaa33, 3, 3.2, {
-        scaleStart: 0.18,
-        scaleEnd: 0.48,
-        yOffset: 0.25,
-        opacity: 0.85
+      particles.emitSparks?.(playerPhysics.position, 4, 6.5, {
+        upMin: 1.5,
+        upMax: 4.5,
+        yOffset: 0.20,
+        posJitter: 0.85,
+        groundY: Math.max(0.03, playerPhysics.position.y + 0.03),
+        baseVelX: -playerPhysics.velocity.x * 0.28,
+        baseVelZ: -playerPhysics.velocity.z * 0.28
       });
     } else if (telem.airHeight < 0.15) {
-      const wantDust = telem.surface === SURFACE.OFFTRACK && telem.speedMs > 4.5;
-      const wantDriftSmoke = (telem.slip > 0.10 || input.handbrake) && telem.speedMs > 4.0;
+      const wantDust = telem.surface === SURFACE.OFFTRACK && telem.speedMs > 3.5;
+      const wantDriftSmoke = (telem.slip > 0.16 || input.handbrake) && telem.speedMs > 5.0;
       if (wantDust || wantDriftSmoke) {
         playerCar.getTireContactPositions(_rearTireContacts, true);
+        _tireFxAccum += dt;
         const fx = Math.sin(playerPhysics.yaw);
         const fz = Math.cos(playerPhysics.yaw);
-        const kickBack = -Math.min(4.0, telem.speedMs * 0.18);
-        const opts = wantDust ? _dustOptions : _smokeOptions;
-        opts.baseVelX = fx * kickBack;
-        opts.baseVelZ = fz * kickBack;
-        const color = wantDust ? 0xc2a878 : 0xf4f7fb;
-        for (let i = 0; i < _rearTireContacts.length; i++) {
-          particles.emit(_rearTireContacts[i], color, 1, 0.75, opts);
+        const rx = fz;
+        const rz = -fx;
+        if (_tireFxAccum >= 0.022) {
+          _tireFxAccum = Math.min(_tireFxAccum - 0.022, 0.022);
+          if (wantDust) {
+            const spdFrac = THREE.MathUtils.clamp((telem.speedMs - 3.5) / 28.0, 0.15, 1.0);
+            const slipBoost = THREE.MathUtils.clamp(telem.slip * 1.4, 0, 0.45);
+            const kickBack = -(2.4 + spdFrac * 5.2);
+            _dustOptions.scaleEnd = 1.9 + spdFrac * 1.25 + slipBoost * 0.7;
+            _dustOptions.upMax = 1.0 + spdFrac * 1.65;
+            _dustOptions.opacity = 0.40 + spdFrac * 0.26 + slipBoost * 0.10;
+            _dustOptions.maxLife = 0.72 + spdFrac * 0.42;
+
+            _dustHazeOptions.scaleEnd = 2.6 + spdFrac * 1.65;
+            _dustHazeOptions.opacity = 0.20 + spdFrac * 0.16;
+
+            for (let i = 0; i < _rearTireContacts.length; i++) {
+              const contact = _rearTireContacts[i];
+              // Spray outward away from centerline using actual lateral offset of this wheel contact
+              const latOffset = (contact.x - playerPhysics.position.x) * rx + (contact.z - playerPhysics.position.z) * rz;
+              const sideSign = latOffset >= 0 ? 1 : -1;
+              const sideSpray = sideSign * (0.45 + spdFrac * 1.35 + slipBoost * 1.2);
+              _dustOptions.floorY = contact.y + 0.16;
+              _dustOptions.baseVelX = fx * kickBack + rx * sideSpray;
+              _dustOptions.baseVelZ = fz * kickBack + rz * sideSpray;
+              const dustCoreHex = Math.random() < 0.5 ? 0xd4ba84 : 0xc6a870;
+              particles.emit(contact, dustCoreHex, 1, 1.35 + spdFrac * 1.4, _dustOptions);
+
+              if (spdFrac > 0.32 && (i === 0 || Math.random() < 0.65)) {
+                _dustHazeOptions.floorY = contact.y + 0.26;
+                _dustHazeOptions.baseVelX = fx * (kickBack * 0.65) + rx * (sideSpray * 0.75);
+                _dustHazeOptions.baseVelZ = fz * (kickBack * 0.65) + rz * (sideSpray * 0.75);
+                particles.emit(contact, 0xe2cc9c, 1, 1.85 + spdFrac * 1.5, _dustHazeOptions);
+              }
+
+              // Fine pebble grit kicked strictly backward behind the tire (no hovering blocks)
+              if (telem.speedMs > 9.0 && Math.random() < 0.22 + spdFrac * 0.24) {
+                particles.spawnDebris?.(contact, 1, 1.45, [0x7a6544, 0x917a55, 0x5c4c33], {
+                  scaleMin: 0.09,
+                  scaleMax: 0.17,
+                  upMin: 1.4,
+                  upMax: 3.1 + spdFrac * 1.4,
+                  yOffset: 0.03,
+                  yJitter: 0.05,
+                  posJitter: 0.16,
+                  groundY: contact.y + 0.02,
+                  baseVelX: fx * (kickBack * 1.15) + rx * (sideSpray * 0.35),
+                  baseVelZ: fz * (kickBack * 1.15) + rz * (sideSpray * 0.35),
+                  radialSpread: false
+                });
+              }
+            }
+          } else {
+            const kickBack = -Math.min(4.0, telem.speedMs * 0.18);
+            _smokeOptions.baseVelX = fx * kickBack;
+            _smokeOptions.baseVelZ = fz * kickBack;
+            for (let i = 0; i < _rearTireContacts.length; i++) {
+              particles.emit(_rearTireContacts[i], 0xf4f7fb, 1, 0.75, _smokeOptions);
+            }
+          }
         }
-        const skidColor = telem.surface === SURFACE.OFFTRACK ? 0x7c684e : 0x353942;
+        const skidColor = telem.surface === SURFACE.OFFTRACK ? 0x8f754c : 0x353942;
         particles.updateSkidMarks(
           _rearTireContacts,
-          wantDriftSmoke && Math.abs(telem.flipRoll) < 0.85,
+          (wantDriftSmoke || (wantDust && telem.slip > 0.07)) && Math.abs(telem.flipRoll) < 0.85,
           track,
           skidColor
         );
@@ -983,6 +1172,13 @@ function animate(now) {
       onHitBanner: (msg, dur) => {
         hud.showBanner(msg, dur);
         cameraRig.shake = Math.max(cameraRig.shake, 0.42);
+      },
+      onExplosion: (pos, strength = 1.0) => {
+        const dist = pos.distanceTo(playerPhysics.position);
+        if (dist < 28) {
+          const prox = 1 - dist / 28;
+          cameraRig.shake = Math.max(cameraRig.shake, prox * 0.58 * strength);
+        }
       }
     });
     particles.update(dt);
@@ -1116,6 +1312,13 @@ function animate(now) {
       onHitBanner: (msg, dur) => {
         hud.showBanner(msg, dur);
         cameraRig.shake = Math.max(cameraRig.shake, 0.42);
+      },
+      onExplosion: (pos, strength = 1.0) => {
+        const dist = pos.distanceTo(playerPhysics.position);
+        if (dist < 28) {
+          const prox = 1 - dist / 28;
+          cameraRig.shake = Math.max(cameraRig.shake, prox * 0.58 * strength);
+        }
       }
     });
     particles.update(dt);

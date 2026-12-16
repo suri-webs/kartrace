@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { decimateGeometry } from './GeometryOptimizer.js';
 
@@ -51,8 +52,8 @@ export const WEAPON_DEFS = [
     alignFrontBarrel: false,
     ammo: 1,
     cooldown: 0.30,
-    clearDelay: 1.60,
-    projSpeed: 120,
+    clearDelay: 1.05,
+    projSpeed: 165,
     hitRadius: 3.6,
     colorHex: 0x22d3ee,
     trailColor: 0xa5f3fc
@@ -110,14 +111,17 @@ function stripTrianglesOutsideLocalBounds(geometry, zCut, yCut) {
   for (const attrName of Object.keys(geometry.attributes)) {
     const srcAttr = geometry.attributes[attrName];
     const itemSize = srcAttr.itemSize;
-    const dstArr = new srcAttr.array.constructor(vCount * itemSize);
+    // Use getX/Y/Z/W so Meshopt InterleavedBufferAttribute (stride > itemSize) and quantized attrs unpack cleanly
+    const dstArr = new Float32Array(vCount * itemSize);
     for (let i = 0; i < vCount; i++) {
       const ov = oldIndices[i];
-      for (let c = 0; c < itemSize; c++) {
-        dstArr[i * itemSize + c] = srcAttr.array[ov * itemSize + c];
-      }
+      const base = i * itemSize;
+      dstArr[base] = srcAttr.getX(ov);
+      if (itemSize >= 2) dstArr[base + 1] = srcAttr.getY(ov);
+      if (itemSize >= 3) dstArr[base + 2] = srcAttr.getZ(ov);
+      if (itemSize >= 4) dstArr[base + 3] = srcAttr.getW(ov);
     }
-    out.setAttribute(attrName, new THREE.BufferAttribute(dstArr, itemSize, srcAttr.normalized));
+    out.setAttribute(attrName, new THREE.BufferAttribute(dstArr, itemSize, false));
   }
   out.setIndex(newIndices);
   out.computeBoundingBox();
@@ -125,9 +129,10 @@ function stripTrianglesOutsideLocalBounds(geometry, zCut, yCut) {
   return out;
 }
 
-function optimizeObjectForRuntime(root, { maxTexSize = 512, simplifyMaterials = false, decimateCell = 0.028 } = {}) {
+function optimizeObjectForRuntime(root, { maxTexSize = 512, simplifyMaterials = false, decimateWorldCell = 0.022 } = {}) {
   const resizedTexCache = new Map();
   const hasDomCanvas = typeof document !== 'undefined' && typeof document.createElement === 'function';
+  const tmpWorldScale = new THREE.Vector3();
 
   const shrinkTexture = (tex) => {
     if (!tex || !tex.image || !hasDomCanvas) return tex;
@@ -166,12 +171,14 @@ function optimizeObjectForRuntime(root, { maxTexSize = 512, simplifyMaterials = 
     obj.castShadow = false;
     obj.receiveShadow = false;
     // Never decimate SkinnedMesh geometry (decimation strips skinIndex/skinWeight attributes!)
-    if (!obj.isSkinnedMesh && decimateCell > 0) {
+    if (!obj.isSkinnedMesh && decimateWorldCell > 0) {
       const tris = obj.geometry.index
         ? obj.geometry.index.count / 3
         : obj.geometry.attributes.position.count / 3;
       if (tris > 450) {
-        obj.geometry = decimateGeometry(obj.geometry, decimateCell);
+        obj.getWorldScale(tmpWorldScale);
+        const maxWs = Math.max(Math.abs(tmpWorldScale.x), Math.abs(tmpWorldScale.y), Math.abs(tmpWorldScale.z), 0.001);
+        obj.geometry = decimateGeometry(obj.geometry, decimateWorldCell / maxWs);
       }
     }
     if (obj.material) {
@@ -248,14 +255,14 @@ export function normalizeSceneToGroup(sceneObj, targetLength, rotY = 0, decimate
     }
   });
 
+  wrapper.add(root);
+  wrapper.updateMatrixWorld(true);
+
   optimizeObjectForRuntime(root, {
     maxTexSize: opts.maxTexSize ?? 512,
     simplifyMaterials: Boolean(opts.simplifyMaterials),
-    decimateCell: decimateTargetCell > 0 ? decimateTargetCell / scale : 0
+    decimateWorldCell: decimateTargetCell
   });
-
-  wrapper.add(root);
-  wrapper.updateMatrixWorld(true);
 
   const finalBox = computeFilteredBox(wrapper, opts.skipBoundsPrefix);
   const finalSize = new THREE.Vector3();
@@ -536,24 +543,37 @@ export class WeaponSystem {
 
     this._projGeos = {
       rocket: new THREE.ConeGeometry(0.16, 0.72, 8),
-      snowball: new THREE.SphereGeometry(0.28, 12, 10),
-      energy: new THREE.SphereGeometry(0.22, 10, 8)
+      snowball: new THREE.IcosahedronGeometry(0.32, 1),
+      energy: new THREE.SphereGeometry(0.24, 10, 8)
     };
     this._projGeos.rocket.rotateX(Math.PI / 2);
     this._projMats = {
-      snowball: new THREE.MeshBasicMaterial({ color: 0xe0f2fe, toneMapped: false }),
-      energy: new THREE.MeshBasicMaterial({ color: 0x22d3ee, toneMapped: false })
+      snowball: new THREE.MeshStandardMaterial({
+        color: 0xe0f2fe,
+        emissive: 0x38bdf8,
+        emissiveIntensity: 0.45,
+        roughness: 0.22,
+        flatShading: true
+      }),
+      energy: new THREE.MeshBasicMaterial({ color: 0xe0f9ff, toneMapped: false })
     };
     this._explosionGeo = new THREE.SphereGeometry(1, 14, 10);
-    this._beamGeo = new THREE.CylinderGeometry(0.14, 0.20, 1, 10, 1, true);
+    this._shockwaveGeo = new THREE.RingGeometry(0.45, 0.95, 24);
+    this._shockwaveGeo.rotateX(-Math.PI / 2);
+    this._beamGeo = new THREE.CylinderGeometry(0.13, 0.19, 1, 10, 1, true);
     this._beamGeo.rotateX(Math.PI / 2);
     this._beamGeo.translate(0, 0, 0.5);
+    this._beamCoreGeo = new THREE.CylinderGeometry(0.045, 0.065, 1, 8, 1, true);
+    this._beamCoreGeo.rotateX(Math.PI / 2);
+    this._beamCoreGeo.translate(0, 0, 0.5);
+    this._onExplosion = null;
   }
 
-  preloadAssets(renderer = null, camera = null, canLoadHeavyFn = null) {
+  preloadAssets(renderer = null, camera = null) {
     if (this._preloadStarted) return;
     this._preloadStarted = true;
     const loader = new GLTFLoader();
+    loader.setMeshoptDecoder(MeshoptDecoder);
 
     const compileWarmup = (obj) => {
       if (!renderer || !camera || !obj) return;
@@ -572,11 +592,11 @@ export class WeaponSystem {
         loader.load(url, resolve, undefined, reject);
       });
 
-    // Load sequentially (smallest first) & pause heavy 71MB energy_gun during active racing so zero lag!
+    // Load sequentially (lootbox -> snowball -> rocket -> energy) so real 3D models always appear on live!
     (async () => {
       try {
         const boxGltf = await loadGltf(LOOTBOX_FILE);
-        const { group } = normalizeSceneToGroup(boxGltf.scene, 1.25, 0, 0.032, {
+        const { group } = normalizeSceneToGroup(boxGltf.scene, 1.25, 0, 0, {
           maxTexSize: 256,
           simplifyMaterials: true
         });
@@ -585,22 +605,17 @@ export class WeaponSystem {
         this._refreshActiveLootboxModels();
       } catch {}
 
-      const orderedDefs = [...WEAPON_DEFS].sort((a, b) => (a.id === 'energy' ? 1 : b.id === 'energy' ? -1 : 0));
+      const order = { snowball: 0, rocket: 1, energy: 2 };
+      const orderedDefs = [...WEAPON_DEFS].sort((a, b) => (order[a.id] ?? 9) - (order[b.id] ?? 9));
       for (const def of orderedDefs) {
-        if (def.id === 'energy' && typeof canLoadHeavyFn === 'function') {
-          while (!canLoadHeavyFn()) {
-            await new Promise((r) => setTimeout(r, 400));
-          }
-        } else {
-          await new Promise((r) => setTimeout(r, 120));
-        }
+        await new Promise((r) => setTimeout(r, 120));
         try {
           const gltf = await loadGltf(def.file);
           if (def.id === 'rocket') {
             if (!this.rocketProjTemplate) this.rocketProjTemplate = buildRocketProjectileTemplate(gltf.scene);
             if (!this.holoRingTemplate) this.holoRingTemplate = buildHoloRingTemplate(gltf.scene);
           }
-          const norm = normalizeSceneToGroup(gltf.scene, def.targetLength, def.rotY, 0.032, {
+          const norm = normalizeSceneToGroup(gltf.scene, def.targetLength, def.rotY, def.id === 'energy' ? 0.024 : 0, {
             stripNodes: def.stripNodes,
             stripLocalZBelow: def.stripLocalZBelow,
             stripLocalYBelow: def.stripLocalYBelow,
@@ -613,9 +628,19 @@ export class WeaponSystem {
           });
           compileWarmup(norm.group);
           this.weaponTemplates.set(def.id, norm);
+          this._upgradeFallbackWeapon(def);
         } catch {}
       }
     })();
+  }
+
+  _upgradeFallbackWeapon(def) {
+    if (this.equipped && this.equipped.def.id === def.id && !this.equipped.hasRealModel && this._ownerCar) {
+      const upgraded = this._buildWeaponState(def, this._ownerCar, 0);
+      upgraded.ammo = this.equipped.ammo;
+      upgraded.cooldown = this.equipped.cooldown;
+      this.equipped = upgraded;
+    }
   }
 
   _refreshActiveLootboxModels() {
@@ -721,7 +746,7 @@ export class WeaponSystem {
     this.projectiles = [];
     for (const b of this.beams) {
       this.scene.remove(b.mesh);
-      b.mesh.material.dispose();
+      b.mesh.traverse?.((c) => c.material?.dispose?.());
     }
     this.beams = [];
     for (const ex of this.explosions) {
@@ -731,6 +756,7 @@ export class WeaponSystem {
     this.explosions = [];
     for (const sw of this.shockwaves) {
       this.scene.remove(sw.mesh);
+      sw.mesh.material?.dispose?.();
     }
     this.shockwaves = [];
   }
@@ -778,6 +804,7 @@ export class WeaponSystem {
   }
 
   resetSession(playerCar, track, trackProgress, aiCars = []) {
+    this._ownerCar = playerCar || null;
     this.clearProjectiles();
     this.equipped = null;
     this.kills = 0;
@@ -850,17 +877,30 @@ export class WeaponSystem {
     if (ownerCar?.triggerWeaponRecoil) ownerCar.triggerWeaponRecoil();
     if (this.audio?.playWeaponFire) this.audio.playWeaponFire(def.id);
 
-    this.particles?.emit(origin, def.colorHex, 8, 3.6, {
-      scaleStart: 0.28,
-      scaleEnd: 0.92,
-      maxLife: 0.26,
+    // Realistic launch muzzle flash + backblast/cryo vapor smoke plume
+    this.particles?.emit(origin, def.id === 'rocket' ? 0xffe4b5 : def.colorHex, 10, 4.2, {
+      scaleStart: 0.30,
+      scaleEnd: 1.05,
+      maxLife: 0.22,
       yOffset: 0,
       posJitter: 0.08,
-      opacity: 0.94
+      opacity: 0.95
     });
+    if (def.id === 'rocket') {
+      this.particles?.emit(origin, 0xcbd5e1, 8, 2.8, {
+        scaleStart: 0.35,
+        scaleEnd: 1.55,
+        upMin: 0.5,
+        upMax: 2.0,
+        maxLife: 0.65,
+        yOffset: 0,
+        posJitter: 0.14,
+        opacity: 0.68
+      });
+    }
 
     if (def.id === 'energy') {
-      const beamLen = bestTargetDist ? Math.min(55, bestTargetDist + 2) : 52;
+      const beamLen = bestTargetDist ? Math.min(58, bestTargetDist + 1.5) : 54;
       this._spawnLaserBeam(origin, dir, beamLen, 0x22d3ee);
     }
 
@@ -870,7 +910,7 @@ export class WeaponSystem {
     } else {
       const mat = this._projMats[def.id] || this._projMats.energy;
       projMesh = new THREE.Mesh(this._projGeos[def.id] || this._projGeos.snowball, mat);
-      if (def.id === 'energy') projMesh.visible = false;
+      if (def.id === 'energy') projMesh.scale.set(0.75, 0.75, 2.6);
     }
     projMesh.position.copy(origin);
     projMesh.lookAt(origin.x + dir.x * 5, origin.y + dir.y * 5, origin.z + dir.z * 5);
@@ -937,26 +977,55 @@ export class WeaponSystem {
   }
 
   _spawnLaserBeam(origin, dir, length = 54, colorHex = 0x22d3ee) {
-    const mat = new THREE.MeshBasicMaterial({
+    const outerMat = new THREE.MeshBasicMaterial({
       color: colorHex,
       transparent: true,
-      opacity: 0.94,
+      opacity: 0.85,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       side: THREE.DoubleSide,
       toneMapped: false
     });
-    const mesh = new THREE.Mesh(this._beamGeo, mat);
-    mesh.position.copy(origin);
+    const coreMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.98,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      toneMapped: false
+    });
+    const group = new THREE.Group();
+    const outer = new THREE.Mesh(this._beamGeo, outerMat);
+    const core = new THREE.Mesh(this._beamCoreGeo, coreMat);
+    group.add(outer, core);
+    group.position.copy(origin);
     this._beamEnd.copy(origin).addScaledVector(dir, length);
-    mesh.lookAt(this._beamEnd);
-    mesh.scale.set(1.15, 1.15, 2.0);
-    this.scene.add(mesh);
-    this.beams.push({ mesh, targetLength: length, age: 0, maxLife: 0.62 });
+    group.lookAt(this._beamEnd);
+    group.scale.set(1.25, 1.25, 2.0);
+    this.scene.add(group);
+    this.beams.push({ mesh: group, outerMat, coreMat, targetLength: length, age: 0, maxLife: 0.42 });
   }
 
-  firePlayerWeapon({ playerCar, playerPhysics, aiCars }) {
+  _isRacerDowned(racer) {
+    if (!racer) return true;
+    return !!(
+      racer.destroyed ||
+      racer.frozen ||
+      racer.finished ||
+      (racer.frozenTimer || 0) > 0 ||
+      Math.abs(racer.flipRoll || 0) > 0.55 ||
+      Math.abs(racer.flipPitch || 0) > 0.55 ||
+      (racer.damage || 0) >= 0.85
+    );
+  }
+
+  firePlayerWeapon({ playerCar, playerPhysics, aiCars, onHitBanner = null }) {
     if (!this.equipped || this.equipped.ammo <= 0 || this.equipped.cooldown > 0) return false;
+    if (this._isRacerDowned(playerPhysics)) {
+      if (onHitBanner) onHitBanner('CANNOT FIRE WHILE WRECKED / FLIPPED!', 1.2);
+      return false;
+    }
     const def = this.equipped.def;
 
     if (playerCar?.getWeaponMuzzleWorldPos) {
@@ -1035,63 +1104,131 @@ export class WeaponSystem {
   }
 
   _spawnExplosion(pos, def, isCarHit = true) {
-    const count = isCarHit ? 22 : 10;
-    this.particles?.emit(pos, def.colorHex, count, isCarHit ? 7.5 : 4.2, {
-      scaleStart: 0.45,
-      scaleEnd: isCarHit ? 2.4 : 1.3,
-      upMin: 1.5,
-      upMax: isCarHit ? 6.2 : 3.2,
-      gravity: 6.5,
-      maxLife: isCarHit ? 0.75 : 0.45,
-      yOffset: 0.2,
-      posJitter: 0.55,
-      opacity: 0.92
-    });
-    if (isCarHit) {
-      this.particles?.emit(pos, def.trailColor, 14, 5.5, {
-        scaleStart: 0.35,
-        scaleEnd: 2.1,
-        upMin: 1.0,
-        upMax: 4.5,
-        maxLife: 0.85,
-        yOffset: 0.35,
-        posJitter: 0.6,
-        opacity: 0.75
+    const isCryo = def.id === 'snowball';
+    const isEnergy = def.id === 'energy';
+
+    // 1. Velocity-stretched incandescent metal/plasma sparks + additive flame burst
+    if (this.particles?.emitSparks) {
+      const sparkColors = isCryo
+        ? [0xffffff, 0xe0f2fe, 0x7dd3fc]
+        : isEnergy
+          ? [0xffffff, 0x67e8f9, 0x22d3ee]
+          : [0xfff5c0, 0xffbe3b, 0xff7714, 0xff4500];
+      this.particles.emitSparks(pos, isCarHit ? 22 : 10, isCarHit ? 14.5 : 8.5, {
+        colors: sparkColors,
+        upMin: 2.5,
+        upMax: isCarHit ? 10.5 : 6.0,
+        posJitter: 0.65
       });
     }
+    if (!isCryo && this.particles?.emitFlames) {
+      this.particles.emitFlames(pos, isCarHit ? 8 : 4, isCarHit ? 3.2 : 1.6, {
+        colorHex: isEnergy ? 0x38bdf8 : 0xff7a1a,
+        scaleStart: 0.45,
+        scaleEnd: isCarHit ? 2.1 : 1.1,
+        upMin: 1.5,
+        upMax: 5.0,
+        maxLife: 0.36
+      });
+    }
+
+    // 2. Main fireball (cools into dark soot) / cryo shatter burst + rising thick charcoal smoke plume
+    this.particles?.emit(pos, def.colorHex, isCarHit ? 18 : 9, isCarHit ? 6.5 : 3.5, {
+      scaleStart: 0.55,
+      scaleEnd: isCarHit ? 3.1 : 1.6,
+      upMin: 1.5,
+      upMax: isCarHit ? 5.8 : 3.2,
+      gravity: 3.5,
+      maxLife: isCarHit ? 0.82 : 0.48,
+      yOffset: 0.35,
+      posJitter: 0.55,
+      opacity: 0.90,
+      endColorHex: isCryo ? 0xffffff : 0x1e242c
+    });
+
+    if (!isCryo) {
+      // Thick rising black/charcoal detonation smoke cloud (stays aloft & expands cleanly)
+      this.particles?.emit(pos, 0x1e242c, isCarHit ? 14 : 7, 3.8, {
+        scaleStart: 0.75,
+        scaleEnd: isCarHit ? 4.2 : 2.3,
+        upMin: 1.8,
+        upMax: isCarHit ? 5.2 : 3.0,
+        gravity: -0.7,
+        maxLife: isCarHit ? 1.85 : 1.1,
+        yOffset: 0.5,
+        posJitter: 0.75,
+        opacity: 0.78,
+        endColorHex: 0x334155
+      });
+    }
+
+    // 3. Tumbling 3D shrapnel / ice crystal shards with ground bounce
+    const debrisPalette = isCryo
+      ? [0xffffff, 0xe0f2fe, 0x7dd3fc, 0x38bdf8]
+      : isEnergy
+        ? [0x0f172a, 0x334155, 0x22d3ee, 0xffffff]
+        : [0x1e293b, 0x475569, 0x94a3b8, 0xf97316, 0xfacc15];
+    this.particles?.spawnDebris(pos, isCarHit ? 16 : 8, isCarHit ? 11.5 : 7.0, debrisPalette, {
+      upMin: 4.5,
+      upMax: isCarHit ? 11.5 : 7.5
+    });
+
+    // 4. Layered volumetric flash core + fireball sphere
+    const coreMat = new THREE.MeshBasicMaterial({
+      color: isCryo ? 0xffffff : (isEnergy ? 0xe0f9ff : 0xfff5d6),
+      transparent: true,
+      opacity: 0.96,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false
+    });
+    const coreMesh = new THREE.Mesh(this._explosionGeo, coreMat);
+    coreMesh.position.copy(pos).setY(pos.y + 0.35);
+    coreMesh.scale.setScalar(0.5);
+    this.scene.add(coreMesh);
+    this.explosions.push({ mesh: coreMesh, age: 0, maxLife: 0.18, maxRadius: isCarHit ? 2.6 : 1.3 });
 
     const flashMat = new THREE.MeshBasicMaterial({
       color: def.colorHex,
       transparent: true,
-      opacity: 0.85,
+      opacity: 0.78,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       toneMapped: false
     });
     const flash = new THREE.Mesh(this._explosionGeo, flashMat);
-    flash.position.copy(pos);
-    flash.scale.setScalar(0.5);
+    flash.position.copy(pos).setY(pos.y + 0.35);
+    flash.scale.setScalar(0.6);
     this.scene.add(flash);
     this.explosions.push({
       mesh: flash,
       age: 0,
-      maxLife: isCarHit ? 0.38 : 0.24,
-      maxRadius: isCarHit ? 4.4 : 2.1
+      maxLife: isCarHit ? 0.42 : 0.25,
+      maxRadius: isCarHit ? 4.6 : 2.2
     });
 
-    // Expanding glowing cyan Holo Shockwave Ring (Circle012_holo_freeze_0) on Rocket impact!
-    if (isCarHit && def.id === 'rocket') {
-      const holo = (this.holoRingTemplate || buildHoloRingTemplate(null)).clone(true);
-      holo.position.copy(pos).setY(pos.y + 0.9);
-      holo.rotation.set(Math.PI * 0.36, 0, Math.random() * 0.4 - 0.2);
-      holo.scale.setScalar(1.2);
-      this.scene.add(holo);
-      this.shockwaves.push({ mesh: holo, age: 0, maxLife: 0.65, maxScale: 6.8 });
-    }
+    // 5. Realistic ground concussion dust/blast ring on road impact or car hit
+    const ringColor = isCryo ? 0xbae6fd : (isEnergy ? 0x22d3ee : 0x94a3b8);
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: ringColor,
+      transparent: true,
+      opacity: isCarHit ? 0.65 : 0.42,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      toneMapped: isCryo || isEnergy ? false : true
+    });
+    const ring = new THREE.Mesh(this._shockwaveGeo, ringMat);
+    ring.position.copy(pos).setY(pos.y + 0.10);
+    ring.scale.setScalar(0.8);
+    this.scene.add(ring);
+    this.shockwaves.push({ mesh: ring, age: 0, maxLife: isCarHit ? 0.55 : 0.35, maxScale: isCarHit ? 6.5 : 3.2, baseOpacity: ringMat.opacity });
+
+    if (this._onExplosion) this._onExplosion(pos, isCarHit ? 1.0 : 0.45);
     if (this.audio?.playExplosion) this.audio.playExplosion(def.id);
   }
 
-  update({ dt, playerCar, playerPhysics, aiCars, track, trackProgress, onPickupBanner = null, onHitBanner = null }) {
+  update({ dt, playerCar, playerPhysics, aiCars, track, trackProgress, onPickupBanner = null, onHitBanner = null, onExplosion = null }) {
+    this._onExplosion = onExplosion;
     if (this._warnedFullTimer > 0) this._warnedFullTimer = Math.max(0, this._warnedFullTimer - dt);
 
     // Step player equipped weapon animations & post-fire cleanup
@@ -1107,7 +1244,7 @@ export class WeaponSystem {
       this._stepWeaponAnimation(bw, dt, ai.car, () => {
         this.aiWeapons.delete(ai.id);
       });
-      if (bw.ammo > 0 && bw.cooldown <= 0 && !ai.destroyed && !ai.frozen && !ai.finished) {
+      if (bw.ammo > 0 && bw.cooldown <= 0 && !this._isRacerDowned(ai)) {
         const afx = Math.sin(ai.yaw);
         const afz = Math.cos(ai.yaw);
         let bestPos = null;
@@ -1238,30 +1375,42 @@ export class WeaponSystem {
         }
       }
 
-      // Continuous multi-point smoke/thruster wake so projectile motion is vivid
-      if (p.def.id !== 'energy') {
+      // Continuous multi-point smoke/thruster wake so projectile motion looks real & visceral
+      if (p.def.id === 'rocket') {
         this._tmpMidPos.copy(this._tmpPrevPos).lerp(p.pos, 0.5);
-        const trailScaleStart = p.def.id === 'rocket' ? 0.24 : 0.16;
-        const trailScaleEnd = p.def.id === 'rocket' ? 0.72 : 0.44;
-        this.particles?.emit(this._tmpMidPos, p.def.trailColor, 1, 1.4, {
-          scaleStart: trailScaleStart,
-          scaleEnd: trailScaleEnd,
-          upMin: 0.15,
-          upMax: 0.65,
-          maxLife: 0.34,
+        // Thick pale-grey rocket exhaust smoke ribbon
+        this.particles?.emit(this._tmpMidPos, Math.random() < 0.5 ? 0xcbd5e1 : 0x64748b, 1, 1.3, {
+          scaleStart: 0.24,
+          scaleEnd: 0.92,
+          upMin: 0.25,
+          upMax: 0.95,
+          maxLife: 0.52,
           yOffset: 0,
-          posJitter: 0.05,
-          opacity: 0.82
+          posJitter: 0.06,
+          opacity: 0.72
         });
-        this.particles?.emit(p.pos, p.def.colorHex, 1, 1.0, {
-          scaleStart: trailScaleStart * 0.85,
-          scaleEnd: trailScaleEnd * 0.65,
+        // Hot orange thruster flame spark at missile tail
+        this.particles?.emit(p.pos, 0xff7a1a, 1, 0.9, {
+          scaleStart: 0.20,
+          scaleEnd: 0.42,
           upMin: 0.05,
-          upMax: 0.35,
-          maxLife: 0.22,
+          upMax: 0.25,
+          maxLife: 0.16,
           yOffset: 0,
-          posJitter: 0.04,
-          opacity: 0.86
+          posJitter: 0.03,
+          opacity: 0.92
+        });
+      } else if (p.def.id === 'snowball') {
+        this._tmpMidPos.copy(this._tmpPrevPos).lerp(p.pos, 0.5);
+        this.particles?.emit(this._tmpMidPos, 0xe0f2fe, 1, 1.4, {
+          scaleStart: 0.18,
+          scaleEnd: 0.58,
+          upMin: 0.15,
+          upMax: 0.55,
+          maxLife: 0.36,
+          yOffset: 0,
+          posJitter: 0.06,
+          opacity: 0.76
         });
       }
 
@@ -1312,6 +1461,9 @@ export class WeaponSystem {
           }
         } else {
           hitOk = hitCar.destroy(p.vel.x, p.vel.z, p.def.id);
+          if (hitOk && hitCar.car?.setWrecked) {
+            hitCar.car.setWrecked(true, this.particles, p.vel, hitCar.position.y);
+          }
           this._spawnExplosion(hitCar.position, p.def, true);
           if (hitOk) {
             if (p.ownerId === 'player') this.kills++;
@@ -1335,18 +1487,64 @@ export class WeaponSystem {
       }
     }
 
-    // 3. Emit burning wreck smoke OR frosty ice mist from hit AI cars
+    // 3. Emit engine fire, sparks, & wind-trailing hood smoke from wrecked/damaged AI cars, or frosty mist when frozen
     for (const ai of aiCars) {
-      if (ai.destroyed && Math.random() < 0.6) {
-        this.particles?.emit(ai.position, Math.random() < 0.35 ? 0xff5a1f : 0x1e293b, 1, 1.8, {
-          scaleStart: 0.3,
-          scaleEnd: 1.45,
-          upMin: 1.2,
-          upMax: 3.0,
-          maxLife: 0.7,
-          yOffset: 0.4 + ai.airHeight,
-          posJitter: 0.4,
-          opacity: 0.78
+      if (ai.car?.setDamage && Math.abs((ai.damage || 0) - (ai._lastVisDmg || 0)) >= 0.03) {
+        ai._lastVisDmg = ai.damage || 0;
+        ai.car.setDamage(ai.damage || 0, this.particles, ai.velocity, ai.position.y);
+      }
+      const windX = -Math.sin(ai.yaw) * (ai.speed || 0) * 0.25;
+      const windZ = -Math.cos(ai.yaw) * (ai.speed || 0) * 0.25;
+      if (ai.destroyed && Math.random() < 0.78) {
+        const emitPt = ai.car?.getHoodWorldPos ? ai.car.getHoodWorldPos(this._tmpMidPos) : ai.position;
+        this.particles?.emit(emitPt, 0x1e242c, 1, 2.0, {
+          scaleStart: 0.42,
+          scaleEnd: 1.9,
+          upMin: 1.5,
+          upMax: 3.8,
+          maxLife: 1.0,
+          yOffset: 0.08,
+          posJitter: 0.32,
+          opacity: 0.84,
+          baseVelX: windX,
+          baseVelZ: windZ
+        });
+        if (Math.random() < 0.55) {
+          this.particles?.emitFlames?.(emitPt, 1, 1.3, {
+            colorHex: Math.random() < 0.5 ? 0xff621a : 0xffa62b,
+            scaleStart: 0.28,
+            scaleEnd: 0.92,
+            upMin: 1.8,
+            upMax: 3.8,
+            maxLife: 0.30,
+            baseVelX: windX * 0.5,
+            baseVelZ: windZ * 0.5
+          });
+        }
+        if (Math.random() < 0.28) {
+          this.particles?.emitSparks?.(emitPt, 2, 6.5, {
+            upMin: 2.2,
+            upMax: 5.5,
+            yOffset: 0.05,
+            groundY: Math.max(0.03, ai.position.y + 0.03),
+            baseVelX: windX,
+            baseVelZ: windZ
+          });
+        }
+      } else if (!ai.destroyed && ai.damage >= 0.32 && Math.random() < 0.38) {
+        const emitPt = ai.car?.getHoodWorldPos ? ai.car.getHoodWorldPos(this._tmpMidPos) : ai.position;
+        const col = ai.damage >= 0.65 ? 0x2d343e : 0xdbe4ee;
+        this.particles?.emit(emitPt, col, 1, 1.4, {
+          scaleStart: 0.24,
+          scaleEnd: 1.25,
+          upMin: 0.9,
+          upMax: 2.4,
+          maxLife: 0.72,
+          yOffset: 0.05,
+          posJitter: 0.24,
+          opacity: ai.damage >= 0.65 ? 0.74 : 0.58,
+          baseVelX: windX,
+          baseVelZ: windZ
         });
       } else if (ai.frozen && Math.random() < 0.55) {
         this.particles?.emit(ai.position, Math.random() < 0.4 ? 0xbae6fd : 0xe0f2fe, 1, 1.3, {
@@ -1362,24 +1560,26 @@ export class WeaponSystem {
       }
     }
 
-    // 3b. Shoot-out and fade active energy laser beams
+    // 3b. Shoot-out and fade active dual-layer energy plasma beams
     for (let i = this.beams.length - 1; i >= 0; i--) {
       const b = this.beams[i];
       b.age += dt;
       const frac = b.age / b.maxLife;
       if (frac >= 1) {
         this.scene.remove(b.mesh);
-        b.mesh.material.dispose();
+        b.outerMat?.dispose?.();
+        b.coreMat?.dispose?.();
         this.beams.splice(i, 1);
         continue;
       }
-      // Rapid forward laser shoot-out over first 0.09s, then pulse & fade
-      const shootFrac = Math.min(1, b.age / 0.09);
-      b.mesh.scale.z = THREE.MathUtils.lerp(2.0, b.targetLength || 52, shootFrac);
-      b.mesh.material.opacity = (1 - Math.pow(frac, 1.35)) * 0.94;
-      const pulse = 1.15 - frac * 0.6 + Math.sin(b.age * 55) * 0.12;
-      b.mesh.scale.x = Math.max(0.25, pulse);
-      b.mesh.scale.y = Math.max(0.25, pulse);
+      const shootFrac = Math.min(1, b.age / 0.07);
+      b.mesh.scale.z = THREE.MathUtils.lerp(2.0, b.targetLength || 54, shootFrac);
+      const fade = 1 - Math.pow(frac, 1.3);
+      if (b.outerMat) b.outerMat.opacity = fade * 0.85;
+      if (b.coreMat) b.coreMat.opacity = fade * 0.98;
+      const pulse = 1.25 - frac * 0.7 + Math.sin(b.age * 62) * 0.14;
+      b.mesh.scale.x = Math.max(0.2, pulse);
+      b.mesh.scale.y = Math.max(0.2, pulse);
     }
 
     // 4. Animate expanding explosion flash spheres
@@ -1395,25 +1595,25 @@ export class WeaponSystem {
       }
       const radius = THREE.MathUtils.lerp(0.6, ex.maxRadius, Math.pow(frac, 0.55));
       ex.mesh.scale.setScalar(radius);
-      ex.mesh.material.opacity = (1 - frac) * 0.78;
+      ex.mesh.material.opacity = (1 - frac) * 0.82;
     }
 
-    // 5. Animate expanding rocket holo shockwave rings
+    // 5. Animate expanding ground concussion blast rings
     for (let i = this.shockwaves.length - 1; i >= 0; i--) {
       const sw = this.shockwaves[i];
       sw.age += dt;
       const frac = sw.age / sw.maxLife;
       if (frac >= 1) {
         this.scene.remove(sw.mesh);
+        sw.mesh.material?.dispose?.();
         this.shockwaves.splice(i, 1);
         continue;
       }
-      const sc = THREE.MathUtils.lerp(1.2, sw.maxScale, Math.pow(frac, 0.45));
+      const sc = THREE.MathUtils.lerp(0.8, sw.maxScale, Math.pow(frac, 0.45));
       sw.mesh.scale.setScalar(sc);
-      sw.mesh.rotation.z += dt * 3.8;
-      sw.mesh.traverse((o) => {
-        if (o.isMesh && o.material) o.material.opacity = (1 - frac) * 0.92;
-      });
+      if (sw.mesh.material) {
+        sw.mesh.material.opacity = (1 - frac) * (sw.baseOpacity ?? 0.65);
+      }
     }
   }
 }

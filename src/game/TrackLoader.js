@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { MeshBVH, acceleratedRaycast } from 'three-mesh-bvh';
 
 THREE.Mesh.prototype.raycast = acceleratedRaycast;
@@ -200,7 +201,7 @@ function mergeGeometriesForBVH(entries, extraPreTransformedGeos = []) {
   merged.computeBoundingBox();
   merged.computeBoundingSphere();
 
-  const bvh = new MeshBVH(merged, { maxLeafTris: 14 });
+  const bvh = new MeshBVH(merged, { maxLeafTris: 14, indirect: true });
   merged.boundsTree = bvh;
   const mesh = new THREE.Mesh(merged, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));
   return { mesh, surfaceTags };
@@ -343,6 +344,7 @@ export async function loadRaceTrack(scene, renderer, trackIdOrMeta = 'gp', onPro
   }
 
   const loader = new GLTFLoader();
+  loader.setMeshoptDecoder(MeshoptDecoder);
   const gltf = await new Promise((resolve, reject) => {
     loader.load(
       meta.file,

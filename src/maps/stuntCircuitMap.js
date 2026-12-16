@@ -22,7 +22,7 @@ export const STUNT_CIRCUIT_MAP = createStandardMapConfig({
   maxCorridorWidth: 16.5,
   getMaxCorridorWidth(index) {
     // Prevent cutting across the unfenced grass hairpin divider around idx 159..169
-    if (index >= 159 && index <= 169) return 9.5;
+    if (index >= 159 && index <= 169) return 11.5;
     return 16.5;
   },
   offtrackWallDist: 16.0,
@@ -42,9 +42,8 @@ export const STUNT_CIRCUIT_MAP = createStandardMapConfig({
       skipEdge(mx, my, mz) {
         // Keep the bridge jump takeoff/landing zone completely open
         if (mx < -24 && mz > -136 && mz < -108) return true;
-        // Keep cliff guardrails on elevated sections AND hairpin divider (mx > 32, mz > 62)
+        // Keep cliff guardrails on elevated sections only; flat grass must remain drivable back onto road
         if (my >= 3.5) return false;
-        if (mx > 32 && mz > 62) return false;
         return true;
       }
     });

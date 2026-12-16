@@ -31,6 +31,10 @@ export class AIRacer {
     this.finishTimeMs = 0;
     this.frameCount = gridSlot;
     this.targetGroundY = 0;
+    this.prevGroundY = 0;
+    this.groundVertVel = 0;
+    this.slopePitch = 0;
+    this.landingPitchKick = 0;
     this._right = new THREE.Vector3();
 
     // Crash flip state for AI cars
@@ -42,7 +46,9 @@ export class AIRacer {
     this.flipPitchVel = 0;
     this.upsideDownTimer = 0;
 
-    // Weapon destruction / wreck / freeze state
+    // Weapon destruction / wreck / freeze / crash damage state
+    this.damage = 0;
+    this.damageTimer = 0;
     this.destroyed = false;
     this.destroyTimer = 0;
     this.frozen = false;
@@ -58,7 +64,13 @@ export class AIRacer {
     if (ground) {
       this.position.y = ground.y;
       this.targetGroundY = ground.y;
+      this.prevGroundY = ground.y;
+    } else {
+      this.prevGroundY = this.position.y;
     }
+    this.groundVertVel = 0;
+    this.slopePitch = 0;
+    this.landingPitchKick = 0;
     this.yaw = pose.yaw;
     this.yawWobble = 0;
     this.speed = 0;
@@ -77,11 +89,14 @@ export class AIRacer {
     this.flipPitch = 0;
     this.flipPitchVel = 0;
     this.upsideDownTimer = 0;
+    this.damage = 0;
+    this.damageTimer = 0;
     this.destroyed = false;
     this.destroyTimer = 0;
     this.frozen = false;
     this.freezeTimer = 0;
-    if (this.car.setWrecked) this.car.setWrecked(false);
+    if (this.car.setDamage) this.car.setDamage(0);
+    else if (this.car.setWrecked) this.car.setWrecked(false);
     if (this.car.setFrozen) this.car.setFrozen(false);
     const proj = this.trackProgress.project(this.position, -1);
     this.hintIndex = proj.index;
@@ -97,6 +112,12 @@ export class AIRacer {
     this.knockVel.z += dirZ * strength;
     this.speed *= Math.max(0.35, 1 - strength * 0.03);
     this.yawWobble += (Math.random() > 0.5 ? 1 : -1) * Math.min(0.65, strength * 0.045);
+
+    if (hitSpeed >= 8.0) {
+      this.damage = Math.min(0.82, this.damage + Math.min(0.38, hitSpeed / 48));
+      this.damageTimer = 5.0;
+      if (this.car.setDamage) this.car.setDamage(this.damage);
+    }
 
     if (hitSpeed >= 10.0 && this.airHeight < 0.25) {
       const fx = Math.sin(this.yaw);
@@ -123,6 +144,7 @@ export class AIRacer {
     this.frozen = false;
     this.freezeTimer = 0;
     if (this.car.setFrozen) this.car.setFrozen(false);
+    this.damage = 1.0;
     this.destroyed = true;
     this.destroyTimer = 4.5;
     if (this.car.setWrecked) this.car.setWrecked(true);
@@ -216,6 +238,8 @@ export class AIRacer {
       if (this.destroyTimer <= 0) {
         this.destroyed = false;
         this.destroyTimer = 0;
+        this.damage = 0.25;
+        this.damageTimer = 3.0;
         this.airHeight = 0;
         this.airVelY = 0;
         this.flipRoll = 0;
@@ -227,9 +251,18 @@ export class AIRacer {
         this.yaw = Math.atan2(dProj.tangent.x, dProj.tangent.z);
         this.position.copy(dProj.point);
         if (this.car.setWrecked) this.car.setWrecked(false);
+        if (this.car.setDamage) this.car.setDamage(this.damage);
       }
       this.syncVisual(dt, true);
       return;
+    }
+
+    if (this.damage > 0) {
+      if (this.damageTimer > 0) this.damageTimer = Math.max(0, this.damageTimer - dt);
+      else {
+        this.damage = Math.max(0, this.damage - dt * 0.08);
+        if (this.car.setDamage) this.car.setDamage(this.damage);
+      }
     }
 
     // If finished all laps, drive smoothly to dedicated parking spot past the finish line & stop!
@@ -338,9 +371,10 @@ export class AIRacer {
     while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
     while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
 
-    this.steerAngle = THREE.MathUtils.clamp(yawDiff * 1.4, -0.5, 0.5);
-    const maxTurn = 3.2 * dt;
-    this.yaw += THREE.MathUtils.clamp(yawDiff * 5.5 * dt, -maxTurn, maxTurn);
+    const isAirborne = this.airHeight > 0.22;
+    this.steerAngle = isAirborne ? this.steerAngle * Math.exp(-6 * dt) : THREE.MathUtils.clamp(yawDiff * 1.4, -0.5, 0.5);
+    const maxTurn = (isAirborne ? 0.35 : 3.2) * dt;
+    this.yaw += THREE.MathUtils.clamp(yawDiff * (isAirborne ? 0.8 : 5.5) * dt, -maxTurn, maxTurn);
     this.yawWobble *= Math.exp(-5.0 * dt);
 
     const mapCfg = this.trackProgress?.mapConfig;
@@ -348,7 +382,9 @@ export class AIRacer {
     const curv = this.trackProgress.getLookaheadCurvature(proj.index, 8);
     const cornerSpeed = THREE.MathUtils.clamp(43 - curv * 17, 22, 43) * this.paceFactor * mapSpeedScale;
 
-    const accel = this.speed < cornerSpeed ? 15.0 * this.paceFactor * (mapCfg?.accelScale ?? 1.0) : -24.0;
+    const accel = isAirborne
+      ? -this.speed * 0.04
+      : (this.speed < cornerSpeed ? 15.0 * this.paceFactor * (mapCfg?.accelScale ?? 1.0) : -24.0);
     this.speed = THREE.MathUtils.clamp(this.speed + accel * dt, 0, 43 * this.paceFactor * mapSpeedScale);
 
     const fx = Math.sin(this.yaw);
@@ -370,25 +406,88 @@ export class AIRacer {
       this.position.z += (dz / dl) * pull;
     }
 
-    this.frameCount++;
-    if (this.frameCount % 2 === 0) {
-      const rayY = Math.max(this.position.y + 2.0, afterProj.roadRefY + 3.0);
-      const ground = this.track.sampleGround(this.position.x, rayY, this.position.z);
-      if (ground && ground.y >= afterProj.roadRefY - 3.0) {
-        this.targetGroundY = ground.y;
-      } else {
-        this.targetGroundY = afterProj.roadRefY;
+    const clampedDt = Math.max(0.004, Math.min(0.04, dt));
+    const rayY = Math.max(this.position.y + 2.5, afterProj.roadRefY + 3.0);
+    const frontGround = this.track.sampleGround(this.position.x + fx * 1.25, rayY, this.position.z + fz * 1.25);
+    const rearGround = this.track.sampleGround(this.position.x - fx * 1.25, rayY, this.position.z - fz * 1.25);
+    const validFront = frontGround && frontGround.y >= afterProj.roadRefY - 3.5 ? frontGround.y : null;
+    const validRear = rearGround && rearGround.y >= afterProj.roadRefY - 3.5 ? rearGround.y : null;
+
+    let avgY = afterProj.roadRefY;
+    if (validFront !== null && validRear !== null) {
+      avgY = (validFront + validRear) * 0.5;
+    } else if (validFront !== null) {
+      avgY = validFront;
+    } else if (validRear !== null) {
+      avgY = validRear;
+    } else {
+      const centerGround = this.track.sampleGround(this.position.x, rayY, this.position.z);
+      if (centerGround && centerGround.y >= afterProj.roadRefY - 3.5) {
+        avgY = centerGround.y;
       }
     }
-    this.position.y = THREE.MathUtils.lerp(this.position.y, this.targetGroundY, 1 - Math.exp(-18 * dt));
+    this.targetGroundY = avgY;
 
-    // Step AI crash flip / airborne dynamics
+    const prevUpVel = this.groundVertVel || 0;
+    const rawGroundVel = (avgY - this.prevGroundY) / clampedDt;
+    if (Math.abs(rawGroundVel) < 28) {
+      this.groundVertVel = THREE.MathUtils.lerp(prevUpVel, rawGroundVel, 1 - Math.exp(-16 * clampedDt));
+    }
+    this.prevGroundY = avgY;
+
+    const worldYBefore = this.position.y + this.airHeight;
+    const diff = avgY - this.position.y;
+    const launchUpVel = Math.max(prevUpVel, -(this.slopePitch || 0) * this.speed);
+    const projectedWorldY = worldYBefore + Math.max(0, launchUpVel) * clampedDt - 10.0 * clampedDt * clampedDt;
+    const isLedgeDrop = diff < -0.55 && this.speed > 1.5;
+    const isCrestPop = this.speed > 11 && projectedWorldY - avgY > 0.32 && launchUpVel > 3.8;
+    const crestLaunch =
+      this.airHeight <= 0.02 &&
+      Math.abs(this.flipRoll) < 0.5 &&
+      (isLedgeDrop || isCrestPop);
+
+    if (crestLaunch) {
+      this.airHeight = Math.max(0.08, worldYBefore - avgY);
+      const minRampPop = diff < -2.0 && this.speed > 7.5
+        ? THREE.MathUtils.clamp(this.speed * 0.22, 1.8, 5.2)
+        : (isCrestPop ? 2.2 : 0.0);
+      this.airVelY = THREE.MathUtils.clamp(Math.max(launchUpVel, minRampPop), -1.5, 8.5);
+      this.position.y = avgY;
+      this.groundVertVel = 0;
+    } else if (this.airHeight > 0.01) {
+      this.position.y = avgY;
+      this.airHeight = Math.max(0, worldYBefore - this.position.y);
+    } else if (Math.abs(diff) < 1.8) {
+      this.position.y = THREE.MathUtils.lerp(this.position.y, avgY, 1 - Math.exp(-28 * dt));
+    } else {
+      this.position.y = avgY;
+    }
+
+    const frontSampleY = validFront ?? avgY;
+    const rearSampleY = validRear ?? avgY;
+    const targetSlopePitch =
+      this.airHeight > 0.22
+        ? THREE.MathUtils.clamp(Math.atan2(-this.airVelY, Math.max(8, Math.abs(this.speed))), -0.32, 0.22)
+        : THREE.MathUtils.clamp(Math.atan2(rearSampleY - frontSampleY, 2.5), -0.30, 0.30);
+    const attitudeRate = this.airHeight > 0.22 ? 5.5 : 14.0;
+    this.slopePitch = THREE.MathUtils.lerp(this.slopePitch || 0, targetSlopePitch, 1 - Math.exp(-attitudeRate * dt));
+    this.landingPitchKick = THREE.MathUtils.lerp(this.landingPitchKick || 0, 0, 1 - Math.exp(-10 * dt));
+
+    // Step AI jump gravity, landing bounce & crash flip dynamics
     if (this.airHeight > 0 || this.airVelY > 0) {
-      this.airVelY -= 22.0 * dt;
+      this.airVelY -= 20.0 * dt;
       this.airHeight += this.airVelY * dt;
       if (this.airHeight <= 0) {
+        const preLandVelY = this.airVelY;
         this.airHeight = 0;
-        this.airVelY = this.airVelY < -4.0 ? -this.airVelY * 0.3 : 0;
+        this.landingPitchKick = THREE.MathUtils.clamp(-preLandVelY * 0.011, 0.015, 0.09);
+        if (preLandVelY < -4.2) {
+          this.airVelY = -preLandVelY * 0.22;
+          this.flipRollVel *= 0.65;
+          this.flipPitchVel *= 0.55;
+        } else {
+          this.airVelY = 0;
+        }
       }
       this.flipRoll += this.flipRollVel * dt;
       this.flipPitch += this.flipPitchVel * dt;
@@ -420,7 +519,7 @@ export class AIRacer {
       }
     }
 
-    this.syncVisual(dt, accel < -4);
+    this.syncVisual(dt, !isAirborne && accel < -4);
   }
 
   syncVisual(dt, braking = false) {
@@ -430,8 +529,8 @@ export class AIRacer {
       dt,
       speed: this.speed,
       steerAngle: this.steerAngle,
-      pitch: 0,
-      roll: -this.steerAngle * Math.min(1, this.speed / 35) * 0.04,
+      pitch: (this.slopePitch || 0) + THREE.MathUtils.clamp(this.landingPitchKick || 0, -0.065, 0.085),
+      roll: this.airHeight > 0.22 ? 0 : -this.steerAngle * Math.min(1, this.speed / 35) * 0.04,
       flipPitch: this.flipPitch,
       flipRoll: this.flipRoll,
       airHeight: this.airHeight,

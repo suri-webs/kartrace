@@ -7,15 +7,44 @@ function getSmokeTexture() {
   c.width = 64;
   c.height = 64;
   const ctx = c.getContext('2d');
-  const g = ctx.createRadialGradient(32, 32, 2, 32, 32, 29);
-  g.addColorStop(0, 'rgba(255,255,255,0.95)');
-  g.addColorStop(0.32, 'rgba(255,255,255,0.68)');
-  g.addColorStop(0.68, 'rgba(242,246,252,0.22)');
-  g.addColorStop(1, 'rgba(255,255,255,0)');
-  ctx.fillStyle = g;
-  ctx.fillRect(0, 0, 64, 64);
+  // Multi-lobe organic cloud puff so smoke/steam billows naturally
+  const lobes = [
+    [32, 32, 26, 0.85],
+    [23, 27, 17, 0.55],
+    [41, 29, 16, 0.55],
+    [27, 40, 16, 0.50],
+    [39, 39, 15, 0.50]
+  ];
+  for (const [cx, cy, r, a] of lobes) {
+    const g = ctx.createRadialGradient(cx, cy, 1, cx, cy, r);
+    g.addColorStop(0, `rgba(255,255,255,${a})`);
+    g.addColorStop(0.45, `rgba(246,249,255,${(a * 0.52).toFixed(2)})`);
+    g.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
   sharedSmokeTex = new THREE.CanvasTexture(c);
   return sharedSmokeTex;
+}
+
+let sharedFlameTex = null;
+function getDamageFlameTexture() {
+  if (sharedFlameTex) return sharedFlameTex;
+  const c = document.createElement('canvas');
+  c.width = 64;
+  c.height = 64;
+  const ctx = c.getContext('2d');
+  const g = ctx.createRadialGradient(32, 38, 2, 32, 32, 28);
+  g.addColorStop(0, 'rgba(255,252,225,1)');
+  g.addColorStop(0.28, 'rgba(255,175,55,0.92)');
+  g.addColorStop(0.62, 'rgba(255,72,15,0.45)');
+  g.addColorStop(1, 'rgba(255,30,0,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 64, 64);
+  sharedFlameTex = new THREE.CanvasTexture(c);
+  return sharedFlameTex;
 }
 
 let sharedSkidTex = null;
@@ -51,7 +80,9 @@ const CONFETTI_PALETTE = [
 
 export class ParticleFX {
   constructor(scene) {
-    this.poolSize = 96;
+    this.scene = scene;
+    this.poolSize = 180;
+    this.detachedParts = [];
     this.particles = [];
     this._activeSprites = 0;
     const tex = getSmokeTexture();
@@ -70,15 +101,21 @@ export class ParticleFX {
       this.particles.push({
         sprite,
         vel: new THREE.Vector3(),
+        rotVel: 0,
+        startColor: new THREE.Color(),
+        endColor: new THREE.Color(),
+        hasColorShift: false,
         life: 0,
         maxLife: 1,
         scaleStart: 0.25,
         scaleEnd: 1.0,
         baseOpacity: 0.55,
-        gravity: 0
+        gravity: 0,
+        floorY: null
       });
     }
     this.cursor = 0;
+    this._groundSampler = null;
 
     // 3D Instanced Confetti Pool for Winning / Finish Celebration
     this.confettiCount = 180;
@@ -165,6 +202,333 @@ export class ParticleFX {
     this._skidBasisUp = new THREE.Vector3();
     this._skidMat4 = new THREE.Matrix4();
     this._skidColor = new THREE.Color();
+
+    // 3D Tumbling Crash / Explosion Debris Shard Pool (single InstancedMesh draw call)
+    this.debrisCount = 96;
+    const debrisGeo = new THREE.BoxGeometry(0.14, 0.06, 0.18);
+    const debrisMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+    this.debrisMesh = new THREE.InstancedMesh(debrisGeo, debrisMat, this.debrisCount);
+    this.debrisMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.debrisMesh.frustumCulled = false;
+    this.debrisMesh.visible = false;
+    scene.add(this.debrisMesh);
+
+    this.debris = [];
+    const defaultDebrisCol = new THREE.Color(0x334155);
+    for (let i = 0; i < this.debrisCount; i++) {
+      this.debrisMesh.setMatrixAt(i, this._zeroScaleMatrix);
+      this.debrisMesh.setColorAt(i, defaultDebrisCol);
+      this.debris.push({
+        active: false,
+        pos: new THREE.Vector3(),
+        vel: new THREE.Vector3(),
+        rot: new THREE.Euler(),
+        rotVel: new THREE.Vector3(),
+        scale: 1,
+        groundY: 0,
+        bounces: 0,
+        settled: false,
+        life: 0,
+        maxLife: 1.6
+      });
+    }
+    this.debrisMesh.instanceMatrix.needsUpdate = true;
+    if (this.debrisMesh.instanceColor) this.debrisMesh.instanceColor.needsUpdate = true;
+    this.debrisCursor = 0;
+    this._debrisColor = new THREE.Color();
+
+    // Hot Velocity-Stretched Metal Crash Spark Streaks (single InstancedMesh draw call)
+    this.sparkCount = 96;
+    const sparkGeo = new THREE.BoxGeometry(0.032, 0.032, 0.34);
+    const sparkMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.96,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false
+    });
+    this.sparkMesh = new THREE.InstancedMesh(sparkGeo, sparkMat, this.sparkCount);
+    this.sparkMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.sparkMesh.frustumCulled = false;
+    this.sparkMesh.visible = false;
+    scene.add(this.sparkMesh);
+
+    this.sparks = [];
+    const defaultSparkCol = new THREE.Color(0xffb732);
+    for (let i = 0; i < this.sparkCount; i++) {
+      this.sparkMesh.setMatrixAt(i, this._zeroScaleMatrix);
+      this.sparkMesh.setColorAt(i, defaultSparkCol);
+      this.sparks.push({
+        active: false,
+        pos: new THREE.Vector3(),
+        vel: new THREE.Vector3(),
+        groundY: 0,
+        bounces: 0,
+        settled: false,
+        life: 0,
+        maxLife: 0.45
+      });
+    }
+    this.sparkMesh.instanceMatrix.needsUpdate = true;
+    if (this.sparkMesh.instanceColor) this.sparkMesh.instanceColor.needsUpdate = true;
+    this.sparkCursor = 0;
+    this._sparkLook = new THREE.Vector3();
+
+    // Additive Flickering Damage Fire / Ember Sprite Pool
+    this.flamePoolSize = 32;
+    this.flames = [];
+    this._activeFlames = 0;
+    this.flameCursor = 0;
+    const fTex = getDamageFlameTexture();
+    for (let i = 0; i < this.flamePoolSize; i++) {
+      const mat = new THREE.SpriteMaterial({
+        map: fTex,
+        color: 0xff922b,
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        toneMapped: false
+      });
+      const sprite = new THREE.Sprite(mat);
+      sprite.visible = false;
+      scene.add(sprite);
+      this.flames.push({
+        sprite,
+        vel: new THREE.Vector3(),
+        rotVel: 0,
+        startColor: new THREE.Color(0xfff3c4),
+        endColor: new THREE.Color(0xff4500),
+        life: 0,
+        maxLife: 0.35,
+        scaleStart: 0.25,
+        scaleEnd: 0.85,
+        baseOpacity: 0.92
+      });
+    }
+  }
+
+  setGroundSampler(track) {
+    this._groundSampler = track?.sampleGround ? track : null;
+  }
+
+  _sampleFloorY(x, refY, z, fallbackY) {
+    if (!this._groundSampler) return fallbackY;
+    const g = this._groundSampler.sampleGround(x, refY + 2.0, z);
+    return g && g.y >= refY - 4.0 ? g.y : fallbackY;
+  }
+
+  spawnDebris(originPos, count = 12, speedSpread = 9.0, palette = null, { upMin = 4.0, upMax = 10.5, scaleMin = 0.65, scaleMax = 1.45, groundY = null, yOffset = 0.3, yJitter = 0.5, posJitter = 0.6, baseVelX = 0, baseVelZ = 0, radialSpread = true } = {}) {
+    const colors = palette && palette.length ? palette : [0x1e293b, 0x475569, 0x94a3b8, 0xf97316, 0xfacc15];
+    const floorY = groundY ?? Math.max(0.02, originPos.y - 0.15);
+    this.debrisMesh.visible = true;
+    for (let i = 0; i < count; i++) {
+      const idx = this.debrisCursor;
+      this.debrisCursor = (this.debrisCursor + 1) % this.debrisCount;
+      const d = this.debris[idx];
+      d.active = true;
+      d.life = 0;
+      d.maxLife = 1.1 + Math.random() * 0.85;
+      d.scale = scaleMin + Math.random() * (scaleMax - scaleMin);
+      d.bounces = 0;
+      d.settled = false;
+      d.pos.set(
+        originPos.x + (Math.random() - 0.5) * posJitter,
+        originPos.y + yOffset + Math.random() * yJitter,
+        originPos.z + (Math.random() - 0.5) * posJitter
+      );
+      d.groundY = this._sampleFloorY(d.pos.x, d.pos.y, d.pos.z, floorY) + 0.03 * d.scale;
+      let vx;
+      let vz;
+      if (radialSpread) {
+        const ang = Math.random() * Math.PI * 2;
+        const spd = (0.35 + Math.random() * 0.75) * speedSpread;
+        vx = baseVelX + Math.cos(ang) * spd;
+        vz = baseVelZ + Math.sin(ang) * spd;
+      } else {
+        vx = baseVelX + (Math.random() - 0.5) * speedSpread;
+        vz = baseVelZ + (Math.random() - 0.5) * speedSpread;
+      }
+      d.vel.set(vx, upMin + Math.random() * (upMax - upMin), vz);
+      d.rot.set(Math.random() * 6, Math.random() * 6, Math.random() * 6);
+      d.rotVel.set((Math.random() - 0.5) * 18, (Math.random() - 0.5) * 18, (Math.random() - 0.5) * 18);
+      this._debrisColor.setHex(colors[i % colors.length]);
+      this.debrisMesh.setColorAt(idx, this._debrisColor);
+    }
+    if (this.debrisMesh.instanceColor) this.debrisMesh.instanceColor.needsUpdate = true;
+  }
+
+  clearDebris() {
+    for (let i = 0; i < this.debrisCount; i++) {
+      this.debris[i].active = false;
+      this.debrisMesh.setMatrixAt(i, this._zeroScaleMatrix);
+    }
+    this.debrisMesh.instanceMatrix.needsUpdate = true;
+    this.debrisMesh.visible = false;
+
+    for (let i = 0; i < this.sparkCount; i++) {
+      this.sparks[i].active = false;
+      this.sparkMesh.setMatrixAt(i, this._zeroScaleMatrix);
+    }
+    this.sparkMesh.instanceMatrix.needsUpdate = true;
+    this.sparkMesh.visible = false;
+
+    for (let i = 0; i < this.flamePoolSize; i++) {
+      this.flames[i].sprite.visible = false;
+    }
+    this._activeFlames = 0;
+
+    for (const part of this.detachedParts) {
+      this.scene.remove(part.group);
+    }
+    this.detachedParts.length = 0;
+  }
+
+  /**
+   * Launches an actual 3D car part (bumper, spoiler, hood, wheel, mirror) flying & tumbling onto the track.
+   */
+  spawnDetachedPart(sourceObj, launchVel = null, groundY = 0.08) {
+    if (!sourceObj || !this.scene) return;
+    if (this.detachedParts.length >= 28) {
+      const oldest = this.detachedParts.shift();
+      this.scene.remove(oldest.group);
+    }
+
+    sourceObj.updateMatrixWorld(true);
+    const wBox = new THREE.Box3().setFromObject(sourceObj);
+    if (wBox.isEmpty()) return;
+    const wCenter = new THREE.Vector3();
+    const wSize = new THREE.Vector3();
+    wBox.getCenter(wCenter);
+    wBox.getSize(wSize);
+
+    const wPos = new THREE.Vector3();
+    const wQuat = new THREE.Quaternion();
+    const wScale = new THREE.Vector3();
+    sourceObj.matrixWorld.decompose(wPos, wQuat, wScale);
+
+    const clone = sourceObj.clone(true);
+    clone.visible = true;
+    clone.traverse((c) => {
+      if (c.isMesh) {
+        c.visible = true;
+        c.castShadow = false;
+      }
+    });
+    // Shift cloned mesh so the pivot wrapper sits right at the part's true world center of mass
+    const group = new THREE.Group();
+    clone.position.copy(wPos).sub(wCenter);
+    clone.quaternion.copy(wQuat);
+    clone.scale.copy(wScale);
+    group.add(clone);
+    group.position.copy(wCenter);
+    this.scene.add(group);
+
+    const halfExtentY = Math.max(0.08, Math.min(0.45, Math.min(wSize.x, wSize.y, wSize.z) * 0.55));
+    const sampledGround = this._sampleFloorY(wCenter.x, wCenter.y, wCenter.z, groundY);
+    const vx = (launchVel?.x ?? 0) * 0.55 + (Math.random() - 0.5) * 9.5;
+    const vy = Math.max(2.6, (launchVel?.y ?? 0) * 0.4 + 3.2 + Math.random() * 4.5);
+    const vz = (launchVel?.z ?? 0) * 0.55 + (Math.random() - 0.5) * 9.5;
+
+    this.detachedParts.push({
+      group,
+      vel: new THREE.Vector3(vx, vy, vz),
+      rotVel: new THREE.Vector3(
+        (Math.random() - 0.5) * 14,
+        (Math.random() - 0.5) * 12,
+        (Math.random() - 0.5) * 14
+      ),
+      halfExtentY,
+      floorY: sampledGround + halfExtentY,
+      bouncedOnce: false,
+      bounces: 0,
+      settled: false,
+      life: 0,
+      maxLife: 7.5
+    });
+  }
+
+  emitSparks(pos, count = 10, speedSpread = 11.0, options = null) {
+    const colors = options?.colors || [0xfff4c2, 0xffc145, 0xff7b1a, 0xff5500];
+    const upMin = options?.upMin ?? 2.2;
+    const upMax = options?.upMax ?? 7.8;
+    const baseVelX = options?.baseVelX ?? 0;
+    const baseVelZ = options?.baseVelZ ?? 0;
+    const yOffset = options?.yOffset ?? 0.28;
+    const posJitter = options?.posJitter ?? 0.45;
+    const floorY = options?.groundY ?? Math.max(0.03, pos.y - 0.1);
+    const maxLifeBase = options?.maxLife ?? 0.36;
+
+    this.sparkMesh.visible = true;
+    for (let i = 0; i < count; i++) {
+      const idx = this.sparkCursor;
+      this.sparkCursor = (this.sparkCursor + 1) % this.sparkCount;
+      const s = this.sparks[idx];
+      s.active = true;
+      s.life = 0;
+      s.maxLife = maxLifeBase + Math.random() * 0.22;
+      s.groundY = floorY;
+      s.bounces = 0;
+      s.settled = false;
+      s.pos.set(
+        pos.x + (Math.random() - 0.5) * posJitter,
+        pos.y + yOffset + Math.random() * 0.2,
+        pos.z + (Math.random() - 0.5) * posJitter
+      );
+      const ang = Math.random() * Math.PI * 2;
+      const spd = (0.35 + Math.random() * 0.75) * speedSpread;
+      s.vel.set(
+        baseVelX + Math.cos(ang) * spd,
+        upMin + Math.random() * (upMax - upMin),
+        baseVelZ + Math.sin(ang) * spd
+      );
+      this._debrisColor.setHex(colors[i % colors.length]);
+      this.sparkMesh.setColorAt(idx, this._debrisColor);
+    }
+    if (this.sparkMesh.instanceColor) this.sparkMesh.instanceColor.needsUpdate = true;
+  }
+
+  emitFlames(pos, count = 2, speedSpread = 1.4, options = null) {
+    const colorHex = options?.colorHex ?? 0xff8a24;
+    const scaleStart = options?.scaleStart ?? 0.28;
+    const scaleEnd = options?.scaleEnd ?? 0.85;
+    const upMin = options?.upMin ?? 1.5;
+    const upMax = options?.upMax ?? 3.4;
+    const maxLifeBase = options?.maxLife ?? 0.28;
+    const yOffset = options?.yOffset ?? 0.05;
+    const posJitter = options?.posJitter ?? 0.22;
+    const baseVelX = options?.baseVelX ?? 0;
+    const baseVelZ = options?.baseVelZ ?? 0;
+
+    for (let i = 0; i < count; i++) {
+      const f = this.flames[this.flameCursor];
+      this.flameCursor = (this.flameCursor + 1) % this.flamePoolSize;
+      f.life = 0;
+      f.maxLife = maxLifeBase + Math.random() * 0.14;
+      f.scaleStart = scaleStart;
+      f.scaleEnd = scaleEnd;
+      f.baseOpacity = options?.opacity ?? 0.92;
+      f.rotVel = (Math.random() - 0.5) * 6.5;
+      f.startColor.setHex(options?.startColorHex ?? 0xfff3c4);
+      f.endColor.setHex(colorHex);
+      f.sprite.material.rotation = Math.random() * Math.PI * 2;
+      f.sprite.position.set(
+        pos.x + (Math.random() - 0.5) * posJitter,
+        pos.y + yOffset,
+        pos.z + (Math.random() - 0.5) * posJitter
+      );
+      f.vel.set(
+        baseVelX + (Math.random() - 0.5) * speedSpread,
+        upMin + Math.random() * (upMax - upMin),
+        baseVelZ + (Math.random() - 0.5) * speedSpread
+      );
+      f.sprite.material.color.copy(f.startColor);
+      f.sprite.material.opacity = f.baseOpacity;
+      f.sprite.scale.setScalar(scaleStart);
+      if (!f.sprite.visible) this._activeFlames++;
+      f.sprite.visible = true;
+    }
   }
 
   emit(pos, colorHex, count = 2, speedSpread = 1.6, options = null) {
@@ -179,6 +543,8 @@ export class ParticleFX {
     const opacity = options?.opacity ?? 0.52;
     const baseVelX = options?.baseVelX ?? 0;
     const baseVelZ = options?.baseVelZ ?? 0;
+    const endColorHex = options?.endColorHex ?? null;
+    const floorY = options?.floorY ?? null;
 
     for (let i = 0; i < count; i++) {
       const p = this.particles[this.cursor];
@@ -190,6 +556,12 @@ export class ParticleFX {
       p.scaleEnd = scaleEnd;
       p.baseOpacity = opacity;
       p.gravity = gravity;
+      p.floorY = floorY;
+      p.rotVel = (Math.random() - 0.5) * 2.8;
+      p.hasColorShift = endColorHex !== null;
+      p.startColor.setHex(colorHex);
+      if (p.hasColorShift) p.endColor.setHex(endColorHex);
+      p.sprite.material.rotation = Math.random() * Math.PI * 2;
       p.sprite.position.set(
         pos.x + (Math.random() - 0.5) * posJitter,
         pos.y + yOffset,
@@ -201,7 +573,7 @@ export class ParticleFX {
         baseVelZ + (Math.random() - 0.5) * speedSpread
       );
       p.sprite.material.color.setHex(colorHex);
-      p.sprite.material.opacity = opacity;
+      p.sprite.material.opacity = opacity * 0.25;
       p.sprite.scale.setScalar(scaleStart);
       if (!p.sprite.visible) this._activeSprites++;
       p.sprite.visible = true;
@@ -395,11 +767,221 @@ export class ParticleFX {
         const t = p.life / p.maxLife;
         if (p.gravity) p.vel.y -= p.gravity * dt;
         p.sprite.position.addScaledVector(p.vel, dt);
+        if (p.floorY !== null && p.sprite.position.y < p.floorY) {
+          p.sprite.position.y = p.floorY;
+          if (p.vel.y < 0) p.vel.y = 0;
+        }
         p.vel.multiplyScalar(dragFactor);
-        p.sprite.scale.setScalar(THREE.MathUtils.lerp(p.scaleStart, p.scaleEnd, t));
-        p.sprite.material.opacity = p.baseOpacity * (1 - t);
+        p.sprite.material.rotation += p.rotVel * dt;
+        if (p.hasColorShift) {
+          p.sprite.material.color.copy(p.startColor).lerp(p.endColor, t);
+        }
+        p.sprite.scale.setScalar(THREE.MathUtils.lerp(p.scaleStart, p.scaleEnd, Math.pow(t, 0.72)));
+        const fadeIn = Math.min(1, t / 0.12);
+        p.sprite.material.opacity = p.baseOpacity * fadeIn * (1 - t);
       }
       this._activeSprites = activeNow;
+    }
+
+    if (this._activeFlames > 0) {
+      let flamesNow = 0;
+      for (let i = 0; i < this.flamePoolSize; i++) {
+        const f = this.flames[i];
+        if (!f.sprite.visible) continue;
+        f.life += dt;
+        if (f.life >= f.maxLife) {
+          f.sprite.visible = false;
+          continue;
+        }
+        flamesNow++;
+        const t = f.life / f.maxLife;
+        f.sprite.position.addScaledVector(f.vel, dt);
+        f.vel.x *= Math.exp(-3.5 * dt);
+        f.vel.z *= Math.exp(-3.5 * dt);
+        f.sprite.material.rotation += f.rotVel * dt;
+        f.sprite.material.color.copy(f.startColor).lerp(f.endColor, Math.min(1, t * 1.35));
+        f.sprite.scale.setScalar(THREE.MathUtils.lerp(f.scaleStart, f.scaleEnd, t));
+        f.sprite.material.opacity = f.baseOpacity * (1 - t * t);
+      }
+      this._activeFlames = flamesNow;
+    }
+
+    if (this.sparkMesh.visible) {
+      let anySpark = false;
+      for (let i = 0; i < this.sparkCount; i++) {
+        const s = this.sparks[i];
+        if (!s.active) {
+          this.sparkMesh.setMatrixAt(i, this._zeroScaleMatrix);
+          continue;
+        }
+        s.life += dt;
+        if (s.life >= s.maxLife) {
+          s.active = false;
+          this.sparkMesh.setMatrixAt(i, this._zeroScaleMatrix);
+          continue;
+        }
+        anySpark = true;
+        if (!s.settled) {
+          s.vel.y -= 22.0 * dt;
+          s.pos.addScaledVector(s.vel, dt);
+          if (s.vel.y <= 0) {
+            const floorY = this._sampleFloorY(s.pos.x, s.pos.y, s.pos.z, s.groundY) + 0.03;
+            s.groundY = floorY;
+            if (s.pos.y <= floorY) {
+              s.pos.y = floorY;
+              if (s.bounces < 2 && s.vel.y < -1.5) {
+                s.bounces++;
+                s.vel.y = -s.vel.y * 0.36;
+                s.vel.x *= 0.78;
+                s.vel.z *= 0.78;
+              } else {
+                s.settled = true;
+                s.vel.y = 0;
+              }
+            }
+          }
+        } else {
+          s.pos.x += s.vel.x * dt;
+          s.pos.z += s.vel.z * dt;
+          s.vel.x *= Math.exp(-8.0 * dt);
+          s.vel.z *= Math.exp(-8.0 * dt);
+        }
+        const spd = s.vel.length();
+        const fade = 1 - s.life / s.maxLife;
+        this._dummy.position.copy(s.pos);
+        if (spd > 0.2) {
+          this._sparkLook.copy(s.pos).add(s.vel);
+          this._dummy.lookAt(this._sparkLook);
+        }
+        this._dummy.scale.set(fade, fade, Math.max(0.4, Math.min(2.6, spd * 0.12)) * fade);
+        this._dummy.updateMatrix();
+        this.sparkMesh.setMatrixAt(i, this._dummy.matrix);
+      }
+      this.sparkMesh.instanceMatrix.needsUpdate = true;
+      if (!anySpark) this.sparkMesh.visible = false;
+    }
+
+    if (this.debrisMesh.visible) {
+      let anyDebris = false;
+      for (let i = 0; i < this.debrisCount; i++) {
+        const d = this.debris[i];
+        if (!d.active) {
+          this.debrisMesh.setMatrixAt(i, this._zeroScaleMatrix);
+          continue;
+        }
+        d.life += dt;
+        if (d.life >= d.maxLife) {
+          d.active = false;
+          this.debrisMesh.setMatrixAt(i, this._zeroScaleMatrix);
+          continue;
+        }
+        anyDebris = true;
+        if (!d.settled) {
+          d.vel.y -= 21.0 * dt;
+          d.pos.addScaledVector(d.vel, dt);
+          if (d.vel.y <= 0 && d.pos.y <= d.groundY + 0.5) {
+            d.groundY = this._sampleFloorY(d.pos.x, d.pos.y, d.pos.z, d.groundY - 0.03 * d.scale) + 0.03 * d.scale;
+          }
+          if (d.vel.y <= 0 && d.pos.y <= d.groundY) {
+            d.pos.y = d.groundY;
+            if (d.bounces < 2 && d.vel.y < -2.0) {
+              d.bounces++;
+              d.vel.y = -d.vel.y * 0.30;
+              d.vel.x *= 0.65;
+              d.vel.z *= 0.65;
+              d.rotVel.multiplyScalar(0.55);
+            } else {
+              d.settled = true;
+              d.vel.set(0, 0, 0);
+              d.rotVel.set(0, 0, 0);
+            }
+          }
+          d.rot.x += d.rotVel.x * dt;
+          d.rot.y += d.rotVel.y * dt;
+          d.rot.z += d.rotVel.z * dt;
+        }
+        const fade = d.life > d.maxLife * 0.7 ? Math.max(0, 1 - (d.life - d.maxLife * 0.7) / (d.maxLife * 0.3)) : 1;
+        this._dummy.position.copy(d.pos);
+        this._dummy.rotation.copy(d.rot);
+        this._dummy.scale.setScalar(d.scale * fade);
+        this._dummy.updateMatrix();
+        this.debrisMesh.setMatrixAt(i, this._dummy.matrix);
+      }
+      this.debrisMesh.instanceMatrix.needsUpdate = true;
+      if (!anyDebris) this.debrisMesh.visible = false;
+    }
+
+    if (this.detachedParts.length > 0) {
+      for (let i = this.detachedParts.length - 1; i >= 0; i--) {
+        const dp = this.detachedParts[i];
+        dp.life += dt;
+        if (dp.life >= dp.maxLife) {
+          this.scene.remove(dp.group);
+          this.detachedParts.splice(i, 1);
+          continue;
+        }
+        if (!dp.settled) {
+          dp.vel.y -= 21.0 * dt;
+          dp.group.position.addScaledVector(dp.vel, dt);
+          dp.group.rotation.x += dp.rotVel.x * dt;
+          dp.group.rotation.y += dp.rotVel.y * dt;
+          dp.group.rotation.z += dp.rotVel.z * dt;
+
+          if (dp.vel.y <= 0 && dp.group.position.y <= dp.floorY + 0.8) {
+            const sampledGround = this._sampleFloorY(
+              dp.group.position.x,
+              dp.group.position.y,
+              dp.group.position.z,
+              dp.floorY - dp.halfExtentY
+            );
+            dp.floorY = sampledGround + dp.halfExtentY;
+          }
+          if (dp.vel.y <= 0 && dp.group.position.y <= dp.floorY) {
+            dp.group.position.y = dp.floorY;
+            if (!dp.bouncedOnce) {
+              dp.bouncedOnce = true;
+              this.emitSparks(dp.group.position, 5, 6.5, {
+                yOffset: 0.04,
+                upMin: 1.5,
+                upMax: 4.0,
+                groundY: dp.floorY - dp.halfExtentY
+              });
+            }
+            if (dp.bounces < 2 && dp.vel.y < -2.2) {
+              dp.bounces++;
+              dp.vel.y = -dp.vel.y * 0.30;
+              dp.vel.x *= 0.60;
+              dp.vel.z *= 0.60;
+              dp.rotVel.multiplyScalar(0.50);
+            } else {
+              dp.settled = true;
+              dp.vel.y = 0;
+              dp.rotVel.set(0, 0, 0);
+            }
+          }
+        } else {
+          // Resting on ground: slide smoothly to rest with zero vertical bounce
+          const slideSpd = Math.hypot(dp.vel.x, dp.vel.z);
+          if (slideSpd > 0.05) {
+            dp.group.position.x += dp.vel.x * dt;
+            dp.group.position.z += dp.vel.z * dt;
+            dp.vel.x *= Math.exp(-7.0 * dt);
+            dp.vel.z *= Math.exp(-7.0 * dt);
+            dp.group.position.y = this._sampleFloorY(
+              dp.group.position.x,
+              dp.group.position.y,
+              dp.group.position.z,
+              dp.floorY - dp.halfExtentY
+            ) + dp.halfExtentY;
+          } else {
+            dp.vel.set(0, 0, 0);
+          }
+        }
+        if (dp.life > dp.maxLife - 0.8) {
+          const shrink = Math.max(0.01, (dp.maxLife - dp.life) / 0.8);
+          dp.group.scale.setScalar(shrink);
+        }
+      }
     }
 
     if (!this.confettiMesh.visible) return;
