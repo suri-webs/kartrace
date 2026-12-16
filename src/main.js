@@ -932,7 +932,7 @@ function animate(now) {
     // Step AI
     const elapsedRaceMs = now - raceStartTime;
     for (const ai of aiRacers) {
-      ai.step(dt, true, config.totalLaps, elapsedRaceMs);
+      ai.step(dt, true, config.totalLaps, elapsedRaceMs, aiRacers);
     }
 
     // Step Player
@@ -1326,7 +1326,7 @@ function animate(now) {
     // Continue parking AI & player cleanly past the finish line without running extra laps
     const elapsedRaceMs = now - raceStartTime;
     for (const ai of aiRacers) {
-      ai.step(dt, true, config.totalLaps, elapsedRaceMs);
+      ai.step(dt, true, config.totalLaps, elapsedRaceMs, aiRacers);
     }
     if (playerFinishParkPos) {
       const dx = playerFinishParkPos.x - playerPhysics.position.x;

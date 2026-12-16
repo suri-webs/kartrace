@@ -7,10 +7,11 @@ const GEAR_MAX_SPEEDS = [0, 12, 21, 30, 39, 47, 54];
 export const SPEED_DISPLAY_SCALE = 1.85;
 
 export class CarPhysics {
-  constructor({ track, trackProgress, gearbox = 'auto' }) {
+  constructor({ track, trackProgress, gearbox = 'auto', paceScale = 1.0 }) {
     this.track = track;
     this.trackProgress = trackProgress;
     this.gearbox = gearbox;
+    this.paceScale = paceScale;
 
     this.position = new THREE.Vector3();
     this.velocity = new THREE.Vector3();
@@ -220,10 +221,16 @@ export class CarPhysics {
       this.frozenTimer = Math.max(0, this.frozenTimer - dt);
     }
     const isFrozen = this.frozenTimer > 0;
-    const throttle = !isFrozen && input.throttle ? 1 : 0;
-    const brakeInput = isFrozen || input.brake ? 1 : 0;
+    const throttle = isFrozen
+      ? 0
+      : (typeof input.throttleAmount === 'number' ? THREE.MathUtils.clamp(input.throttleAmount, 0, 1) : (input.throttle ? 1 : 0));
+    const brakeInput = isFrozen
+      ? 1
+      : (typeof input.brakeAmount === 'number' ? THREE.MathUtils.clamp(input.brakeAmount, 0, 1) : (input.brake ? 1 : 0));
     const handbrake = !isFrozen && input.handbrake ? 1 : 0;
-    const steerInput = isFrozen ? 0 : (input.left ? 1 : 0) - (input.right ? 1 : 0);
+    const steerInput = isFrozen
+      ? 0
+      : (typeof input.steer === 'number' ? THREE.MathUtils.clamp(input.steer, -1, 1) : (input.left ? 1 : 0) - (input.right ? 1 : 0));
 
     this._forward.set(Math.sin(this.yaw), 0, Math.cos(this.yaw));
     this._right.set(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
@@ -368,8 +375,8 @@ export class CarPhysics {
     this.curbRumble = this.surface === SURFACE.CURB && speedMag > 6 ? Math.min(1, speedMag / 40) : 0;
 
     const mapCfg = this.trackProgress?.mapConfig;
-    const speedScale = mapCfg?.speedScale ?? 1.0;
-    const accelScale = mapCfg?.accelScale ?? 1.0;
+    const speedScale = (mapCfg?.speedScale ?? 1.0) * (this.paceScale ?? 1.0);
+    const accelScale = (mapCfg?.accelScale ?? 1.0) * (this.paceScale ?? 1.0);
 
     // 6-speed gearbox scaled smoothly per map
     this.shiftCooldown = Math.max(0, this.shiftCooldown - dt);
@@ -419,15 +426,16 @@ export class CarPhysics {
         const maxGearSpd = GEAR_MAX_SPEEDS[this.gear] * speedScale;
         const topLimit = (input.boost ? 61.0 : 53.6) * speedScale;
         const speedRatio = THREE.MathUtils.clamp(forwardSpeed / Math.max(10, 53.6 * speedScale), 0, 1);
-        const accelPower = THREE.MathUtils.lerp(13.5, 5.6, Math.pow(speedRatio, 0.75)) * accelScale * boostMul * (input.boost ? 1.0 : this.throttleLevel);
+        const pedalMul = input.boost ? 1.0 : this.throttleLevel * throttle;
+        const accelPower = THREE.MathUtils.lerp(13.5, 5.6, Math.pow(speedRatio, 0.75)) * accelScale * boostMul * pedalMul;
         if (forwardSpeed < topLimit && (this.gearbox === 'auto' || forwardSpeed < maxGearSpd * 1.02 || input.boost)) {
           driveForce = accelPower * (this.surface === SURFACE.OFFTRACK ? 0.94 : 1.0);
         }
       }
-      if (brakeInput) {
+      if (brakeInput > 0) {
         this.braking = true;
         if (forwardSpeed > 0.5) {
-          driveForce -= 32.0 * surfaceGrip;
+          driveForce -= 32.0 * surfaceGrip * brakeInput;
         } else if (this.gearbox === 'auto') {
           this.gear = -1;
         }
