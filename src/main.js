@@ -700,8 +700,12 @@ function computePlayerStanding() {
 async function init() {
   let trackProg = 0;
   let carProg = 0;
-  const updateProgressUI = (msg, label = null) => {
-    const pct = Math.max(8, Math.round((trackProg * 0.8 + carProg * 0.2) * 100));
+  let stageOffset = 0;
+  const updateProgressUI = (msg, label = null, pctOverride = null) => {
+    const rawPct = pctOverride !== null
+      ? pctOverride
+      : Math.max(8, Math.round((trackProg * 0.62 + carProg * 0.16) * 100 + stageOffset));
+    const pct = Math.min(100, rawPct);
     elLoadingBar.style.width = `${pct}%`;
     elLoadingPct.textContent = `${pct}%`;
     if (msg) elLoadingDetail.textContent = msg;
@@ -710,6 +714,7 @@ async function init() {
     if (msg && elBootDetail) elBootDetail.textContent = msg;
     if (label && elBootLabel) elBootLabel.textContent = label;
   };
+  const nextFrame = () => new Promise((r) => requestAnimationFrame(r));
 
   try {
     updateProgressUI('Downloading 3D track & car models…', 'Loading 3D Track & Vehicles…');
@@ -729,7 +734,8 @@ async function init() {
     track = loadedTrack;
     trackProgress = loadedTrack.progress || trackProgress;
     applyMapEnvironment(loadedTrack.meta);
-    updateProgressUI('Finalizing vehicle rig & BVH physics…', 'Starting Engine…');
+    updateProgressUI('Finalizing vehicle rig & BVH physics…', 'Building Track Colliders…', 84);
+    await nextFrame();
 
     playerCar = createCarInstance({ carId: config.carId, isPlayer: true });
     scene.add(playerCar.root);
@@ -737,13 +743,14 @@ async function init() {
 
     playerPhysics = new CarPhysics({ track, trackProgress, gearbox: config.gearbox });
     setupGridAndCars();
+    updateProgressUI('Compiling WebGL track shaders…', 'Starting Engine…', 94);
+    await nextFrame();
 
     // Pre-compile WebGL shaders so there is zero stutter when entering first corners
     renderer.compile(scene, camera);
 
-    trackProg = 1;
-    carProg = 1;
-    updateProgressUI('Ready to Race!', 'Track Loaded');
+    updateProgressUI('Ready to Race!', 'Track Ready', 100);
+    await nextFrame();
 
     elLoadingBox.classList.add('hidden');
     elSetupPanel.classList.remove('hidden');
@@ -753,8 +760,8 @@ async function init() {
     if (elBootScreen) {
       setTimeout(() => {
         elBootScreen.classList.add('boot-done');
-        setTimeout(() => elBootScreen.classList.add('hidden'), 440);
-      }, 160);
+        setTimeout(() => elBootScreen.classList.add('hidden'), 420);
+      }, 140);
     }
 
     // Now stream compact lootbox & weapon GLBs (~2.6 MB total) without competing with initial load
