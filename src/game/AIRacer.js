@@ -221,7 +221,7 @@ export class AIRacer {
     const peerBots = this._collectPeerCars(allBots);
 
     if (this.frozen) {
-      this.physics.step(dt, { throttle: false, brake: true, steer: 0 }, peerBots);
+      this.physics.step(dt, { throttle: false, brake: false, handbrake: true, steer: 0 }, peerBots);
       if (this.physics.frozenTimer <= 0) {
         this.frozen = false;
         if (this.car.setFrozen) this.car.setFrozen(false);
@@ -232,7 +232,7 @@ export class AIRacer {
 
     if (this.destroyed) {
       this.destroyTimer -= dt;
-      this.physics.step(dt, { throttle: false, brake: true, steer: 0 }, peerBots);
+      this.physics.step(dt, { throttle: false, brake: false, handbrake: true, steer: 0 }, peerBots);
       const dProj = this.trackProgress.project(this.position, this.hintIndex);
       this.hintIndex = dProj.index;
 

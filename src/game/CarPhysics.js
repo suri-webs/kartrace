@@ -393,7 +393,7 @@ export class CarPhysics {
     // 6-speed gearbox scaled smoothly per map
     this.shiftCooldown = Math.max(0, this.shiftCooldown - dt);
     if (this.gearbox === 'auto') {
-      if (brakeInput && forwardSpeed < 1.0) {
+      if (!isFrozen && brakeInput && forwardSpeed < 1.0) {
         this.gear = -1;
       } else if (throttle && forwardSpeed > -0.5 && this.gear < 1) {
         this.gear = 1;
@@ -422,7 +422,17 @@ export class CarPhysics {
       1 - Math.exp(-throttleRate * dt)
     );
 
-    if (!isFlipped && !isAirborne && this.gear === -1) {
+    if (isFrozen) {
+      this.braking = true;
+      if (!isAirborne) {
+        if (Math.abs(forwardSpeed) > 0.35) {
+          driveForce = -Math.sign(forwardSpeed) * 26.0 * surfaceGrip;
+        } else {
+          this.velocity.x *= Math.exp(-14 * dt);
+          this.velocity.z *= Math.exp(-14 * dt);
+        }
+      }
+    } else if (!isFlipped && !isAirborne && this.gear === -1) {
       const reverseLimit = -10.5 * speedScale;
       if (brakeInput) {
         if (forwardSpeed > reverseLimit) {
@@ -550,7 +560,7 @@ export class CarPhysics {
     const postFwd = this.velocity.x * this._forward.x + this.velocity.z * this._forward.z;
     const postLat = this.velocity.x * this._right.x + this.velocity.z * this._right.z;
     newForward = postFwd;
-    if (!isAirborne && !throttle && !brakeInput && Math.hypot(postFwd, postLat) < 0.25) {
+    if (!isAirborne && (isFrozen || (!throttle && !brakeInput)) && Math.hypot(postFwd, postLat) < 0.3) {
       newForward = 0;
       this.velocity.set(0, 0, 0);
       this.angularVel *= 0.5;
