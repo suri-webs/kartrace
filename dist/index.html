@@ -32,21 +32,23 @@
         align-items: center;
         justify-content: center;
         padding: 24px;
-        background:
-          radial-gradient(circle at 50% 34%, rgba(34, 211, 238, 0.14) 0%, transparent 48%),
-          radial-gradient(circle at 50% 82%, rgba(249, 115, 22, 0.16) 0%, transparent 55%),
-          linear-gradient(160deg, #0b1426 0%, #060b16 55%, #04070f 100%);
+        overflow: hidden;
+        background: linear-gradient(180deg, #3c79c7 0%, #6ba3df 38%, #bfdcf5 60%, #4d8f29 60.5%, #2f6519 100%);
         transition: opacity 0.42s ease, visibility 0.42s ease;
       }
-      #boot-screen::before {
+      .boot-bg-svg {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        pointer-events: none;
+      }
+      #boot-screen::after {
         content: '';
         position: absolute;
         inset: 0;
-        background-image:
-          linear-gradient(rgba(56, 189, 248, 0.05) 1px, transparent 1px),
-          linear-gradient(90deg, rgba(56, 189, 248, 0.05) 1px, transparent 1px);
-        background-size: 46px 46px;
-        mask-image: radial-gradient(circle at 50% 50%, black 25%, transparent 78%);
+        background: radial-gradient(circle at 50% 52%, rgba(8, 15, 30, 0.12) 0%, rgba(6, 12, 24, 0.46) 100%);
         pointer-events: none;
       }
       #boot-screen.boot-done {
@@ -56,36 +58,50 @@
       }
       .boot-card {
         position: relative;
+        z-index: 2;
         width: 100%;
-        max-width: 470px;
-        padding: 30px 28px 26px;
-        border-radius: 26px;
+        max-width: 492px;
+        padding: 24px 26px 22px;
+        border-radius: 24px;
         text-align: center;
-        background: linear-gradient(160deg, rgba(22, 34, 58, 0.92), rgba(10, 17, 32, 0.96));
-        border: 2px solid rgba(56, 189, 248, 0.38);
+        background: rgba(14, 24, 44, 0.86);
+        border: 3px solid rgba(255, 255, 255, 0.88);
         box-shadow:
-          0 0 42px rgba(34, 211, 238, 0.18),
-          0 24px 60px rgba(0, 0, 0, 0.65),
-          inset 0 1px 0 rgba(255, 255, 255, 0.18);
+          0 8px 0 rgba(10, 18, 36, 0.84),
+          0 0 36px rgba(34, 211, 238, 0.24),
+          0 24px 56px rgba(0, 0, 0, 0.55);
+      }
+      .boot-badge-row {
+        display: flex;
+        justify-content: center;
+        gap: 8px;
+        margin-bottom: 10px;
       }
       .boot-badge {
         display: inline-block;
         padding: 5px 14px;
         border-radius: 999px;
+        font-family: 'Fredoka', system-ui, sans-serif;
         font-size: 11px;
-        font-weight: 800;
-        letter-spacing: 0.12em;
+        font-weight: 700;
+        letter-spacing: 0.08em;
         text-transform: uppercase;
         color: #fff;
-        background: linear-gradient(135deg, #f97316, #ea580c);
-        box-shadow: 0 4px 16px rgba(249, 115, 22, 0.38);
-        margin-bottom: 14px;
+        background: linear-gradient(180deg, #fb923c 0%, #ea580c 100%);
+        border: 1.5px solid rgba(255, 255, 255, 0.72);
+        box-shadow: 0 3px 0 #9a3412, 0 4px 14px rgba(249, 115, 22, 0.4);
+      }
+      .boot-badge.secondary {
+        background: rgba(15, 23, 42, 0.85);
+        border-color: rgba(103, 232, 249, 0.55);
+        color: #e2e8f0;
+        box-shadow: 0 3px 0 rgba(8, 15, 28, 0.8);
       }
       .boot-ring-wrap {
         position: relative;
-        width: 82px;
-        height: 82px;
-        margin: 0 auto 14px;
+        width: 78px;
+        height: 78px;
+        margin: 4px auto 10px;
         display: flex;
         align-items: center;
         justify-content: center;
@@ -94,40 +110,49 @@
         position: absolute;
         inset: 0;
         border-radius: 50%;
-        border: 3.5px solid rgba(148, 163, 184, 0.16);
+        border: 3.5px solid rgba(255, 255, 255, 0.14);
         border-top-color: #f97316;
-        border-right-color: #22d3ee;
-        animation: boot-spin 0.9s linear infinite;
+        border-right-color: #facc15;
+        border-bottom-color: #22d3ee;
+        animation: boot-spin 0.85s linear infinite;
       }
       .boot-ring-inner {
         position: absolute;
-        inset: 9px;
+        inset: 8px;
         border-radius: 50%;
-        border: 2px dashed rgba(250, 204, 21, 0.35);
-        animation: boot-spin-rev 2.2s linear infinite;
+        background: radial-gradient(circle, rgba(30, 41, 59, 0.9), rgba(10, 17, 32, 0.95));
+        border: 1.5px solid rgba(103, 232, 249, 0.35);
       }
-      .boot-wheel-icon {
-        font-size: 28px;
-        filter: drop-shadow(0 0 10px rgba(249, 115, 22, 0.55));
+      .boot-car-icon {
+        position: relative;
+        z-index: 2;
+        width: 44px;
+        height: 24px;
+        filter: drop-shadow(0 2px 6px rgba(56, 189, 248, 0.5));
       }
       @keyframes boot-spin { to { transform: rotate(360deg); } }
-      @keyframes boot-spin-rev { to { transform: rotate(-360deg); } }
       .boot-title {
         margin: 0;
         font-family: 'Orbitron', 'Fredoka', system-ui, sans-serif;
-        font-size: clamp(26px, 4vw, 34px);
+        font-size: clamp(26px, 3.6vw, 33px);
         font-weight: 900;
-        letter-spacing: 0.04em;
+        letter-spacing: 0.03em;
         color: #ffffff;
-        text-shadow: 0 4px 18px rgba(34, 211, 238, 0.32);
+        text-shadow: 0 3px 0 rgba(15, 23, 42, 0.9), 0 4px 18px rgba(34, 211, 238, 0.32);
       }
       .boot-title span {
         color: #facc15;
       }
       .boot-sub {
-        margin: 6px 0 22px;
-        font-size: 13px;
-        color: #94a3b8;
+        margin: 5px 0 18px;
+        font-size: 12.5px;
+        color: #cbd5e1;
+      }
+      .boot-progress-box {
+        padding: 14px 16px;
+        border-radius: 16px;
+        background: rgba(8, 14, 28, 0.65);
+        border: 1.5px solid rgba(255, 255, 255, 0.16);
       }
       .boot-progress-head {
         display: flex;
@@ -135,7 +160,7 @@
         align-items: center;
         font-size: 12px;
         font-weight: 700;
-        color: #e2e8f0;
+        color: #f1f5f9;
         margin-bottom: 8px;
       }
       #boot-pct {
@@ -145,35 +170,36 @@
       }
       .boot-track {
         width: 100%;
-        height: 11px;
+        height: 12px;
         border-radius: 999px;
-        background: rgba(15, 23, 42, 0.95);
-        border: 1px solid rgba(148, 163, 184, 0.25);
+        background: rgba(15, 23, 42, 0.96);
+        border: 1.5px solid rgba(255, 255, 255, 0.22);
         overflow: hidden;
+        padding: 1px;
       }
       #boot-bar {
-        width: 6%;
+        width: 8%;
         height: 100%;
         border-radius: 999px;
         background: linear-gradient(90deg, #f97316 0%, #facc15 55%, #22d3ee 100%);
-        box-shadow: 0 0 14px rgba(249, 115, 22, 0.6);
-        transition: width 0.2s ease;
+        box-shadow: 0 0 12px rgba(249, 115, 22, 0.65);
+        transition: width 0.12s linear;
       }
       #boot-detail {
-        margin-top: 10px;
-        font-size: 12px;
+        margin-top: 8px;
+        font-size: 11.5px;
         color: #94a3b8;
-        min-height: 16px;
+        min-height: 15px;
       }
       .boot-tip {
-        margin-top: 18px;
-        padding: 10px 14px;
-        border-radius: 12px;
-        background: rgba(15, 23, 42, 0.72);
-        border: 1px solid rgba(56, 189, 248, 0.18);
+        margin-top: 14px;
+        padding: 9px 12px;
+        border-radius: 14px;
+        background: rgba(10, 18, 34, 0.62);
+        border: 1px solid rgba(148, 163, 184, 0.24);
         font-size: 11.5px;
         line-height: 1.45;
-        color: #cbd5e1;
+        color: #e2e8f0;
       }
       .boot-tip strong {
         color: #facc15;
@@ -181,53 +207,139 @@
       .boot-tip kbd {
         display: inline-block;
         padding: 1px 6px;
-        border-radius: 5px;
-        background: rgba(30, 41, 59, 0.95);
-        border: 1px solid rgba(148, 163, 184, 0.35);
-        color: #f8fafc;
-        font-size: 11px;
-        font-weight: 700;
+        border-radius: 6px;
+        background: #ffffff;
+        border: 1px solid rgba(15, 23, 42, 0.3);
+        color: #0f172a;
+        font-size: 10.5px;
+        font-weight: 800;
+        box-shadow: 0 2px 0 rgba(15, 23, 42, 0.55);
       }
       #boot-retry {
         margin-top: 14px;
         padding: 10px 22px;
-        border: none;
+        border: 2px solid rgba(255, 255, 255, 0.8);
         border-radius: 12px;
         font-weight: 800;
         font-size: 13px;
         color: #fff;
-        background: linear-gradient(135deg, #f97316, #ea580c);
+        background: linear-gradient(180deg, #fb923c, #ea580c);
+        box-shadow: 0 4px 0 #9a3412;
         cursor: pointer;
       }
     </style>
-    <script type="module" crossorigin src="/assets/index-CzbQG14z.js"></script>
+    <script type="module" crossorigin src="/assets/index-8EJHutHm.js"></script>
     <link rel="stylesheet" crossorigin href="/assets/index-CPKcoln3.css">
   </head>
   <body>
     <canvas id="game-canvas"></canvas>
 
-    <!-- Instant Full-Screen Game Boot / Loading Screen -->
+    <!-- Instant Full-Screen Game Boot / Loading Screen matching Cartoon GP 3D Circuit -->
     <div id="boot-screen" role="status" aria-live="polite">
+      <svg class="boot-bg-svg" viewBox="0 0 1600 900" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+        <defs>
+          <linearGradient id="skyGrad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#3a79c9"/>
+            <stop offset="55%" stop-color="#8bbbe9"/>
+            <stop offset="100%" stop-color="#d7eaf9"/>
+          </linearGradient>
+          <linearGradient id="grassGrad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#69b839"/>
+            <stop offset="100%" stop-color="#3c7d1e"/>
+          </linearGradient>
+          <linearGradient id="roadGrad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#2c323d"/>
+            <stop offset="100%" stop-color="#171b22"/>
+          </linearGradient>
+        </defs>
+        <!-- Sky & Soft Cartoon Clouds -->
+        <rect width="1600" height="530" fill="url(#skyGrad)"/>
+        <g fill="#ffffff" opacity="0.52">
+          <ellipse cx="260" cy="150" rx="150" ry="34"/>
+          <ellipse cx="330" cy="136" rx="90" ry="30"/>
+          <ellipse cx="860" cy="115" rx="185" ry="36"/>
+          <ellipse cx="950" cy="100" rx="105" ry="32"/>
+          <ellipse cx="1360" cy="175" rx="140" ry="30"/>
+        </g>
+        <!-- Rolling Green Hills -->
+        <path d="M0,530 Q260,415 540,485 T1120,465 T1600,480 L1600,900 L0,900 Z" fill="#5da632"/>
+        <rect y="505" width="1600" height="395" fill="url(#grassGrad)"/>
+        <!-- Left Blue Grandstand Canopy -->
+        <polygon points="0,240 490,340 490,465 0,480" fill="#1e3a8a" opacity="0.9"/>
+        <polygon points="0,230 510,332 490,348 0,252" fill="#e2e8f0"/>
+        <g fill="#2563eb" opacity="0.85">
+          <polygon points="0,355 460,405 460,465 0,465"/>
+        </g>
+        <!-- Concrete Track Wall & Catch Fence -->
+        <polygon points="0,468 780,498 780,520 0,545" fill="#94a3b8"/>
+        <g stroke="#475569" stroke-width="3" opacity="0.7">
+          <line x1="80" y1="435" x2="80" y2="532"/><line x1="200" y1="444" x2="200" y2="526"/>
+          <line x1="330" y1="454" x2="330" y2="520"/><line x1="470" y1="464" x2="470" y2="514"/>
+          <line x1="620" y1="474" x2="620" y2="508"/>
+        </g>
+        <!-- Cartoon Trees -->
+        <g>
+          <rect x="655" y="455" width="10" height="34" fill="#6b4423"/><ellipse cx="660" cy="442" rx="34" ry="22" fill="#3f8f22"/>
+          <rect x="742" y="468" width="8" height="26" fill="#6b4423"/><ellipse cx="746" cy="458" rx="24" ry="16" fill="#4aa029"/>
+          <rect x="1310" y="458" width="10" height="32" fill="#6b4423"/><ellipse cx="1315" cy="445" rx="32" ry="20" fill="#3f8f22"/>
+        </g>
+        <!-- Main Perspective Circuit Ribbon & White Track Borders -->
+        <polygon points="730,502 895,502 1520,900 180,900" fill="#e2e8f0"/>
+        <polygon points="740,502 885,502 1490,900 215,900" fill="url(#roadGrad)"/>
+        <!-- Red & White Curbs -->
+        <polygon points="1220,730 1265,730 1490,900 1425,900" fill="#dc2626"/>
+        <polygon points="1030,602 1062,602 1210,702 1170,702" fill="#dc2626"/>
+        <!-- Right Armco Guardrail -->
+        <polygon points="1050,515 1600,635 1600,685 1050,532" fill="#94a3b8"/>
+        <line x1="1050" y1="523" x2="1600" y2="660" stroke="#e2e8f0" stroke-width="5"/>
+        <!-- Starting Light Gantry Overhead -->
+        <rect x="975" y="290" width="14" height="225" fill="#334155"/>
+        <polygon points="940,260 1560,210 1560,295 940,320" fill="#1e293b" stroke="#0f172a" stroke-width="4"/>
+        <g fill="#22c55e">
+          <circle cx="1010" cy="285" r="10"/><circle cx="1055" cy="282" r="10"/><circle cx="1100" cy="279" r="10"/>
+          <circle cx="1175" cy="274" r="10"/><circle cx="1220" cy="271" r="10"/><circle cx="1265" cy="268" r="10"/>
+          <circle cx="1340" cy="263" r="10"/><circle cx="1385" cy="260" r="10"/><circle cx="1430" cy="257" r="10"/>
+        </g>
+        <!-- Stylized Rivals Ahead on Track -->
+        <g opacity="0.92">
+          <rect x="835" y="555" width="44" height="20" rx="5" fill="#16a34a"/>
+          <rect x="965" y="542" width="38" height="17" rx="4" fill="#dc2626"/>
+          <rect x="905" y="525" width="32" height="14" rx="4" fill="#2563eb"/>
+        </g>
+      </svg>
+
       <div class="boot-card">
-        <div class="boot-badge">GRAND PRIX COMBAT RACING</div>
+        <div class="boot-badge-row">
+          <span class="boot-badge">GRAND PRIX CIRCUIT</span>
+          <span class="boot-badge secondary">CARTOON GP</span>
+        </div>
         <div class="boot-ring-wrap">
           <div class="boot-ring-spin"></div>
           <div class="boot-ring-inner"></div>
-          <span class="boot-wheel-icon">🏎️</span>
+          <svg class="boot-car-icon" viewBox="0 0 64 34" fill="none" aria-hidden="true">
+            <path d="M10 22 L15 11 Q17 8 22 8 H40 Q45 8 48 12 L55 16 Q59 17 59 22 V25 H52 A6 6 0 0 1 40 25 H22 A6 6 0 0 1 10 25 H5 V22 Z" fill="#38bdf8" stroke="#ffffff" stroke-width="2.2"/>
+            <path d="M21 11 H39 L44 16 H18 Z" fill="#0f172a"/>
+            <circle cx="16" cy="25" r="5.5" fill="#1e293b" stroke="#e2e8f0" stroke-width="2"/>
+            <circle cx="46" cy="25" r="5.5" fill="#1e293b" stroke="#e2e8f0" stroke-width="2"/>
+            <rect x="3" y="18" width="5" height="3" rx="1.5" fill="#f97316"/>
+          </svg>
         </div>
         <h1 class="boot-title">CARTOON GP <span>3D</span></h1>
-        <p class="boot-sub">Warming up engines, physics &amp; 3D race circuits</p>
+        <p class="boot-sub">Stylized Arcade Racing with Drifting, Combat Weapons &amp; AI Rivals</p>
 
-        <div class="boot-progress-head">
-          <span id="boot-label">Initializing Game Engine…</span>
-          <span id="boot-pct">6%</span>
+        <div class="boot-progress-box">
+          <div class="boot-progress-head">
+            <span id="boot-label">Loading 3D Circuit &amp; Garage…</span>
+            <span id="boot-pct">8%</span>
+          </div>
+          <div class="boot-track">
+            <div id="boot-bar"></div>
+          </div>
+          <div id="boot-detail">Streaming 3D track geometry &amp; vehicle rigs…</div>
         </div>
-        <div class="boot-track">
-          <div id="boot-bar"></div>
-        </div>
-        <div id="boot-detail">Preparing WebGL renderer &amp; track shaders…</div>
+
         <div class="boot-tip" id="boot-tip">
-          <strong>PRO TIP:</strong> Hit <kbd>?</kbd> crates for Rocket Launchers, Snowball Cannons &amp; Energy Lasers — hold <kbd>Shift</kbd> for Nitro!
+          <strong>PRO TIP:</strong> Hit <kbd>?</kbd> crates for Rockets, Snowballs &amp; Energy Lasers — hold <kbd>Shift</kbd> for Nitro Fire!
         </div>
         <button id="boot-retry" class="hidden" onclick="location.reload()">RETRY LOADING</button>
       </div>

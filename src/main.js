@@ -751,8 +751,10 @@ async function init() {
     state = 'menu';
 
     if (elBootScreen) {
-      elBootScreen.classList.add('boot-done');
-      setTimeout(() => elBootScreen.classList.add('hidden'), 460);
+      setTimeout(() => {
+        elBootScreen.classList.add('boot-done');
+        setTimeout(() => elBootScreen.classList.add('hidden'), 440);
+      }, 160);
     }
 
     // Now stream compact lootbox & weapon GLBs (~2.6 MB total) without competing with initial load
