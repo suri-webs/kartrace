@@ -665,7 +665,7 @@ export class WeaponSystem {
 
       const maxDim = Math.max(boxSize.x, boxSize.y, boxSize.z, 0.5);
       const cam = new THREE.PerspectiveCamera(34, 1, 0.05, 20);
-      cam.position.set(maxDim * 1.42, maxDim * 0.48, maxDim * 1.08);
+      cam.position.set(maxDim * 0.98, maxDim * 0.34, maxDim * 0.86);
       cam.lookAt(0, 0, 0);
 
       rt = new THREE.WebGLRenderTarget(size, size, {
@@ -696,6 +696,10 @@ export class WeaponSystem {
       const dst = imgData.data;
       const gamma = 1 / 2.2;
 
+      let minX = size;
+      let minY = size;
+      let maxX = -1;
+      let maxY = -1;
       for (let y = 0; y < size; y++) {
         const srcRow = (size - 1 - y) * size * 4;
         const dstRow = y * size * 4;
@@ -709,10 +713,31 @@ export class WeaponSystem {
           dst[di + 1] = Math.min(255, Math.round(Math.pow(Math.min(1, (pixels[si + 1] * invA) / 255), gamma) * 255));
           dst[di + 2] = Math.min(255, Math.round(Math.pow(Math.min(1, (pixels[si + 2] * invA) / 255), gamma) * 255));
           dst[di + 3] = a;
+          if (a > 16) {
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
+          }
         }
       }
       ctx.putImageData(imgData, 0, 0);
-      def.iconImg = canvas.toDataURL('image/png');
+      if (maxX > minX && maxY > minY) {
+        const bw = maxX - minX + 1;
+        const bh = maxY - minY + 1;
+        const outCanvas = document.createElement('canvas');
+        outCanvas.width = size;
+        outCanvas.height = size;
+        const octx = outCanvas.getContext('2d');
+        const targetSpan = size * 0.86;
+        const fitScale = Math.min(targetSpan / bw, targetSpan / bh);
+        const dw = bw * fitScale;
+        const dh = bh * fitScale;
+        octx.drawImage(canvas, minX, minY, bw, bh, (size - dw) * 0.5, (size - dh) * 0.5, dw, dh);
+        def.iconImg = outCanvas.toDataURL('image/png');
+      } else {
+        def.iconImg = canvas.toDataURL('image/png');
+      }
     } catch {
       // Keep headless/Node contexts clean
     } finally {
