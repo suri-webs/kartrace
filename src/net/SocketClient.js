@@ -1,3 +1,5 @@
+export const DEFAULT_LIVE_WS_URL = 'wss://kartrace-backend.onrender.com/ws';
+
 export function normalizeWsUrl(rawInput) {
   let raw = String(rawInput || '').trim();
   if (!raw) return '';
@@ -30,7 +32,7 @@ export function getDefaultWsUrl() {
     const q = new URLSearchParams(window.location.search).get('ws');
     if (q) return normalizeWsUrl(q);
     try {
-      const saved = window.localStorage.getItem('gp_ws_url');
+      const saved = window.localStorage.getItem('gp_ws_url_v2');
       if (saved) return normalizeWsUrl(saved);
     } catch {
       // ignore storage restrictions
@@ -39,16 +41,7 @@ export function getDefaultWsUrl() {
   const envUrl = import.meta?.env?.VITE_WS_URL;
   if (envUrl) return normalizeWsUrl(envUrl);
 
-  if (typeof window !== 'undefined') {
-    const port = window.location.port;
-    const isLocalVite = port === '5173' || port === '4173';
-    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    if (isLocalVite) {
-      return `${proto}//${window.location.host}/ws`;
-    }
-    return `${proto}//${window.location.hostname}:3001/ws`;
-  }
-  return 'ws://localhost:3001/ws';
+  return DEFAULT_LIVE_WS_URL;
 }
 
 export class SocketClient {
@@ -63,6 +56,7 @@ export class SocketClient {
     this.clockOffsetMs = 0;
     this._listeners = new Map();
     this._pingTimer = null;
+    this._retryTimer = null;
     this._manualClose = false;
   }
 
@@ -105,23 +99,41 @@ export class SocketClient {
     if (!normalized) return this.url;
     this.url = normalized;
     try {
-      window.localStorage.setItem('gp_ws_url', normalized);
+      window.localStorage.setItem('gp_ws_url_v2', normalized);
     } catch {
       // ignore
     }
     return normalized;
   }
 
-  connect(overrideUrl = null) {
+  _warmUpHttpHealth() {
+    if (typeof fetch !== 'function' || !this.url) return;
+    try {
+      const u = new URL(this.url);
+      u.protocol = u.protocol === 'wss:' ? 'https:' : 'http:';
+      u.pathname = '/health';
+      u.search = '';
+      fetch(u.toString(), { mode: 'cors', cache: 'no-store' }).catch(() => {});
+    } catch {
+      // ignore invalid URL
+    }
+  }
+
+  connect(overrideUrl = null, attempt = 0) {
     if (overrideUrl) this.setServerUrl(overrideUrl);
     if (!this.url) this.url = getDefaultWsUrl();
 
     this.disconnect();
     this._manualClose = false;
     this.status = 'connecting';
-    this._emit('status', { status: this.status, url: this.url });
+    this._emit('status', { status: this.status, url: this.url, waking: attempt > 0, attempt });
+
+    if (attempt === 0 && this.url.startsWith('wss://')) {
+      this._warmUpHttpHealth();
+    }
 
     let sock;
+    let openedOnce = false;
     try {
       sock = new WebSocket(this.url);
     } catch (err) {
@@ -134,8 +146,9 @@ export class SocketClient {
 
     sock.addEventListener('open', () => {
       if (this.ws !== sock) return;
+      openedOnce = true;
       this.status = 'connected';
-      this._emit('status', { status: 'connected', url: this.url });
+      this._emit('status', { status: 'connected', url: this.url, waking: false, attempt: 0 });
       this._startPingLoop();
       this.send('list_rooms');
     });
@@ -186,6 +199,8 @@ export class SocketClient {
 
     sock.addEventListener('error', () => {
       if (this.ws !== sock) return;
+      // Suppress transient error flash while auto-retrying cold Render wakeup
+      if (!openedOnce && !this._manualClose && attempt < 4) return;
       this.status = 'error';
       this._emit('status', { status: 'error', url: this.url });
     });
@@ -196,6 +211,17 @@ export class SocketClient {
       this.ws = null;
       this.playerId = null;
       this.room = null;
+      if (!openedOnce && !this._manualClose && attempt < 4) {
+        this.status = 'connecting';
+        this._emit('status', { status: 'connecting', url: this.url, waking: true, attempt: attempt + 1 });
+        this._retryTimer = setTimeout(() => {
+          this._retryTimer = null;
+          if (!this._manualClose) {
+            this.connect(null, attempt + 1);
+          }
+        }, 2500);
+        return;
+      }
       this.status = this._manualClose ? 'disconnected' : 'error';
       this._emit('status', { status: this.status, url: this.url });
       this._emit('room_state', null);
@@ -205,6 +231,10 @@ export class SocketClient {
   disconnect() {
     this._manualClose = true;
     this._stopPingLoop();
+    if (this._retryTimer) {
+      clearTimeout(this._retryTimer);
+      this._retryTimer = null;
+    }
     if (this.ws) {
       try {
         this.ws.close();

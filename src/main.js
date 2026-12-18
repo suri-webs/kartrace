@@ -15,7 +15,7 @@ import { CameraRig } from './game/CameraRig.js';
 import { WeaponSystem } from './game/WeaponSystem.js';
 import { populateMenuThumbnails } from './game/ThumbnailStudio.js';
 import { HUD, formatTime } from './ui/HUD.js';
-import { SocketClient } from './net/SocketClient.js';
+import { SocketClient, DEFAULT_LIVE_WS_URL } from './net/SocketClient.js';
 import { RemoteRacer } from './game/RemoteRacer.js';
 
 const canvas = document.getElementById('game-canvas');
@@ -333,7 +333,7 @@ function escapeHtml(str) {
     .replace(/"/g, '&quot;');
 }
 
-function renderMpStatus(status) {
+function renderMpStatus(status, extra = null) {
   if (!elMpStatusDot || !elMpStatusText) return;
   elMpStatusDot.classList.remove('connected', 'connecting', 'error');
   if (status === 'connected') {
@@ -341,7 +341,7 @@ function renderMpStatus(status) {
     elMpStatusText.textContent = socketClient.rttMs > 0 ? `ONLINE ${socketClient.rttMs}MS` : 'ONLINE';
   } else if (status === 'connecting') {
     elMpStatusDot.classList.add('connecting');
-    elMpStatusText.textContent = 'CONNECTING...';
+    elMpStatusText.textContent = extra?.waking ? 'WAKING SERVER...' : 'CONNECTING...';
   } else if (status === 'error') {
     elMpStatusDot.classList.add('error');
     elMpStatusText.textContent = 'SERVER UNREACHABLE';
@@ -460,7 +460,8 @@ function setNetMode(nextMode) {
       elMpServerUrl.value = socketClient.url;
     }
     if (socketClient.status === 'disconnected' || socketClient.status === 'error') {
-      socketClient.connect(elMpServerUrl?.value?.trim() || null);
+      const typed = elMpServerUrl?.value?.trim();
+      socketClient.connect(typed && typed !== socketClient.url ? typed : null);
     } else if (socketClient.isConnected) {
       socketClient.send('list_rooms');
     }
@@ -972,10 +973,11 @@ if (elMpConnectBtn) {
     showMpError('');
     const nextUrl = elMpServerUrl?.value?.trim();
     if (!nextUrl) {
-      showMpError('Enter a WebSocket server URL (e.g. wss://your-app.onrender.com/ws).');
+      showMpError('Enter a WebSocket server URL (e.g. wss://kartrace-backend.onrender.com/ws).');
       return;
     }
     socketClient.connect(nextUrl);
+    if (elMpServerUrl) elMpServerUrl.value = socketClient.url;
   });
 }
 if (elMpServerUrl) {
@@ -1004,7 +1006,8 @@ function triggerCreateRoom() {
   showMpError('');
   if (!socketClient.isConnected) {
     pendingMpAction = { type: 'create' };
-    socketClient.connect(elMpServerUrl?.value?.trim() || null);
+    const typed = elMpServerUrl?.value?.trim();
+    socketClient.connect(typed && typed !== socketClient.url ? typed : null);
     return;
   }
   socketClient.send('create_room', {
@@ -1026,7 +1029,8 @@ function triggerJoinRoom(rawCode) {
   }
   if (!socketClient.isConnected) {
     pendingMpAction = { type: 'join', code };
-    socketClient.connect(elMpServerUrl?.value?.trim() || null);
+    const typed = elMpServerUrl?.value?.trim();
+    socketClient.connect(typed && typed !== socketClient.url ? typed : null);
     return;
   }
   socketClient.send('join_room', {
@@ -1045,7 +1049,8 @@ elMpJoinCode?.addEventListener('keydown', (e) => {
 elMpRefreshBtn?.addEventListener('click', () => {
   showMpError('');
   if (!socketClient.isConnected) {
-    socketClient.connect(elMpServerUrl?.value?.trim() || null);
+    const typed = elMpServerUrl?.value?.trim();
+    socketClient.connect(typed && typed !== socketClient.url ? typed : null);
   } else {
     socketClient.send('list_rooms');
   }
@@ -1073,7 +1078,7 @@ elMpCopyBtn?.addEventListener('click', async () => {
   if (!code) return;
   const inviteUrl = new URL(window.location.href);
   inviteUrl.searchParams.set('room', code);
-  if (socketClient.url && !socketClient.url.includes(window.location.host)) {
+  if (socketClient.url && socketClient.url !== DEFAULT_LIVE_WS_URL) {
     inviteUrl.searchParams.set('ws', socketClient.url);
   }
   try {
@@ -1089,8 +1094,8 @@ elMpCopyBtn?.addEventListener('click', async () => {
 });
 
 // Socket Event Subscriptions
-socketClient.on('status', ({ status }) => {
-  renderMpStatus(status);
+socketClient.on('status', ({ status, waking }) => {
+  renderMpStatus(status, { waking });
   if (status !== 'connected') {
     renderRoomList([]);
     renderRoomLobby(null);
