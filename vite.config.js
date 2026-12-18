@@ -1,6 +1,7 @@
 import { defineConfig } from 'vite';
 import fs from 'fs';
 import path from 'path';
+import { attachWebSocketServer } from './server/multiplayerServer.js';
 
 function serveRootAssets() {
   const assetFiles = new Set([
@@ -33,7 +34,13 @@ function serveRootAssets() {
     '/ui-map-city.jpg',
     '/ui-map-lowpoly.jpg',
     '/ui-map-hd.jpg',
-    '/ui-map-njxz.jpg'
+    '/ui-map-njxz.jpg',
+    '/ui-car-ae86.png',
+    '/ui-car-180sx.png',
+    '/ui-car-fennec.png',
+    '/ui-car-quadra.png',
+    '/ui-car-ferrari.png',
+    '/ui-car-abarth.png'
   ]);
   const attachMiddleware = (middlewares) => {
     middlewares.use((req, res, next) => {
@@ -61,9 +68,15 @@ function serveRootAssets() {
     name: 'serve-root-glb-assets',
     configureServer(server) {
       attachMiddleware(server.middlewares);
+      if (server.httpServer) {
+        attachWebSocketServer(server.httpServer, { path: '/ws' });
+      }
     },
     configurePreviewServer(server) {
       attachMiddleware(server.middlewares);
+      if (server.httpServer) {
+        attachWebSocketServer(server.httpServer, { path: '/ws' });
+      }
     },
     writeBundle(options) {
       const outDir = path.resolve(process.cwd(), options.dir || 'dist');

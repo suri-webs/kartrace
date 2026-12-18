@@ -571,6 +571,79 @@ export class WeaponSystem {
     this._beamCoreGeo.rotateX(Math.PI / 2);
     this._beamCoreGeo.translate(0, 0, 0.5);
     this._onExplosion = null;
+    this._mp = {
+      enabled: false,
+      localPlayerId: 'player',
+      onLootboxClaim: null,
+      onWeaponFire: null,
+      onWeaponHit: null
+    };
+  }
+
+  setMultiplayerCallbacks(opts = null) {
+    if (!opts || !opts.enabled) {
+      this._mp.enabled = false;
+      this._mp.localPlayerId = 'player';
+      this._mp.onLootboxClaim = null;
+      this._mp.onWeaponFire = null;
+      this._mp.onWeaponHit = null;
+      return;
+    }
+    this._mp.enabled = true;
+    this._mp.localPlayerId = opts.localPlayerId || 'player';
+    this._mp.onLootboxClaim = opts.onLootboxClaim || null;
+    this._mp.onWeaponFire = opts.onWeaponFire || null;
+    this._mp.onWeaponHit = opts.onWeaponHit || null;
+  }
+
+  getWeaponDefById(id) {
+    return WEAPON_DEFS.find((w) => w.id === id) || WEAPON_DEFS[0];
+  }
+
+  applyRemoteLootboxClaim(zoneIdx, ownerId, weaponId, ownerCar = null) {
+    const lb = this.lootboxes.find((box) => box.zoneIdx === zoneIdx);
+    const isBot = typeof ownerId === 'string' && ownerId.startsWith('bot_');
+    if (lb) {
+      if (isBot) {
+        lb.claimedByAi.add(ownerId);
+      } else {
+        lb.active = false;
+        lb.container.visible = false;
+      }
+    }
+    if (ownerId === this._mp.localPlayerId) return;
+    if (ownerCar) {
+      const def = this.getWeaponDefById(weaponId);
+      const bwState = this._buildWeaponState(def, ownerCar, zoneIdx);
+      this.aiWeapons.set(ownerId, bwState);
+    }
+  }
+
+  spawnRemoteShot({ ownerId, ownerName, ownerCar, weaponId, origin, dir, ownerVel = null, targetPos = null }) {
+    if (!origin || !dir) return;
+    const def = this.getWeaponDefById(weaponId);
+    let bw = this.aiWeapons.get(ownerId);
+    if (!bw && ownerCar) {
+      bw = this._buildWeaponState(def, ownerCar, 0);
+      this.aiWeapons.set(ownerId, bw);
+    }
+    const stateObj = bw || { def, ammo: 1, cooldown: 0, fireAnimPlaying: false, animAge: 0, pendingClearTimer: 0 };
+    const origVec = this._tmpOrigin.set(origin[0], origin[1], origin[2]);
+    const dirVec = this._tmpDir.set(dir[0], dir[1], dir[2]).normalize();
+    const velVec = ownerVel ? new THREE.Vector3(ownerVel[0], ownerVel[1], ownerVel[2]) : null;
+    const dist = targetPos ? origVec.distanceTo(targetPos) : 0;
+    this._launchShot({
+      stateObj,
+      ownerId,
+      ownerName: ownerName || 'Racer',
+      ownerCar,
+      origin: origVec,
+      dir: dirVec,
+      forwardSpeed: velVec ? velVec.length() : 20,
+      ownerVel: velVec,
+      bestTargetDist: dist,
+      isRemoteProj: true
+    });
   }
 
   warmUpShaders(renderer, camera) {
@@ -998,7 +1071,7 @@ export class WeaponSystem {
     return def;
   }
 
-  _launchShot({ stateObj, ownerId, ownerName, ownerCar, origin, dir, forwardSpeed, ownerVel = null, bestTargetDist }) {
+  _launchShot({ stateObj, ownerId, ownerName, ownerCar, origin, dir, forwardSpeed, ownerVel = null, bestTargetDist, isRemoteProj = false }) {
     const def = stateObj.def;
     stateObj.ammo -= 1;
     stateObj.cooldown = def.cooldown;
@@ -1127,6 +1200,7 @@ export class WeaponSystem {
       def,
       ownerId,
       ownerName,
+      isRemoteProj,
       mesh: projMesh,
       pos: spawnPos,
       vel: dir.clone().multiplyScalar(totalSpeed),
@@ -1290,21 +1364,33 @@ export class WeaponSystem {
     }
 
     const carFwdSpeed = Math.max(0, playerPhysics.velocity.x * fx + playerPhysics.velocity.z * fz);
+    const localOwnerId = this._mp.enabled ? this._mp.localPlayerId : 'player';
+    if (this._mp.enabled && this._mp.onWeaponFire) {
+      this._mp.onWeaponFire({
+        ownerId: localOwnerId,
+        weaponId: def.id,
+        origin: [this._tmpOrigin.x, this._tmpOrigin.y, this._tmpOrigin.z],
+        dir: [this._tmpDir.x, this._tmpDir.y, this._tmpDir.z],
+        ownerVel: [playerPhysics.velocity.x, playerPhysics.velocity.y, playerPhysics.velocity.z],
+        targetId: bestAi ? bestAi.id : null
+      });
+    }
     this._launchShot({
       stateObj: this.equipped,
-      ownerId: 'player',
+      ownerId: localOwnerId,
       ownerName: 'PLAYER',
       ownerCar: playerCar,
       origin: this._tmpOrigin,
       dir: this._tmpDir,
       forwardSpeed: carFwdSpeed,
       ownerVel: playerPhysics.velocity,
-      bestTargetDist: bestAi ? bestScore : 0
+      bestTargetDist: bestAi ? bestScore : 0,
+      isRemoteProj: false
     });
     return true;
   }
 
-  _fireBotWeapon(ai, bw, targetPos, targetDist) {
+  _fireBotWeapon(ai, bw, targetPos, targetDist, targetId = null) {
     if (ai.car?.getWeaponMuzzleWorldPos) {
       ai.car.getWeaponMuzzleWorldPos(this._tmpOrigin);
     } else {
@@ -1316,6 +1402,18 @@ export class WeaponSystem {
       targetPos.z - this._tmpOrigin.z
     ).normalize();
 
+    if (this._mp.enabled && this._mp.onWeaponFire) {
+      this._mp.onWeaponFire({
+        ownerId: ai.id,
+        ownerName: ai.name,
+        weaponId: bw.def.id,
+        origin: [this._tmpOrigin.x, this._tmpOrigin.y, this._tmpOrigin.z],
+        dir: [this._tmpDir.x, this._tmpDir.y, this._tmpDir.z],
+        ownerVel: ai.velocity ? [ai.velocity.x, ai.velocity.y, ai.velocity.z] : [0, 0, 0],
+        targetId
+      });
+    }
+
     this._launchShot({
       stateObj: bw,
       ownerId: ai.id,
@@ -1325,7 +1423,8 @@ export class WeaponSystem {
       dir: this._tmpDir,
       forwardSpeed: ai.speed || 0,
       ownerVel: ai.velocity || null,
-      bestTargetDist: targetDist
+      bestTargetDist: targetDist,
+      isRemoteProj: false
     });
   }
 
@@ -1685,17 +1784,19 @@ export class WeaponSystem {
       if (onHitBanner) onHitBanner('AMMO EMPTY — GRAB ANOTHER ? BOX', 1.6);
     });
 
-    // Step bot weapons & AI firing logic
+    // Step bot weapons & AI firing logic (skip remote human players — they fire over socket)
     for (const ai of aiCars) {
       const bw = this.aiWeapons.get(ai.id);
       if (!bw) continue;
       this._stepWeaponAnimation(bw, dt, ai.car, () => {
         this.aiWeapons.delete(ai.id);
       });
+      if (ai.isRemote) continue;
       if (bw.ammo > 0 && bw.cooldown <= 0 && !this._isRacerDowned(ai)) {
         const afx = Math.sin(ai.yaw);
         const afz = Math.cos(ai.yaw);
         let bestPos = null;
+        let bestTargetId = null;
         let bestDist = 48;
 
         // Check player car as valid bot target
@@ -1711,10 +1812,11 @@ export class WeaponSystem {
           if (align > 0.965) {
             bestDist = pDist;
             bestPos = playerPhysics.position;
+            bestTargetId = this._mp.enabled ? this._mp.localPlayerId : 'player';
           }
         }
 
-        // Also check other active AI cars ahead
+        // Also check other active rival cars ahead
         for (const other of aiCars) {
           if (other === ai || other.destroyed || other.frozen || other.finished) continue;
           this._toTarget.set(
@@ -1729,12 +1831,13 @@ export class WeaponSystem {
             if (align > 0.965) {
               bestDist = d;
               bestPos = other.position;
+              bestTargetId = other.id;
             }
           }
         }
 
         if (bestPos) {
-          this._fireBotWeapon(ai, bw, bestPos, bestDist);
+          this._fireBotWeapon(ai, bw, bestPos, bestDist, bestTargetId);
         }
       }
     }
@@ -1763,6 +1866,9 @@ export class WeaponSystem {
             lb.container.visible = false;
 
             const picked = this._equipRandomWeapon(playerCar);
+            if (this._mp.enabled && this._mp.onLootboxClaim) {
+              this._mp.onLootboxClaim(lb.zoneIdx, this._mp.localPlayerId, picked.id);
+            }
             if (this.audio?.playPickup) this.audio.playPickup();
             this.particles?.emit(lb.pos, 0xfacc15, 16, 4.8, {
               scaleStart: 0.25,
@@ -1781,16 +1887,20 @@ export class WeaponSystem {
         }
       }
 
-      // AI bots also grab a weapon when passing a box zone they haven't claimed yet
+      // AI bots (locally simulated only, never remote players) also grab weapons
       for (const ai of aiCars) {
-        if (ai.destroyed || ai.frozen || ai.finished) continue;
+        if (ai.isRemote || ai.destroyed || ai.frozen || ai.finished) continue;
         if (this.aiWeapons.has(ai.id) || lb.claimedByAi.has(ai.id)) continue;
         const ad2 = (ai.position.x - lb.pos.x) ** 2 + (ai.position.z - lb.pos.z) ** 2;
         if (ad2 < 3.4 * 3.4 && Math.abs(ai.position.y - lb.pos.y) < 3.5) {
           lb.claimedByAi.add(ai.id);
-          const aiDef = WEAPON_DEFS[(ai.id + lb.zoneIdx) % WEAPON_DEFS.length];
-          const bwState = this._buildWeaponState(aiDef, ai.car, ai.id + lb.zoneIdx);
+          const seedNum = typeof ai.id === 'number' ? ai.id : parseInt(String(ai.id).replace(/\D/g, ''), 10) || 1;
+          const aiDef = WEAPON_DEFS[(seedNum + lb.zoneIdx) % WEAPON_DEFS.length];
+          const bwState = this._buildWeaponState(aiDef, ai.car, seedNum + lb.zoneIdx);
           this.aiWeapons.set(ai.id, bwState);
+          if (this._mp.enabled && this._mp.onLootboxClaim) {
+            this._mp.onLootboxClaim(lb.zoneIdx, ai.id, aiDef.id);
+          }
         }
       }
     }
@@ -1862,9 +1972,10 @@ export class WeaponSystem {
         });
       }
 
-      // Check Player hit (for projectiles fired by AI bots)
+      // Check Player hit (for locally-simulated AI bot projectiles only; remote player hits are delivered via weapon_hit)
       const hr2 = p.def.hitRadius * p.def.hitRadius;
-      if (p.ownerId !== 'player') {
+      const myOwnerId = this._mp.enabled ? this._mp.localPlayerId : 'player';
+      if (!p.isRemoteProj && p.ownerId !== myOwnerId) {
         const pdx = p.pos.x - playerPhysics.position.x;
         const pdy = p.pos.y - (playerPhysics.position.y + 0.75);
         const pdz = p.pos.z - playerPhysics.position.z;
@@ -1874,13 +1985,13 @@ export class WeaponSystem {
           }
           if (p.def.id === 'snowball' && playerCar?.setFrozen) {
             playerCar.setFrozen(true);
-            if (onHitBanner) onHitBanner(`❄️ FROZEN BY ${p.ownerName.toUpperCase()}!`, 2.0);
+            if (onHitBanner) onHitBanner(`FROZEN BY ${p.ownerName.toUpperCase()}!`, 2.0);
           } else {
             if (playerCar?.setWrecked) {
               playerCar.setWrecked(true, this.particles, p.vel, playerPhysics.position.y);
             }
             if (onHitBanner) {
-              onHitBanner(`💥 HIT BY ${p.ownerName.toUpperCase()}!`, 2.0);
+              onHitBanner(`HIT BY ${p.ownerName.toUpperCase()}!`, 2.0);
             }
           }
           this._spawnExplosion(playerPhysics.position, p.def, true);
@@ -1890,7 +2001,7 @@ export class WeaponSystem {
         }
       }
 
-      // Check rival AI cars (excluding the shooter itself)
+      // Check rival AI / remote cars (excluding the shooter itself)
       let hitCar = null;
       for (const ai of aiCars) {
         if (ai.id === p.ownerId || ai.destroyed || ai.finished) continue;
@@ -1904,32 +2015,55 @@ export class WeaponSystem {
       }
 
       if (hitCar) {
-        let hitOk = false;
-        if (p.def.id === 'snowball' && hitCar.freeze) {
-          hitOk = hitCar.freeze(4.5);
-          this._spawnExplosion(hitCar.position, p.def, true);
-          if (hitOk) {
-            if (p.ownerId === 'player') this.kills++;
-            if (onHitBanner) onHitBanner(`❄️ ${hitCar.name.toUpperCase()} FROZEN!`, 2.0);
-          }
-        } else {
-          hitOk = hitCar.destroy(p.vel.x, p.vel.z, p.def.id);
-          if (hitOk && hitCar.car?.setWrecked) {
-            hitCar.car.setWrecked(true, this.particles, p.vel, hitCar.position.y);
-          }
-          this._spawnExplosion(hitCar.position, p.def, true);
-          // Point-blank blast wave also blasts the player if they detonate right next to their own car
-          const dPlayer = hitCar.position.distanceTo(playerPhysics.position);
-          if (dPlayer < 4.5 && playerPhysics.applyWeaponHit) {
-            playerPhysics.applyWeaponHit(playerPhysics.position.x - hitCar.position.x, playerPhysics.position.z - hitCar.position.z, p.def.id);
-            if (playerCar?.setWrecked) {
-              playerCar.setWrecked(true, this.particles, playerPhysics.velocity, playerPhysics.position.y);
+        if (!p.isRemoteProj) {
+          let hitOk = false;
+          if (p.def.id === 'snowball' && hitCar.freeze) {
+            hitOk = hitCar.freeze(4.5);
+            this._spawnExplosion(hitCar.position, p.def, true);
+            if (hitOk) {
+              if (p.ownerId === myOwnerId) this.kills++;
+              if (this._mp.enabled && hitCar.isRemote && this._mp.onWeaponHit) {
+                this._mp.onWeaponHit({
+                  shooterId: p.ownerId,
+                  targetId: hitCar.id,
+                  weaponId: p.def.id,
+                  dirX: p.vel.x,
+                  dirZ: p.vel.z
+                });
+              }
+              if (onHitBanner) onHitBanner(`${hitCar.name.toUpperCase()} FROZEN!`, 2.0);
+            }
+          } else {
+            hitOk = hitCar.destroy(p.vel.x, p.vel.z, p.def.id);
+            if (hitOk && hitCar.car?.setWrecked) {
+              hitCar.car.setWrecked(true, this.particles, p.vel, hitCar.position.y);
+            }
+            this._spawnExplosion(hitCar.position, p.def, true);
+            // Point-blank blast wave also blasts the player if they detonate right next to their own car
+            const dPlayer = hitCar.position.distanceTo(playerPhysics.position);
+            if (dPlayer < 4.5 && playerPhysics.applyWeaponHit) {
+              playerPhysics.applyWeaponHit(playerPhysics.position.x - hitCar.position.x, playerPhysics.position.z - hitCar.position.z, p.def.id);
+              if (playerCar?.setWrecked) {
+                playerCar.setWrecked(true, this.particles, playerPhysics.velocity, playerPhysics.position.y);
+              }
+            }
+            if (hitOk) {
+              if (p.ownerId === myOwnerId) this.kills++;
+              if (this._mp.enabled && hitCar.isRemote && this._mp.onWeaponHit) {
+                this._mp.onWeaponHit({
+                  shooterId: p.ownerId,
+                  targetId: hitCar.id,
+                  weaponId: p.def.id,
+                  dirX: p.vel.x,
+                  dirZ: p.vel.z
+                });
+              }
+              if (onHitBanner) onHitBanner(`${hitCar.name.toUpperCase()} DESTROYED!`, 2.0);
             }
           }
-          if (hitOk) {
-            if (p.ownerId === 'player') this.kills++;
-            if (onHitBanner) onHitBanner(`💥 ${hitCar.name.toUpperCase()} DESTROYED!`, 2.0);
-          }
+        } else {
+          // Remote visual projectile reached a car cleanly: play visual impact only
+          this._spawnExplosion(hitCar.position, p.def, true);
         }
         this.scene.remove(p.mesh);
         this.projectiles.splice(i, 1);

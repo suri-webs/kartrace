@@ -280,10 +280,10 @@ export function populateMenuThumbnails(renderer, envTex) {
 
   // 1. Track map preview thumbnails now use generated 3D cartoon artwork (/ui-map-*.jpg)
 
-  // 2. Vehicle preview thumbnails
+  // 2. Vehicle preview thumbnails (skip cards that already have custom generated PNGs)
   for (const meta of CAR_CATALOG) {
     const imgEl = document.querySelector(`#car-select button[data-val="${meta.id}"] img`);
-    if (imgEl && !imgEl.dataset.rendered) {
+    if (imgEl && !imgEl.dataset.rendered && !imgEl.getAttribute('src')) {
       const url = renderCarThumb(renderer, envTex, meta, { transparentBg: true, width: 240, height: 136 });
       if (url) {
         imgEl.src = url;

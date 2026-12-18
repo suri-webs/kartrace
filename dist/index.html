@@ -307,8 +307,8 @@
       cursor: pointer;
     }
   </style>
-  <script type="module" crossorigin src="/assets/index-BtKLPZr7.js"></script>
-  <link rel="stylesheet" crossorigin href="/assets/index-75C_puNW.css">
+  <script type="module" crossorigin src="/assets/index-Dy6N_WZx.js"></script>
+  <link rel="stylesheet" crossorigin href="/assets/index-0HAL-Yrv.css">
 </head>
 
 <body>
@@ -362,6 +362,10 @@
         <div class="badge-row">
           <span class="badge accent"><img class="badge-flag-img" src="/assets/ui-flag-icon-DoAjagDH.png" alt="" /> GRAND PRIX CIRCUIT</span>
           <span class="badge">CARTOON GP</span>
+        </div>
+        <div class="net-mode-switch" id="net-mode-switch">
+          <button type="button" data-val="solo" class="active">SOLO</button>
+          <button type="button" data-val="multi">MULTIPLAYER</button>
         </div>
       </div>
 
@@ -433,32 +437,32 @@
             <div class="card-carousel car-carousel" id="car-select">
               <button data-val="cartoon_sports" class="thumb-card car-card active">
                 <span class="check-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>
-                <img class="car-thumb" alt="AE86 Levin GT" />
+                <img class="car-thumb" src="/assets/ui-car-ae86-DhAHioIo.png" alt="AE86 Levin GT" />
                 <span class="card-caption">AE86 Levin GT</span>
               </button>
               <button data-val="awesome_jdm" class="thumb-card car-card">
                 <span class="check-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>
-                <img class="car-thumb" alt="Nissan 180SX" />
+                <img class="car-thumb" src="/assets/ui-car-180sx-DPHpXW5U.png" alt="Nissan 180SX" />
                 <span class="card-caption">Nissan 180SX</span>
               </button>
               <button data-val="fennec" class="thumb-card car-card">
                 <span class="check-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>
-                <img class="car-thumb" alt="Fennec GT" />
+                <img class="car-thumb" src="/assets/ui-car-fennec-BSp-mrOm.png" alt="Fennec GT" />
                 <span class="card-caption">Fennec GT</span>
               </button>
               <button data-val="cyberpunk" class="thumb-card car-card">
                 <span class="check-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>
-                <img class="car-thumb" alt="Quadra Turbo-R" />
+                <img class="car-thumb" src="/assets/ui-car-quadra-DJ5c9sJH.png" alt="Quadra Turbo-R" />
                 <span class="card-caption">Quadra Turbo-R</span>
               </button>
               <button data-val="modern_sports" class="thumb-card car-card">
                 <span class="check-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>
-                <img class="car-thumb" alt="Ferrari 488 GTB" />
+                <img class="car-thumb" src="/assets/ui-car-ferrari-DnEx8LQu.png" alt="Ferrari 488 GTB" />
                 <span class="card-caption">Ferrari 488 GTB</span>
               </button>
               <button data-val="cartoon_racer" class="thumb-card car-card">
                 <span class="check-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>
-                <img class="car-thumb" alt="Abarth 595 Corsa" />
+                <img class="car-thumb" src="/assets/ui-car-abarth-s8pd_0jz.png" alt="Abarth 595 Corsa" />
                 <span class="card-caption">Abarth 595 Corsa</span>
               </button>
             </div>
@@ -487,6 +491,76 @@
           </div>
         </div>
       </div>
+    </div>
+
+    <!-- Floating Right Online Multiplayer Lobby Card (shown when MULTIPLAYER selected) -->
+    <div id="mp-lobby-card" class="mp-lobby-card arcade-panel hidden">
+      <div class="mp-header">
+        <div class="mp-title-wrap">
+          <span id="mp-status-dot" class="mp-dot"></span>
+          <span class="mp-title">ONLINE MULTIPLAYER</span>
+        </div>
+        <span id="mp-status-text" class="mp-status-pill">OFFLINE</span>
+      </div>
+
+      <div class="mp-field-row">
+        <label for="mp-server-url">Socket Server URL (Render / Local)</label>
+        <div class="mp-input-group">
+          <input id="mp-server-url" class="mp-input" type="text" placeholder="wss://your-app.onrender.com/ws" />
+          <button id="mp-connect-btn" class="mp-mini-btn" type="button">CONNECT</button>
+        </div>
+      </div>
+
+      <div class="mp-field-row">
+        <label for="mp-player-name">Your Racer Name</label>
+        <input id="mp-player-name" class="mp-input" type="text" maxlength="18" placeholder="RACER-01" />
+      </div>
+
+      <div id="mp-pre-room">
+        <div class="mp-action-split">
+          <button id="mp-create-btn" class="mp-btn-orange" type="button">CREATE ROOM</button>
+          <div class="mp-join-box">
+            <input id="mp-join-code" class="mp-input mp-code-input" type="text" maxlength="6" placeholder="CODE" />
+            <button id="mp-join-btn" class="mp-mini-btn" type="button">JOIN</button>
+          </div>
+        </div>
+
+        <div class="mp-rooms-wrap">
+          <div class="mp-subhead">
+            <span>OPEN ROOMS</span>
+            <button id="mp-refresh-btn" class="mp-link-btn" type="button">REFRESH</button>
+          </div>
+          <div id="mp-rooms-list" class="mp-rooms-list">
+            <div class="mp-empty">Connect to view active rooms...</div>
+          </div>
+        </div>
+      </div>
+
+      <div id="mp-in-room" class="hidden">
+        <div class="mp-room-banner">
+          <div>
+            <div class="mp-room-label">ROOM CODE</div>
+            <div id="mp-room-code" class="mp-room-code">----</div>
+          </div>
+          <div class="mp-room-actions">
+            <button id="mp-copy-btn" class="mp-mini-btn" type="button">COPY LINK</button>
+            <button id="mp-leave-btn" class="mp-mini-btn mp-danger" type="button">LEAVE</button>
+          </div>
+        </div>
+
+        <div class="mp-subhead">
+          <span>RACERS IN LOBBY (<span id="mp-player-count">1</span>/4)</span>
+          <label id="mp-aifill-wrap" class="mp-checkbox-label">
+            <input id="mp-aifill-chk" type="checkbox" checked />
+            <span>AI Bots</span>
+          </label>
+        </div>
+        <div id="mp-roster-list" class="mp-roster-list"></div>
+
+        <button id="mp-ready-btn" class="mp-ready-btn hidden" type="button">READY TO RACE</button>
+      </div>
+
+      <div id="mp-error-msg" class="mp-error-msg hidden"></div>
     </div>
 
     <!-- Bottom-Center Window Start Session Button -->
@@ -599,6 +673,10 @@
         <span class="t-label">FPS</span>
         <span class="t-val" id="hud-fps">60</span>
       </div>
+      <div class="time-row small hidden" id="hud-ping-row">
+        <span class="t-label">PING</span>
+        <span class="t-val" id="hud-ping">0 ms</span>
+      </div>
     </div>
 
     <!-- Top-Right: Live Nürburgring GP Minimap & Action Buttons -->
@@ -694,7 +772,7 @@
       </div>
     </div>
   </div>
-
+
 </body>
 
 </html>

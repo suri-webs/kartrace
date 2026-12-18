@@ -15,6 +15,8 @@ import { CameraRig } from './game/CameraRig.js';
 import { WeaponSystem } from './game/WeaponSystem.js';
 import { populateMenuThumbnails } from './game/ThumbnailStudio.js';
 import { HUD, formatTime } from './ui/HUD.js';
+import { SocketClient } from './net/SocketClient.js';
+import { RemoteRacer } from './game/RemoteRacer.js';
 
 const canvas = document.getElementById('game-canvas');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
@@ -134,6 +136,19 @@ let state = 'loading'; // 'loading' | 'menu' | 'countdown' | 'racing' | 'paused'
 let countdownTimer = 0;
 let lastBeepStage = 0;
 
+// Multiplayer state & networking
+const socketClient = new SocketClient();
+let netMode = 'solo'; // 'solo' | 'multi'
+let isMultiplayerRace = false;
+let mpCountdownStartAt = 0;
+let mpRaceBots = [];
+let mpStateSendAccum = 0;
+let mpBotSendAccum = 0;
+let mpFinishSendAccum = 0;
+const remoteRacers = new Map();
+let pendingMpAction = null;
+let lastTelem = null;
+
 // Timing & Lap tracking
 let lap = 1;
 let lapStartTime = 0;
@@ -211,8 +226,259 @@ const elModalConfetti = document.getElementById('modal-confetti');
 const elModalTitle = document.getElementById('modal-title');
 const elModalBody = document.getElementById('modal-body');
 const elBtnResume = document.getElementById('btn-resume');
+const elBtnRestart = document.getElementById('btn-restart');
 const elBtnStart = document.getElementById('btn-start');
 const elBtnStartLabel = elBtnStart?.querySelector?.('.start-text') || elBtnStart;
+
+// Multiplayer Lobby DOM
+const elNetModeSwitch = document.getElementById('net-mode-switch');
+const elMpLobbyCard = document.getElementById('mp-lobby-card');
+const elMpStatusDot = document.getElementById('mp-status-dot');
+const elMpStatusText = document.getElementById('mp-status-text');
+const elMpServerUrl = document.getElementById('mp-server-url');
+const elMpConnectBtn = document.getElementById('mp-connect-btn');
+const elMpPlayerName = document.getElementById('mp-player-name');
+const elMpPreRoom = document.getElementById('mp-pre-room');
+const elMpCreateBtn = document.getElementById('mp-create-btn');
+const elMpJoinCode = document.getElementById('mp-join-code');
+const elMpJoinBtn = document.getElementById('mp-join-btn');
+const elMpRefreshBtn = document.getElementById('mp-refresh-btn');
+const elMpRoomsList = document.getElementById('mp-rooms-list');
+const elMpInRoom = document.getElementById('mp-in-room');
+const elMpRoomCode = document.getElementById('mp-room-code');
+const elMpCopyBtn = document.getElementById('mp-copy-btn');
+const elMpLeaveBtn = document.getElementById('mp-leave-btn');
+const elMpPlayerCount = document.getElementById('mp-player-count');
+const elMpAiFillWrap = document.getElementById('mp-aifill-wrap');
+const elMpAiFillChk = document.getElementById('mp-aifill-chk');
+const elMpRosterList = document.getElementById('mp-roster-list');
+const elMpReadyBtn = document.getElementById('mp-ready-btn');
+const elMpErrorMsg = document.getElementById('mp-error-msg');
+
+function getLocalPlayerName() {
+  const raw = String(elMpPlayerName?.value || '').trim().slice(0, 18);
+  if (raw) return raw;
+  try {
+    const saved = window.localStorage.getItem('gp_player_name');
+    if (saved) return saved.slice(0, 18);
+  } catch {
+    // ignore storage limits
+  }
+  const gen = `RACER-${Math.floor(100 + Math.random() * 899)}`;
+  try {
+    window.localStorage.setItem('gp_player_name', gen);
+  } catch {
+    // ignore
+  }
+  return gen;
+}
+
+function showMpError(msg = '') {
+  if (!elMpErrorMsg) return;
+  if (!msg) {
+    elMpErrorMsg.textContent = '';
+    elMpErrorMsg.classList.add('hidden');
+  } else {
+    elMpErrorMsg.textContent = msg;
+    elMpErrorMsg.classList.remove('hidden');
+  }
+}
+
+function updateStartButtonState() {
+  if (!elBtnStart || !elBtnStartLabel) return;
+  if (elBtnRestart) {
+    elBtnRestart.textContent = isMultiplayerRace
+      ? socketClient.isHost
+        ? 'RESTART MATCH'
+        : 'BACK TO LOBBY'
+      : 'RESTART RACE';
+  }
+  if (isSwitchingAsset) {
+    elBtnStart.disabled = true;
+    return;
+  }
+  if (netMode !== 'multi') {
+    elBtnStart.disabled = false;
+    elBtnStartLabel.textContent = 'START SESSION';
+    return;
+  }
+  if (!socketClient.isConnected || !socketClient.room) {
+    elBtnStart.disabled = true;
+    elBtnStartLabel.textContent = 'CREATE OR JOIN ROOM';
+    return;
+  }
+  if (socketClient.isHost) {
+    elBtnStart.disabled = false;
+    elBtnStartLabel.textContent = 'START MULTIPLAYER';
+  } else {
+    elBtnStart.disabled = false;
+    elBtnStartLabel.textContent = 'WAITING FOR HOST';
+  }
+}
+
+function syncSegmentedSelection(wrapId, targetVal) {
+  const wrap = document.getElementById(wrapId);
+  if (!wrap) return;
+  const targetStr = String(targetVal);
+  wrap.querySelectorAll('button').forEach((b) => {
+    b.classList.toggle('active', String(b.dataset.val) === targetStr);
+  });
+}
+
+function escapeHtml(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function renderMpStatus(status) {
+  if (!elMpStatusDot || !elMpStatusText) return;
+  elMpStatusDot.classList.remove('connected', 'connecting', 'error');
+  if (status === 'connected') {
+    elMpStatusDot.classList.add('connected');
+    elMpStatusText.textContent = socketClient.rttMs > 0 ? `ONLINE ${socketClient.rttMs}MS` : 'ONLINE';
+  } else if (status === 'connecting') {
+    elMpStatusDot.classList.add('connecting');
+    elMpStatusText.textContent = 'CONNECTING...';
+  } else if (status === 'error') {
+    elMpStatusDot.classList.add('error');
+    elMpStatusText.textContent = 'SERVER UNREACHABLE';
+  } else {
+    elMpStatusText.textContent = 'OFFLINE';
+  }
+  updateStartButtonState();
+}
+
+function renderRoomList(rooms = []) {
+  if (!elMpRoomsList) return;
+  if (!socketClient.isConnected) {
+    elMpRoomsList.innerHTML = '<div class="mp-empty">Connect to view active rooms...</div>';
+    return;
+  }
+  if (!rooms.length) {
+    elMpRoomsList.innerHTML = '<div class="mp-empty">No open rooms yet. Create one above.</div>';
+    return;
+  }
+  elMpRoomsList.innerHTML = rooms
+    .map((r) => {
+      const meta = getTrackMeta(r.trackId);
+      const trackLabel = meta?.name || r.trackId;
+      return `
+        <button type="button" class="mp-room-row" data-room-code="${escapeHtml(r.code)}">
+          <div>
+            <div class="mp-room-title">${escapeHtml(r.hostName)} — <span>${escapeHtml(r.code)}</span></div>
+            <div class="mp-room-meta">${escapeHtml(trackLabel)} | ${r.totalLaps} Laps</div>
+          </div>
+          <span class="mp-room-slots">${r.playerCount}/${r.maxPlayers} JOIN</span>
+        </button>
+      `;
+    })
+    .join('');
+}
+
+function renderRoomLobby(room) {
+  if (!elMpPreRoom || !elMpInRoom) return;
+  if (!room) {
+    elMpPreRoom.classList.remove('hidden');
+    elMpInRoom.classList.add('hidden');
+    updateStartButtonState();
+    return;
+  }
+  elMpPreRoom.classList.add('hidden');
+  elMpInRoom.classList.remove('hidden');
+  if (elMpRoomCode) elMpRoomCode.textContent = room.code;
+  if (elMpPlayerCount) elMpPlayerCount.textContent = String(room.players?.length || 1);
+
+  const isHost = socketClient.isHost;
+  if (elMpAiFillWrap) {
+    elMpAiFillWrap.classList.toggle('is-disabled', !isHost);
+  }
+  if (elMpAiFillChk) {
+    elMpAiFillChk.checked = Boolean(room.aiFill);
+    elMpAiFillChk.disabled = !isHost;
+  }
+
+  const me = room.players?.find((p) => p.id === socketClient.playerId);
+  if (elMpReadyBtn) {
+    elMpReadyBtn.classList.toggle('hidden', isHost);
+    elMpReadyBtn.classList.toggle('is-ready', Boolean(me?.ready));
+    elMpReadyBtn.textContent = me?.ready ? 'READY CHECKED' : 'READY TO RACE';
+  }
+
+  if (elMpRosterList && Array.isArray(room.players)) {
+    elMpRosterList.innerHTML = room.players
+      .map((p) => {
+        const colHex = '#' + new THREE.Color(p.color ?? 0x38bdf8).getHexString();
+        const isMe = p.id === socketClient.playerId;
+        const isRoomHost = p.id === room.hostId;
+        const carLabel = getCarMeta(p.carId)?.name || p.carId;
+        const statusTag = isRoomHost
+          ? '<span class="mp-badge mp-badge-host">HOST</span>'
+          : p.ready
+            ? '<span class="mp-badge mp-badge-ready">READY</span>'
+            : '<span class="mp-badge">WAIT</span>';
+        return `
+          <div class="mp-roster-row${isMe ? ' is-me' : ''}">
+            <span class="mp-color-dot" style="background:${colHex}"></span>
+            <div class="mp-roster-info">
+              <div class="mp-roster-name">${escapeHtml(p.name)}${isMe ? ' (YOU)' : ''}</div>
+              <div class="mp-roster-car">${escapeHtml(carLabel)}</div>
+            </div>
+            ${statusTag}
+          </div>
+        `;
+      })
+      .join('');
+  }
+  updateStartButtonState();
+}
+
+function sendLocalPlayerAppearance() {
+  if (netMode !== 'multi' || !socketClient.isConnected || !socketClient.room) return;
+  socketClient.send('update_player', {
+    name: getLocalPlayerName(),
+    carId: config.carId,
+    characterId: config.characterId
+  });
+}
+
+function setNetMode(nextMode) {
+  netMode = nextMode === 'multi' ? 'multi' : 'solo';
+  if (elNetModeSwitch) {
+    elNetModeSwitch.querySelectorAll('button').forEach((b) => {
+      b.classList.toggle('active', b.dataset.val === netMode);
+    });
+  }
+  if (netMode === 'multi') {
+    config.mode = 'race';
+    syncSegmentedSelection('mode-select', 'race');
+    document.getElementById('laps-group').style.display = 'block';
+    elMpLobbyCard?.classList.remove('hidden');
+    if (elMpServerUrl && !elMpServerUrl.value.trim()) {
+      elMpServerUrl.value = socketClient.url;
+    }
+    if (socketClient.status === 'disconnected' || socketClient.status === 'error') {
+      socketClient.connect(elMpServerUrl?.value?.trim() || null);
+    } else if (socketClient.isConnected) {
+      socketClient.send('list_rooms');
+    }
+  } else {
+    isMultiplayerRace = false;
+    pendingMpAction = null;
+    elMpLobbyCard?.classList.add('hidden');
+    showMpError('');
+    if (socketClient.room) {
+      socketClient.send('leave_room');
+    }
+  }
+  renderRoomLobby(socketClient.room);
+  updateStartButtonState();
+  if (state === 'menu' && playerPhysics) {
+    setupGridAndCars();
+  }
+}
 const elDrivePrompt = document.getElementById('drive-prompt');
 if (elDrivePrompt) {
   elDrivePrompt.addEventListener('click', (e) => {
@@ -253,9 +519,8 @@ async function switchTrack(trackId) {
   } catch (err) {
     console.error('Map switch failed:', err);
   } finally {
-    elBtnStart.disabled = false;
-    elBtnStartLabel.textContent = 'START SESSION';
     isSwitchingAsset = false;
+    updateStartButtonState();
   }
 }
 
@@ -281,6 +546,9 @@ async function switchCar(carId) {
       playerCar.root.position.copy(playerPhysics.position);
       playerCar.root.rotation.set(0, playerPhysics.yaw, 0);
     }
+    if (netMode === 'multi' && socketClient.room) {
+      sendLocalPlayerAppearance();
+    }
     const key = `car:${carId}`;
     if (!compiledAssetKeys.has(key)) {
       compiledAssetKeys.add(key);
@@ -289,9 +557,8 @@ async function switchCar(carId) {
   } catch (err) {
     console.error('Car switch failed:', err);
   } finally {
-    elBtnStart.disabled = false;
-    elBtnStartLabel.textContent = 'START SESSION';
     isSwitchingAsset = false;
+    updateStartButtonState();
   }
 }
 
@@ -306,6 +573,9 @@ async function switchCharacter(characterId) {
     playerGirl = createRacerGirlInstance({ carModel: playerCar, characterId, isPlayer: true });
     playerGirl?.setCockpitHidden?.(cameraRig.modeIdx === 3 && state !== 'menu');
     playerGirl?.setState({ dt: 0.016, mode: 'outside', walkProgress: 0, steerAngle: 0 });
+    if (netMode === 'multi' && socketClient.room) {
+      sendLocalPlayerAppearance();
+    }
     const key = `char:${characterId}`;
     if (!compiledAssetKeys.has(key)) {
       compiledAssetKeys.add(key);
@@ -314,9 +584,8 @@ async function switchCharacter(characterId) {
   } catch (err) {
     console.error('Character switch failed:', err);
   } finally {
-    elBtnStart.disabled = false;
-    elBtnStartLabel.textContent = 'START SESSION';
     isSwitchingAsset = false;
+    updateStartButtonState();
   }
 }
 
@@ -352,19 +621,37 @@ function bindSegmented(id, key, parseVal = (v) => v) {
   wrap.addEventListener('click', (e) => {
     const btn = e.target.closest('button');
     if (!btn || isSwitchingAsset) return;
+    const nextVal = parseVal(btn.dataset.val);
+
+    if (netMode === 'multi' && socketClient.room && (key === 'trackId' || key === 'totalLaps') && !socketClient.isHost) {
+      showMpError('Only the room host can change map or race distance.');
+      return;
+    }
+    if (netMode === 'multi' && key === 'mode' && nextVal !== 'race') {
+      showMpError('Online multiplayer runs in GP Race mode.');
+      return;
+    }
+
     wrap.querySelectorAll('button').forEach((b) => b.classList.remove('active'));
     btn.classList.add('active');
-    config[key] = parseVal(btn.dataset.val);
+    config[key] = nextVal;
     if (key === 'mode') {
       document.getElementById('laps-group').style.display = config.mode === 'race' ? 'block' : 'none';
     } else if (key === 'quality') {
       applyQuality();
     } else if (key === 'trackId') {
+      if (netMode === 'multi' && socketClient.room && socketClient.isHost) {
+        socketClient.send('update_room', { trackId: config.trackId });
+      }
       switchTrack(config.trackId);
     } else if (key === 'carId') {
       switchCar(config.carId);
     } else if (key === 'characterId') {
       switchCharacter(config.characterId);
+    } else if (key === 'totalLaps') {
+      if (netMode === 'multi' && socketClient.room && socketClient.isHost) {
+        socketClient.send('update_room', { totalLaps: config.totalLaps });
+      }
     }
   });
 }
@@ -482,6 +769,11 @@ canvas.addEventListener('pointerdown', (e) => {
 
 // Keyboard listeners
 window.addEventListener('keydown', (e) => {
+  const activeTag = document.activeElement?.tagName;
+  if (activeTag === 'INPUT' || activeTag === 'TEXTAREA') {
+    if (e.code === 'Escape') document.activeElement.blur();
+    return;
+  }
   if (e.repeat) return;
   switch (e.code) {
     case 'KeyW':
@@ -603,10 +895,45 @@ document.getElementById('btn-pause').addEventListener('click', () => {
 });
 
 document.getElementById('btn-start').addEventListener('click', () => {
-  if (!isSwitchingAsset) startSession();
+  if (isSwitchingAsset) return;
+  if (netMode === 'multi') {
+    showMpError('');
+    if (!socketClient.isConnected || !socketClient.room) {
+      showMpError('Create a room or join an existing room first.');
+      return;
+    }
+    if (!socketClient.isHost) {
+      const me = socketClient.room.players?.find((p) => p.id === socketClient.playerId);
+      socketClient.send('update_player', { ready: !me?.ready });
+      return;
+    }
+    if (elBtnStartLabel) elBtnStartLabel.textContent = 'STARTING RACE...';
+    socketClient.send('start_race');
+    return;
+  }
+  isMultiplayerRace = false;
+  startSession();
 });
 elBtnResume.addEventListener('click', resumeGame);
 document.getElementById('btn-restart').addEventListener('click', () => {
+  if (isMultiplayerRace) {
+    if (socketClient.isHost && socketClient.isConnected && socketClient.room) {
+      socketClient.send('start_race');
+    } else {
+      audio.setActive(false);
+      clearInputs();
+      clearCelebrationUI();
+      elModalOverlay.classList.add('hidden');
+      hud.hide();
+      elMenuOverlay.classList.remove('hidden');
+      isMultiplayerRace = false;
+      state = 'menu';
+      playerCar?.setCockpitView?.(false);
+      setupGridAndCars();
+      updateStartButtonState();
+    }
+    return;
+  }
   elModalOverlay.classList.add('hidden');
   startSession();
 });
@@ -616,10 +943,326 @@ document.getElementById('btn-mainmenu').addEventListener('click', () => {
   clearCelebrationUI();
   elModalOverlay.classList.add('hidden');
   hud.hide();
+  if (isMultiplayerRace) {
+    if (socketClient.isHost && socketClient.isConnected && socketClient.room) {
+      socketClient.send('return_lobby');
+    } else if (state !== 'finished' && socketClient.isConnected && socketClient.room) {
+      socketClient.send('leave_room');
+    }
+    isMultiplayerRace = false;
+  }
   elMenuOverlay.classList.remove('hidden');
   state = 'menu';
   playerCar?.setCockpitView?.(false);
   setupGridAndCars();
+  updateStartButtonState();
+});
+
+// Wire Multiplayer Mode & Lobby Card
+if (elNetModeSwitch) {
+  elNetModeSwitch.addEventListener('click', (e) => {
+    const btn = e.target.closest('button');
+    if (!btn) return;
+    setNetMode(btn.dataset.val);
+  });
+}
+
+if (elMpConnectBtn) {
+  elMpConnectBtn.addEventListener('click', () => {
+    showMpError('');
+    const nextUrl = elMpServerUrl?.value?.trim();
+    if (!nextUrl) {
+      showMpError('Enter a WebSocket server URL (e.g. wss://your-app.onrender.com/ws).');
+      return;
+    }
+    socketClient.connect(nextUrl);
+  });
+}
+if (elMpServerUrl) {
+  elMpServerUrl.addEventListener('keydown', (e) => {
+    if (e.code === 'Enter') elMpConnectBtn?.click();
+  });
+}
+
+if (elMpPlayerName) {
+  const pushNameUpdate = () => {
+    const val = elMpPlayerName.value.trim().slice(0, 18);
+    if (val) {
+      try {
+        window.localStorage.setItem('gp_player_name', val);
+      } catch {
+        // ignore
+      }
+      if (socketClient.room) socketClient.send('update_player', { name: val });
+    }
+  };
+  elMpPlayerName.addEventListener('change', pushNameUpdate);
+  elMpPlayerName.addEventListener('blur', pushNameUpdate);
+}
+
+function triggerCreateRoom() {
+  showMpError('');
+  if (!socketClient.isConnected) {
+    pendingMpAction = { type: 'create' };
+    socketClient.connect(elMpServerUrl?.value?.trim() || null);
+    return;
+  }
+  socketClient.send('create_room', {
+    name: getLocalPlayerName(),
+    carId: config.carId,
+    characterId: config.characterId,
+    trackId: config.trackId,
+    totalLaps: config.totalLaps,
+    aiFill: Boolean(elMpAiFillChk?.checked ?? true)
+  });
+}
+
+function triggerJoinRoom(rawCode) {
+  showMpError('');
+  const code = String(rawCode || '').trim().toUpperCase();
+  if (!code) {
+    showMpError('Enter a 4-letter room code.');
+    return;
+  }
+  if (!socketClient.isConnected) {
+    pendingMpAction = { type: 'join', code };
+    socketClient.connect(elMpServerUrl?.value?.trim() || null);
+    return;
+  }
+  socketClient.send('join_room', {
+    roomCode: code,
+    name: getLocalPlayerName(),
+    carId: config.carId,
+    characterId: config.characterId
+  });
+}
+
+elMpCreateBtn?.addEventListener('click', triggerCreateRoom);
+elMpJoinBtn?.addEventListener('click', () => triggerJoinRoom(elMpJoinCode?.value));
+elMpJoinCode?.addEventListener('keydown', (e) => {
+  if (e.code === 'Enter') triggerJoinRoom(elMpJoinCode.value);
+});
+elMpRefreshBtn?.addEventListener('click', () => {
+  showMpError('');
+  if (!socketClient.isConnected) {
+    socketClient.connect(elMpServerUrl?.value?.trim() || null);
+  } else {
+    socketClient.send('list_rooms');
+  }
+});
+elMpRoomsList?.addEventListener('click', (e) => {
+  const row = e.target.closest('.mp-room-row');
+  if (!row) return;
+  triggerJoinRoom(row.dataset.roomCode);
+});
+elMpLeaveBtn?.addEventListener('click', () => {
+  showMpError('');
+  socketClient.send('leave_room');
+});
+elMpAiFillChk?.addEventListener('change', () => {
+  if (socketClient.isHost && socketClient.room) {
+    socketClient.send('update_room', { aiFill: Boolean(elMpAiFillChk.checked) });
+  }
+});
+elMpReadyBtn?.addEventListener('click', () => {
+  const me = socketClient.room?.players?.find((p) => p.id === socketClient.playerId);
+  socketClient.send('update_player', { ready: !me?.ready });
+});
+elMpCopyBtn?.addEventListener('click', async () => {
+  const code = socketClient.room?.code;
+  if (!code) return;
+  const inviteUrl = new URL(window.location.href);
+  inviteUrl.searchParams.set('room', code);
+  if (socketClient.url && !socketClient.url.includes(window.location.host)) {
+    inviteUrl.searchParams.set('ws', socketClient.url);
+  }
+  try {
+    await navigator.clipboard.writeText(inviteUrl.toString());
+    const prev = elMpCopyBtn.textContent;
+    elMpCopyBtn.textContent = 'COPIED!';
+    setTimeout(() => {
+      if (elMpCopyBtn) elMpCopyBtn.textContent = prev || 'COPY LINK';
+    }, 1600);
+  } catch {
+    showMpError(`Invite code: ${code}`);
+  }
+});
+
+// Socket Event Subscriptions
+socketClient.on('status', ({ status }) => {
+  renderMpStatus(status);
+  if (status !== 'connected') {
+    renderRoomList([]);
+    renderRoomLobby(null);
+  }
+});
+
+socketClient.on('welcome', () => {
+  renderMpStatus('connected');
+  if (pendingMpAction) {
+    const act = pendingMpAction;
+    pendingMpAction = null;
+    if (act.type === 'create') triggerCreateRoom();
+    else if (act.type === 'join' && act.code) triggerJoinRoom(act.code);
+  }
+});
+
+socketClient.on('ping_update', () => {
+  if (socketClient.isConnected) renderMpStatus('connected');
+});
+
+socketClient.on('room_list', (rooms) => {
+  renderRoomList(rooms || []);
+});
+
+socketClient.on('error_msg', (msg) => {
+  showMpError(msg?.message || 'Multiplayer server error.');
+  updateStartButtonState();
+});
+
+socketClient.on('room_state', async (room) => {
+  showMpError('');
+  renderRoomLobby(room);
+  if (!room) {
+    mpRaceBots = [];
+    if (netMode === 'multi' && state === 'menu' && playerPhysics) {
+      setupGridAndCars();
+    }
+    return;
+  }
+
+  // Sync guest map & lap count to room settings
+  if (room.totalLaps && room.totalLaps !== config.totalLaps) {
+    config.totalLaps = room.totalLaps;
+    syncSegmentedSelection('laps-select', room.totalLaps);
+  }
+  if (room.trackId && room.trackId !== config.trackId && state === 'menu') {
+    config.trackId = room.trackId;
+    syncSegmentedSelection('track-select', room.trackId);
+    await switchTrack(room.trackId);
+    return;
+  }
+
+  if (state === 'menu' && playerPhysics) {
+    setupGridAndCars();
+  }
+});
+
+socketClient.on('race_countdown', async (msg) => {
+  showMpError('');
+  if (netMode !== 'multi') setNetMode('multi');
+  const room = msg?.room || socketClient.room;
+  mpRaceBots = Array.isArray(msg?.bots) ? msg.bots : [];
+  if (room?.totalLaps) {
+    config.totalLaps = room.totalLaps;
+    syncSegmentedSelection('laps-select', room.totalLaps);
+  }
+  config.mode = 'race';
+  if (room?.trackId && room.trackId !== config.trackId) {
+    config.trackId = room.trackId;
+    syncSegmentedSelection('track-select', room.trackId);
+    await switchTrack(room.trackId);
+  }
+  isMultiplayerRace = true;
+  startSession({
+    syncedBots: mpRaceBots,
+    syncedStartAt: Number(msg?.countdownStartAt) || socketClient.serverNow()
+  });
+});
+
+socketClient.on('player_state', (msg) => {
+  if (!isMultiplayerRace || !msg?.id) return;
+  const r = remoteRacers.get(msg.id);
+  if (r) r.applySnapshot(msg);
+});
+
+socketClient.on('bot_states', (msg) => {
+  if (!isMultiplayerRace || socketClient.isHost || !Array.isArray(msg?.bots)) return;
+  for (const b of msg.bots) {
+    const r = remoteRacers.get(b.id);
+    if (r) r.applySnapshot(b);
+  }
+});
+
+socketClient.on('weapon_pickup', (msg) => {
+  if (!isMultiplayerRace || !weapons) return;
+  const owner = remoteRacers.get(msg.ownerId) || aiRacers.find((a) => a.id === msg.ownerId);
+  weapons.applyRemoteLootboxClaim(Number(msg.zoneIdx), msg.ownerId, msg.weaponId, owner?.car || null);
+});
+
+socketClient.on('weapon_fire', (msg) => {
+  if (!isMultiplayerRace || !weapons || msg.ownerId === socketClient.playerId) return;
+  const owner = remoteRacers.get(msg.ownerId) || aiRacers.find((a) => a.id === msg.ownerId);
+  let targetPos = null;
+  if (msg.targetId === socketClient.playerId && playerPhysics) {
+    targetPos = playerPhysics.position;
+  } else if (msg.targetId) {
+    targetPos = remoteRacers.get(msg.targetId)?.position || null;
+  }
+  weapons.spawnRemoteShot({
+    ownerId: msg.ownerId,
+    ownerName: msg.ownerName || owner?.name || 'RIVAL',
+    ownerCar: owner?.car || null,
+    weaponId: msg.weaponId,
+    origin: msg.origin,
+    dir: msg.dir,
+    ownerVel: msg.ownerVel,
+    targetPos
+  });
+});
+
+socketClient.on('weapon_hit', (msg) => {
+  if (!isMultiplayerRace || !msg) return;
+  const def = weapons.getWeaponDefById(msg.weaponId);
+  if (msg.targetId === socketClient.playerId && playerPhysics) {
+    if (state !== 'racing') return;
+    playerPhysics.applyWeaponHit(msg.dirX, msg.dirZ, msg.weaponId);
+    weapons._spawnExplosion?.(playerPhysics.position, def, true);
+    if (msg.weaponId === 'snowball') {
+      playerCar?.setFrozen?.(true);
+      hud.showBanner(`FROZEN BY ${String(msg.shooterName || 'RIVAL').toUpperCase()}!`, 2.0);
+    } else {
+      playerCar?.setWrecked?.(true, particles, playerPhysics.velocity, playerPhysics.position.y);
+      hud.showBanner(`HIT BY ${String(msg.shooterName || 'RIVAL').toUpperCase()}!`, 2.2);
+    }
+    cameraRig.shake = Math.max(cameraRig.shake, 0.55);
+  } else {
+    const victim = remoteRacers.get(msg.targetId) || aiRacers.find((a) => a.id === msg.targetId);
+    if (victim) {
+      weapons._spawnExplosion?.(victim.position, def, true);
+      if (msg.weaponId === 'snowball') victim.freeze?.(4.5);
+      else victim.destroy?.(msg.dirX, msg.dirZ, msg.weaponId);
+    }
+  }
+});
+
+socketClient.on('car_bump', (msg) => {
+  if (!isMultiplayerRace || state !== 'racing' || !playerPhysics) return;
+  const str = THREE.MathUtils.clamp(Number(msg?.impulse) || 5, 2, 18);
+  playerPhysics.velocity.x += (Number(msg?.nx) || 0) * str * 0.55;
+  playerPhysics.velocity.z += (Number(msg?.nz) || 0) * str * 0.55;
+  playerPhysics.lastWallImpact = Math.max(playerPhysics.lastWallImpact, 0.45);
+  cameraRig.shake = Math.max(cameraRig.shake, 0.25);
+});
+
+socketClient.on('peer_finish', (msg) => {
+  if (!isMultiplayerRace || !msg?.playerId) return;
+  const r = remoteRacers.get(msg.playerId);
+  if (r) {
+    r.finished = true;
+    r.finishTimeMs = Number(msg.finishTimeMs) || 0;
+  }
+});
+
+socketClient.on('player_left', (msg) => {
+  const pid = msg?.playerId;
+  if (!pid) return;
+  const r = remoteRacers.get(pid);
+  if (r) {
+    r.destroyInstance();
+    remoteRacers.delete(pid);
+    aiRacers = aiRacers.filter((a) => a.id !== pid);
+  }
 });
 
 let resumeTargetState = 'racing';
@@ -681,6 +1324,12 @@ function finishRace() {
         : `RACE FINISHED — P${pos}`;
   hud.showBanner(bannerMsg, 2.4);
 
+  if (isMultiplayerRace && socketClient.isConnected) {
+    socketClient.send('race_finish', { finishTimeMs: Math.round(totalRaceTimeMs) });
+    sendLocalPlayerStateSnapshot();
+  }
+  updateStartButtonState();
+
   setTimeout(() => {
     if (state !== 'finished' || finishModalShown) return;
     finishModalShown = true;
@@ -718,16 +1367,43 @@ function finishRace() {
   }, 2200);
 }
 
-function setupGridAndCars() {
-  // Remove old AI cars & girls
+function clearRivalsAndRemotes() {
   for (const ai of aiRacers) {
-    ai.girl?.destroy?.();
-    scene.remove(ai.car.root);
+    if (ai.destroyInstance) {
+      ai.destroyInstance();
+    } else {
+      ai.girl?.destroy?.();
+      scene.remove(ai.car.root);
+    }
   }
   aiRacers = [];
+  remoteRacers.clear();
+}
 
-  // Place player on grid slot 0 (or pole behind start line)
-  const playerSlot = config.mode === 'race' ? 3 : 0;
+function emitBumpToPeer(targetId, nx, nz, impulse, hitSpeed) {
+  if (!isMultiplayerRace || !socketClient.isConnected) return;
+  if (!targetId || String(targetId).startsWith('bot_')) return;
+  socketClient.send('car_bump', {
+    targetId,
+    nx: Number(nx.toFixed(4)),
+    nz: Number(nz.toFixed(4)),
+    impulse: Number(impulse.toFixed(2)),
+    hitSpeed: Number(hitSpeed.toFixed(2))
+  });
+}
+
+function setupGridAndCars({ botsOverride = null } = {}) {
+  clearRivalsAndRemotes();
+
+  const useMultiGrid = Boolean(netMode === 'multi' && socketClient.room);
+  let playerSlot = config.mode === 'race' ? 3 : 0;
+
+  if (useMultiGrid) {
+    const room = socketClient.room;
+    const me = room.players?.find((p) => p.id === socketClient.playerId);
+    playerSlot = me ? me.slot : 0;
+  }
+
   const pose = trackProgress.getGridPose(playerSlot);
   playerPhysics.gearbox = config.gearbox;
   playerPhysics.resetToPose(pose.pos, pose.yaw);
@@ -739,7 +1415,88 @@ function setupGridAndCars() {
   lastProgress = proj.progress;
   crossedStartLine = Boolean(trackProgress.isPointToPoint);
 
-  if (config.mode === 'race') {
+  if (useMultiGrid) {
+    const room = socketClient.room;
+    const laneScale = (trackProgress.laneSpread || 2.4) / 2.4;
+    const allCarIds = CAR_CATALOG.map((c) => c.id);
+    const allCharIds = CHARACTER_IDS;
+
+    // Add remote human peers in room
+    for (const p of room.players || []) {
+      if (p.id === socketClient.playerId) continue;
+      const remote = new RemoteRacer({
+        id: p.id,
+        name: p.name,
+        carId: p.carId || config.carId,
+        characterId: p.characterId || 'racer_girl',
+        liveryColor: p.color ?? 0x2563eb,
+        gridSlot: p.slot,
+        scene,
+        track,
+        trackProgress,
+        onBump: emitBumpToPeer
+      });
+      remoteRacers.set(p.id, remote);
+      aiRacers.push(remote);
+    }
+
+    // Add synchronized AI filler bots (Host simulates them locally; Guests interpolate bot_states)
+    let bots = botsOverride;
+    if (!bots && room.aiFill) {
+      const botNames = ['Horizon #2', 'Scuderia #7', 'Apex #14', 'Veloce #21'];
+      const slotColors = [0x2563eb, 0xdc2626, 0x059669, 0xd97706];
+      bots = [];
+      for (let s = (room.players?.length || 1); s < 4; s++) {
+        bots.push({
+          id: `bot_${s}`,
+          name: botNames[s % botNames.length],
+          slot: s,
+          color: slotColors[s % slotColors.length],
+          pace: Math.max(0.92, 1.04 - s * 0.04)
+        });
+      }
+    }
+
+    if (Array.isArray(bots)) {
+      const isHost = socketClient.isHost;
+      for (const b of bots) {
+        const bCarId = allCarIds[(b.slot + 1) % allCarIds.length];
+        const bCharId = allCharIds[(b.slot + 1) % allCharIds.length];
+        if (isHost) {
+          const car = createCarInstance({ carId: bCarId, liveryColor: b.color, isPlayer: false });
+          scene.add(car.root);
+          const ai = new AIRacer({
+            id: b.id,
+            name: b.name,
+            carId: bCarId,
+            characterId: bCharId,
+            carModel: car,
+            liveryColor: b.color,
+            track,
+            trackProgress,
+            gridSlot: b.slot,
+            paceFactor: b.pace || 0.98,
+            laneOffset: ((b.slot % 2 === 0 ? -1 : 1) * 2.0) * laneScale
+          });
+          aiRacers.push(ai);
+        } else {
+          const remoteBot = new RemoteRacer({
+            id: b.id,
+            name: b.name,
+            carId: bCarId,
+            characterId: bCharId,
+            liveryColor: b.color,
+            gridSlot: b.slot,
+            scene,
+            track,
+            trackProgress
+          });
+          remoteRacers.set(b.id, remoteBot);
+          aiRacers.push(remoteBot);
+        }
+      }
+    }
+  } else if (config.mode === 'race') {
     const laneScale = (trackProgress.laneSpread || 2.4) / 2.4;
     const loadedCarList = CAR_CATALOG.filter((c) => preloadedCarIds.has(c.id)).map((c) => c.id);
     const aiPool = loadedCarList.length ? loadedCarList : [config.carId];
@@ -783,11 +1540,87 @@ function setupGridAndCars() {
   hud.setOnFootState?.({ isOnFoot: false, nearCarDoor: false, repairPct: 100, canDrive: true });
   if (weapons && track && trackProgress) {
     weapons.resetSession(playerCar, track, trackProgress, aiRacers);
+    if (isMultiplayerRace && socketClient.isConnected) {
+      weapons.setMultiplayerCallbacks({
+        enabled: true,
+        localPlayerId: socketClient.playerId,
+        onLootboxClaim: (zoneIdx, ownerId, weaponId) => {
+          socketClient.send('weapon_pickup', { zoneIdx, ownerId, weaponId });
+        },
+        onWeaponFire: (payload) => {
+          socketClient.send('weapon_fire', payload);
+        },
+        onWeaponHit: (payload) => {
+          socketClient.send('weapon_hit', payload);
+        }
+      });
+    } else {
+      weapons.setMultiplayerCallbacks(null);
+    }
   }
   if (playerCar?.setFrozen) playerCar.setFrozen(false);
 }
 
-function startSession() {
+function sendLocalPlayerStateSnapshot() {
+  if (!isMultiplayerRace || !socketClient.isConnected || !playerPhysics) return;
+  const p = playerPhysics.position;
+  const v = playerPhysics.velocity;
+  socketClient.send('player_state', {
+    pos: [Number(p.x.toFixed(2)), Number(p.y.toFixed(2)), Number(p.z.toFixed(2))],
+    vel: [Number(v.x.toFixed(2)), Number(v.y.toFixed(2)), Number(v.z.toFixed(2))],
+    yaw: Number(playerPhysics.yaw.toFixed(3)),
+    steer: Number(playerPhysics.steerAngle.toFixed(3)),
+    spd: Number((lastTelem?.signedSpeedMs || 0).toFixed(2)),
+    pitch: Number(playerPhysics.pitch.toFixed(3)),
+    roll: Number(playerPhysics.roll.toFixed(3)),
+    fPitch: Number(playerPhysics.flipPitch.toFixed(3)),
+    fRoll: Number(playerPhysics.flipRoll.toFixed(3)),
+    air: Number(playerPhysics.airHeight.toFixed(2)),
+    brk: Boolean(playerPhysics.braking || input.brake || input.handbrake),
+    bst: Boolean(input.boost),
+    dmg: Number((playerPhysics.damage || 0).toFixed(2)),
+    frz: playerPhysics.frozenTimer > 0,
+    des: playerPhysics.ejectedTimer > 0,
+    lap,
+    prog: Number(lastProgress.toFixed(4)),
+    tProg: Number(((crossedStartLine ? lap - 1 : -1) + lastProgress).toFixed(4)),
+    fin: state === 'finished',
+    finMs: state === 'finished' ? Math.round(totalRaceTimeMs) : 0
+  });
+}
+
+function sendHostBotStatesSnapshot() {
+  if (!isMultiplayerRace || !socketClient.isConnected || !socketClient.isHost) return;
+  const localBots = aiRacers.filter((ai) => !ai.isRemote);
+  if (!localBots.length) return;
+  socketClient.send('bot_states', {
+    bots: localBots.map((ai) => ({
+      id: ai.id,
+      pos: [Number(ai.position.x.toFixed(2)), Number(ai.position.y.toFixed(2)), Number(ai.position.z.toFixed(2))],
+      vel: [Number(ai.velocity.x.toFixed(2)), Number(ai.velocity.y.toFixed(2)), Number(ai.velocity.z.toFixed(2))],
+      yaw: Number(ai.yaw.toFixed(3)),
+      steer: Number(ai.steerAngle.toFixed(3)),
+      spd: Number((ai.speed || 0).toFixed(2)),
+      pitch: Number((ai.physics?.pitch || 0).toFixed(3)),
+      roll: Number((ai.physics?.roll || 0).toFixed(3)),
+      fPitch: Number((ai.flipPitch || 0).toFixed(3)),
+      fRoll: Number((ai.flipRoll || 0).toFixed(3)),
+      air: Number((ai.airHeight || 0).toFixed(2)),
+      brk: Boolean(ai.physics?.braking),
+      bst: Boolean(ai.boostTimer > 0),
+      dmg: Number((ai.damage || 0).toFixed(2)),
+      frz: Boolean(ai.frozen),
+      des: Boolean(ai.destroyed),
+      lap: ai.lap || 1,
+      prog: Number((ai.progress || 0).toFixed(4)),
+      tProg: Number((ai.totalProgress || -1).toFixed(4)),
+      fin: Boolean(ai.finished),
+      finMs: Math.round(ai.finishTimeMs || 0)
+    }))
+  });
+}
+
+function startSession({ syncedBots = null, syncedStartAt = 0 } = {}) {
   clearCelebrationUI();
   audio.init();
   audio.setCarProfile(config.carId);
@@ -795,7 +1628,13 @@ function startSession() {
   elMenuOverlay.classList.add('hidden');
   elModalOverlay.classList.add('hidden');
 
-  setupGridAndCars();
+  mpCountdownStartAt = syncedStartAt || 0;
+  mpStateSendAccum = 0;
+  mpBotSendAccum = 0;
+  mpFinishSendAccum = 0;
+  lastTelem = null;
+
+  setupGridAndCars({ botsOverride: syncedBots });
 
   lap = 1;
   bestLapMs = 0;
@@ -927,6 +1766,18 @@ async function init() {
     elMenuOverlay.classList.remove('hidden');
     state = 'menu';
 
+    if (elMpServerUrl) elMpServerUrl.value = socketClient.url;
+    if (elMpPlayerName) elMpPlayerName.value = getLocalPlayerName();
+    updateStartButtonState();
+
+    // Auto-open & join room if user opened a shared ?room=CODE invite URL
+    const urlParams = new URLSearchParams(window.location.search);
+    const inviteRoom = urlParams.get('room');
+    if (inviteRoom) {
+      pendingMpAction = { type: 'join', code: inviteRoom.trim().toUpperCase() };
+      setNetMode('multi');
+    }
+
     if (elBootScreen) {
       elBootScreen.classList.add('boot-done');
       setTimeout(() => elBootScreen.classList.add('hidden'), 260);
@@ -1053,7 +1904,11 @@ function animate(now) {
   }
 
   if (state === 'countdown') {
-    countdownTimer += dt;
+    if (isMultiplayerRace && mpCountdownStartAt > 0) {
+      countdownTimer = Math.max(0, (socketClient.serverNow() - mpCountdownStartAt) / 1000);
+    } else {
+      countdownTimer += dt;
+    }
     // Clear 3-step traffic light sequence: Red (0..1.5s) -> Yellow (1.5..3.0s) -> Green (3.0s+)
     const stage = countdownTimer < 1.5 ? 1 : 3;
     if (countdownTimer < 3.0) {
@@ -1068,6 +1923,8 @@ function animate(now) {
       if (track && track.setGantryLights) track.setGantryLights(0, true);
       hud.setStartLights(4, true, true);
       state = 'racing';
+      mpStateSendAccum = 0.04;
+      mpBotSendAccum = 0.05;
       lapStartTime = performance.now();
       raceStartTime = lapStartTime;
       setTimeout(() => hud.setStartLights(0, false, false), 1000);
@@ -1114,13 +1971,14 @@ function animate(now) {
       playerPos: playerPhysics.position,
       aiCars: aiRacers,
       fps: currentFps,
+      pingMs: isMultiplayerRace ? socketClient.rttMs : null,
       weapon: weapons.equipped,
       kills: weapons.kills,
       lootboxes: weapons.lootboxes
     });
     cameraRig.update({ dt, carPos: playerPhysics.position, yaw: playerPhysics.yaw, speedMs: 0, curbRumble: 0, wallImpact: 0 });
   } else if (state === 'racing') {
-    // Step AI
+    // Step AI / Remote Racers
     const elapsedRaceMs = now - raceStartTime;
     for (const ai of aiRacers) {
       ai.step(dt, true, config.totalLaps, elapsedRaceMs, aiRacers, particles, weapons);
@@ -1128,6 +1986,7 @@ function animate(now) {
 
     // Step Player
     const telem = playerPhysics.step(dt, input, aiRacers);
+    lastTelem = telem;
     if (telem.justCrashedBlast) {
       weapons._spawnExplosion?.(playerPhysics.position, { id: 'rocket', colorHex: 0xff5a1f }, true);
       playerCar.setWrecked?.(true, particles, playerPhysics.velocity, playerPhysics.position.y);
@@ -1629,10 +2488,26 @@ function animate(now) {
       playerPos: playerPhysics.position,
       aiCars: aiRacers,
       fps: currentFps,
+      pingMs: isMultiplayerRace ? socketClient.rttMs : null,
       weapon: weapons.equipped,
       kills: weapons.kills,
       lootboxes: weapons.lootboxes
     });
+
+    if (isMultiplayerRace && socketClient.isConnected) {
+      mpStateSendAccum += dt;
+      if (mpStateSendAccum >= 0.04) {
+        mpStateSendAccum = 0;
+        sendLocalPlayerStateSnapshot();
+      }
+      if (socketClient.isHost) {
+        mpBotSendAccum += dt;
+        if (mpBotSendAccum >= 0.05) {
+          mpBotSendAccum = 0;
+          sendHostBotStatesSnapshot();
+        }
+      }
+    }
   } else if (state === 'finished') {
     finishElapsed += dt;
     finishBurstTimer += dt;
@@ -1739,10 +2614,20 @@ function animate(now) {
         playerPos: playerPhysics.position,
         aiCars: aiRacers,
         fps: currentFps,
+        pingMs: isMultiplayerRace ? socketClient.rttMs : null,
         weapon: null,
         kills: weapons.kills,
         lootboxes: []
       });
+    }
+
+    if (isMultiplayerRace && socketClient.isConnected) {
+      mpFinishSendAccum += dt;
+      if (mpFinishSendAccum >= 0.08) {
+        mpFinishSendAccum = 0;
+        sendLocalPlayerStateSnapshot();
+        if (socketClient.isHost) sendHostBotStatesSnapshot();
+      }
     }
   }
 

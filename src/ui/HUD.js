@@ -21,6 +21,8 @@ export class HUD {
     this.elBestLap = document.getElementById('hud-best-lap');
     this.elSurface = document.getElementById('hud-surface');
     this.elFps = document.getElementById('hud-fps');
+    this.elPingRow = document.getElementById('hud-ping-row');
+    this.elPing = document.getElementById('hud-ping');
     this.elGear = document.getElementById('hud-gear');
     this.elSpeed = document.getElementById('hud-speed');
     this.elRpmFill = document.getElementById('hud-rpm-fill');
@@ -174,6 +176,7 @@ export class HUD {
     playerPos,
     aiCars,
     fps,
+    pingMs = null,
     weapon,
     kills = 0,
     lootboxes = []
@@ -211,6 +214,17 @@ export class HUD {
     if (this.elFps && fps !== undefined && this._cache.fps !== fps) {
       this._cache.fps = fps;
       this.elFps.textContent = String(fps);
+    }
+    if (this.elPingRow && this.elPing) {
+      const showPing = pingMs !== null && pingMs !== undefined;
+      if (this._cache.showPing !== showPing) {
+        this._cache.showPing = showPing;
+        this.elPingRow.classList.toggle('hidden', !showPing);
+      }
+      if (showPing && this._cache.pingMs !== pingMs) {
+        this._cache.pingMs = pingMs;
+        this.elPing.textContent = `${pingMs} ms`;
+      }
     }
 
     const lapText = isRaceMode ? `${Math.min(lap, totalLaps)} / ${totalLaps}` : `${lap}`;
