@@ -8,6 +8,7 @@ import {
   SoftBodySpringBank,
   HumanPhysicsDriver,
   applyProceduralBodyPose,
+  applyWallJumpLimbs,
   updateChainToRoot
 } from './CharacterRig.js';
 
@@ -646,6 +647,162 @@ export function createRacerGirlInstance({ carModel, characterId = 'racer_girl', 
   const _wallDirs = [
     [1, 0], [-1, 0], [0, 1], [0, -1]
   ];
+  const _vaultProjTmp = new THREE.Vector3();
+
+  /**
+   * Finds a jumpable barrier / outer-collider crossing in front of the on-foot driver
+   * and returns a clean parkour vault trajectory to open ground on the far side.
+   */
+  const tryCreateWallVault = (ej, moveX, moveZ, mLen, camYaw, groundY, collideCars) => {
+    if (!ej?.track?.probeWall) return null;
+    const curProj = ej.trackProgress ? ej.trackProgress.project(ej.pos, -1) : null;
+    const mapCfg = ej.trackProgress?.mapConfig;
+    const maxCorr = curProj
+      ? (typeof mapCfg?.getMaxCorridorWidth === 'function'
+          ? mapCfg.getMaxCorridorWidth(curProj.index, curProj) - 0.85
+          : ((mapCfg?.maxCorridorWidth ?? 24) - 0.85))
+      : 24;
+
+    const dirs = [];
+    const addDir = (x, z) => {
+      const len = Math.hypot(x, z);
+      if (len < 0.01) return;
+      const nx = x / len;
+      const nz = z / len;
+      for (let i = 0; i < dirs.length; i++) {
+        if (dirs[i][0] * nx + dirs[i][1] * nz > 0.94) return;
+      }
+      dirs.push([nx, nz]);
+    };
+
+    if (mLen > 0.05) addDir(moveX, moveZ);
+    addDir(Math.sin(ej.yaw), Math.cos(ej.yaw));
+    addDir(Math.sin(camYaw), Math.cos(camYaw));
+    if (curProj && curProj.distanceFromCenter > 4.2) {
+      addDir(curProj.point.x - ej.pos.x, curProj.point.z - ej.pos.z);
+    }
+
+    const probeHeights = [0.40, 0.85, 1.25];
+    const clearStepOffsets = [1.15, 1.65, 2.25, 2.85, 3.45];
+
+    for (let di = 0; di < dirs.length; di++) {
+      const dx = dirs[di][0];
+      const dz = dirs[di][1];
+      _wallProbeDir.set(dx, 0, dz);
+
+      let nearestHit = null;
+      for (let hi = 0; hi < probeHeights.length; hi++) {
+        _wallProbeOrigin.set(ej.pos.x, ej.pos.y + probeHeights[hi], ej.pos.z);
+        const h = ej.track.probeWall(_wallProbeOrigin, _wallProbeDir, 1.50);
+        if (h && h.face && Math.abs(h.face.normal.y) < 0.85) {
+          if (!nearestHit || h.distance < nearestHit.distance) nearestHit = h;
+        }
+      }
+      if (!nearestHit) continue;
+
+      const hitDist = nearestHit.distance;
+      // Measure wall crest height & differentiate jumpable guardrails/boundaries from tall cliffs/buildings
+      let wallTopRel = 1.15;
+      const crestHeights = [1.25, 1.65, 2.05, 2.40];
+      let blockedAbove24 = false;
+      for (let ci = 0; ci < crestHeights.length; ci++) {
+        const ch = crestHeights[ci];
+        _wallProbeOrigin.set(ej.pos.x, ej.pos.y + ch, ej.pos.z);
+        const uh = ej.track.probeWall(_wallProbeOrigin, _wallProbeDir, hitDist + 0.65);
+        if (uh && uh.face && Math.abs(uh.face.normal.y) < 0.85) {
+          if (ch >= 2.35) blockedAbove24 = true;
+          else wallTopRel = ch;
+        }
+      }
+
+      for (let si = 0; si < clearStepOffsets.length; si++) {
+        const dist = hitDist + clearStepOffsets[si];
+        let lx = ej.pos.x + dx * dist;
+        let lz = ej.pos.z + dz * dist;
+
+        let lProj = null;
+        if (ej.trackProgress) {
+          _vaultProjTmp.set(lx, ej.pos.y, lz);
+          lProj = ej.trackProgress.project(_vaultProjTmp, -1);
+          const movingInward = curProj && lProj.distanceFromCenter < curProj.distanceFromCenter;
+          if (lProj.distanceFromCenter > maxCorr + 0.45 && !movingInward) continue;
+        }
+
+        const refLY = lProj ? lProj.roadRefY : groundY;
+        let g = ej.track.sampleGround?.(lx, Math.max(ej.pos.y + 4.8, refLY + 5.5), lz);
+        if (!g && lProj && curProj && lProj.distanceFromCenter < curProj.distanceFromCenter && lProj.distanceFromCenter < maxCorr + 2.0) {
+          g = { y: refLY, surface: 0 };
+        }
+        if (!g) continue;
+        if (g.y < refLY - 4.2 || g.y > ej.pos.y + 2.35 || g.y < ej.pos.y - 4.2) continue;
+
+        // Only vault past tall quads (>2.4m) when returning onto road/curb or back inside the corridor
+        const isTrackOrReturn = g.surface === 0 || g.surface === 1 || Boolean(lProj && curProj && lProj.distanceFromCenter < curProj.distanceFromCenter);
+        if (blockedAbove24 && !isTrackOrReturn) continue;
+
+        // Confirm landing coordinate is clear open space rather than jammed inside solid geometry
+        let jammed = false;
+        for (let wi = 0; wi < _wallDirs.length; wi++) {
+          _wallProbeDir.set(_wallDirs[wi][0], 0, _wallDirs[wi][1]);
+          _wallProbeOrigin.set(lx, g.y + 0.85, lz);
+          const wh = ej.track.probeWall(_wallProbeOrigin, _wallProbeDir, 0.34);
+          if (wh && wh.face && Math.abs(wh.face.normal.y) < 0.82) {
+            jammed = true;
+            break;
+          }
+        }
+        if (jammed) continue;
+
+        // Nudge landing spot clear of cars if parked immediately behind the wall
+        const nudgeClearOfCar = (cPos, cYaw, cHalfW, cHalfL) => {
+          const cdx = lx - cPos.x;
+          const cdz = lz - cPos.z;
+          const fx = Math.sin(cYaw);
+          const fz = Math.cos(cYaw);
+          const rx = Math.cos(cYaw);
+          const rz = -Math.sin(cYaw);
+          const clx = cdx * rx + cdz * rz;
+          const clz = cdx * fx + cdz * fz;
+          const padW = (cHalfW || 0.92) + 0.34;
+          const padL = (cHalfL || 1.60) + 0.34;
+          if (Math.abs(clx) < padW && Math.abs(clz) < padL) {
+            const px = padW - Math.abs(clx);
+            const pz = padL - Math.abs(clz);
+            if (px < pz) {
+              const s = clx >= 0 ? 1 : -1;
+              lx += rx * s * px;
+              lz += rz * s * px;
+            } else {
+              const s = clz >= 0 ? 1 : -1;
+              lx += fx * s * pz;
+              lz += fz * s * pz;
+            }
+          }
+        };
+        nudgeClearOfCar(standParent.position, standParent.rotation.y, carModel.halfW, carModel.halfL);
+        if (collideCars) {
+          for (let ci = 0; ci < collideCars.length; ci++) {
+            const ai = collideCars[ci];
+            if (ai?.position) nudgeClearOfCar(ai.position, ai.yaw || 0, ai.car?.halfW, ai.car?.halfL);
+          }
+        }
+
+        const endY = g.y + standGroundY;
+        const apexOffset = THREE.MathUtils.clamp(blockedAbove24 ? 1.52 : wallTopRel + 0.38, 1.40, 2.05);
+        const apexY = Math.max(ej.pos.y, endY) + apexOffset;
+        return {
+          active: true,
+          age: 0,
+          dur: 0.56,
+          startPos: ej.pos.clone(),
+          endPos: new THREE.Vector3(lx, endY, lz),
+          apexY,
+          yaw: Math.atan2(dx, dz)
+        };
+      }
+    }
+    return null;
+  };
   const resolveHumanWalls = (ej, radius = 0.46, reflectVel = false) => {
     if (!ej) return;
     if (ej.track?.probeWall) {
@@ -749,6 +906,10 @@ export function createRacerGirlInstance({ carModel, characterId = 'racer_girl', 
 
   let lastOutVelY = 0;
   let prevWasInAir = false;
+  let remoteFootActive = false;
+  let remoteFootAge = 0;
+  const _remoteFootPos = new THREE.Vector3();
+  const _remoteTargetPos = new THREE.Vector3();
 
   const stepAnimClipOrProcedural = (dt, animName, animPhase, { clipSpeed = 1.15, velY = 0, cutePhase = 0, cuteJumpAmp = 0 } = {}) => {
     if (!isProceduralChar) {
@@ -1005,6 +1166,7 @@ export function createRacerGirlInstance({ carModel, characterId = 'racer_girl', 
     isEjectedHuman: false,
     ejectPhase: '',
     humanWorldPos: new THREE.Vector3(),
+    humanYaw: 0,
     eyePos: new THREE.Vector3(),
     lookTarget: new THREE.Vector3(),
     rollTilt: 0
@@ -1012,7 +1174,7 @@ export function createRacerGirlInstance({ carModel, characterId = 'racer_girl', 
 
   return {
     isEjected() {
-      return Boolean(ejectState);
+      return Boolean(ejectState || remoteFootActive);
     },
 
     isOnFoot() {
@@ -1031,6 +1193,117 @@ export function createRacerGirlInstance({ carModel, characterId = 'racer_girl', 
       return true;
     },
 
+    getRemoteFootState() {
+      if (!ejectState || !ejectState.pos) return null;
+      const wj = ejectState.wallJump;
+      return {
+        ph: wj ? 'walljump' : (ejectState.phase || 'onfoot'),
+        wj: wj ? Number(THREE.MathUtils.clamp(wj.age / Math.max(0.01, wj.dur), 0, 1).toFixed(2)) : 0,
+        p: [
+          Number(ejectState.pos.x.toFixed(2)),
+          Number(ejectState.pos.y.toFixed(2)),
+          Number(ejectState.pos.z.toFixed(2))
+        ],
+        y: Number((ejectState.yaw || 0).toFixed(2)),
+        tx: Number((ejectState.tiltX || 0).toFixed(2)),
+        tz: Number((ejectState.tiltZ || 0).toFixed(2)),
+        sp: Number((ejectState.curSpd || 0).toFixed(2)),
+        air: Boolean(ejectState.curInAir)
+      };
+    },
+
+    applyRemoteFootState(dt, foot, worldScene) {
+      if (!foot || !Array.isArray(foot.p) || !worldScene) {
+        if (remoteFootActive) {
+          remoteFootActive = false;
+          remoteFootAge = 0;
+          attachedToWorld = false;
+          setParentTo('seat');
+          carModel.setDoorOpen?.(0);
+        }
+        return false;
+      }
+      ejectState = null;
+      remoteFootAge += dt;
+      idleBreathAge += dt;
+      _remoteTargetPos.set(foot.p[0], foot.p[1], foot.p[2]);
+      if (!remoteFootActive) {
+        remoteFootActive = true;
+        anchor.getWorldPosition(_remoteFootPos);
+        if (_remoteFootPos.distanceToSquared(_remoteTargetPos) > 36) {
+          _remoteFootPos.copy(_remoteTargetPos);
+        }
+      }
+      if (anchor.parent !== worldScene) {
+        attachedToWorld = true;
+        attachedToSeat = false;
+        anchor.removeFromParent();
+        worldScene.add(anchor);
+      }
+      anchor.visible = true;
+      applyScale(standScale);
+      if (_remoteFootPos.distanceToSquared(_remoteTargetPos) > 36) {
+        _remoteFootPos.copy(_remoteTargetPos);
+      } else {
+        _remoteFootPos.lerp(_remoteTargetPos, 1 - Math.exp(-16 * dt));
+      }
+      anchor.position.copy(_remoteFootPos);
+      const tYaw = foot.y || 0;
+      let yd = tYaw - anchor.rotation.y;
+      while (yd > Math.PI) yd -= Math.PI * 2;
+      while (yd < -Math.PI) yd += Math.PI * 2;
+      anchor.rotation.set(foot.tx || 0, anchor.rotation.y + yd * (1 - Math.exp(-16 * dt)), foot.tz || 0, 'YXZ');
+
+      const ph = foot.ph || 'onfoot';
+      const spd = Number(foot.sp) || 0;
+      const inAir = Boolean(foot.air);
+      if (ph === 'thrown' || ph === 'getup') {
+        stepAnimClipOrProcedural(dt, ph === 'thrown' ? 'thrown' : 'idle', remoteFootAge);
+        applyRagdollPose(ph, ph === 'getup' ? Math.min(1, remoteFootAge * 1.1) : 0, remoteFootAge, inAir);
+        carModel.setDoorOpen?.(0);
+      } else if (ph === 'walljump') {
+        const wjU = THREE.MathUtils.clamp(Number(foot.wj) || 0, 0, 1);
+        carModel.setDoorOpen?.(0);
+        if (humanDriver) {
+          humanDriver.step(dt, { speed: 4.5, maxWalkSpeed: 4.5, yaw: anchor.rotation.y, inAir: true });
+        }
+        stepAnimClipOrProcedural(dt, 'walljump', wjU, { clipSpeed: 1.0, velY: 2.0 });
+        if (!isProceduralChar) {
+          for (const b of poseBones) {
+            if (b?.userData?.baseQuat) b.quaternion.copy(b.userData.baseQuat);
+          }
+          applyWallJumpLimbs({
+            root: girlRoot,
+            bones,
+            poseType: activeSpec.poseType,
+            u: wjU,
+            driver: null,
+            bendBoneFn: bendBoneInCharSpace
+          });
+        }
+      } else if (ph === 'waitupright' || ph === 'climb') {
+        carModel.setDoorOpen?.(ph === 'climb' ? 0.65 : 0.9);
+        stepAnimClipOrProcedural(dt, ph === 'climb' ? 'seated' : 'idle', remoteFootAge);
+        applySeatedLimbs(ph === 'climb' ? 0.65 : 0, 0);
+      } else {
+        carModel.setDoorOpen?.(0);
+        const animName = inAir ? 'air' : spd > 4.2 ? 'run' : spd > 0.12 ? 'walk' : 'idle';
+        const phaseScale = animName === 'run' ? 12.8 : 8.8;
+        if (humanDriver) {
+          humanDriver.step(dt, { speed: spd, maxWalkSpeed: 4.5, yaw: anchor.rotation.y, inAir });
+        }
+        stepAnimClipOrProcedural(dt, animName, remoteFootAge * phaseScale, {
+          clipSpeed: spd > 4.2 ? 1.55 : 1.05,
+          velY: inAir ? 2.5 : 0
+        });
+      }
+      if (softBank) {
+        softBank.step(dt, { speed: spd, isMoving: spd > 0.12, isGrounded: !inAir });
+        applySoftBodyOverlay();
+      }
+      return true;
+    },
+
     isHitVulnerable() {
       return Boolean(
         ejectState &&
@@ -1043,6 +1316,10 @@ export function createRacerGirlInstance({ carModel, characterId = 'racer_girl', 
     },
 
     getWorldPos(outVec) {
+      if (remoteFootActive) {
+        outVec.copy(_remoteFootPos);
+        return outVec;
+      }
       if (ejectState) {
         outVec.copy(ejectState.pos);
         return outVec;
@@ -1082,8 +1359,9 @@ export function createRacerGirlInstance({ carModel, characterId = 'racer_girl', 
       if (ejectState) {
         _camResult.hasRig = true;
         _camResult.isEjectedHuman = true;
-        _camResult.ejectPhase = ejectState.phase || 'thrown';
+        _camResult.ejectPhase = ejectState.wallJump ? 'walljump' : (ejectState.phase || 'thrown');
         _camResult.humanWorldPos.copy(ejectState.pos);
+        _camResult.humanYaw = ejectState.yaw || 0;
         _camResult.rollTilt = 0;
         return _camResult;
       }
@@ -1119,6 +1397,8 @@ export function createRacerGirlInstance({ carModel, characterId = 'racer_girl', 
 
     resetEjection() {
       ejectState = null;
+      remoteFootActive = false;
+      remoteFootAge = 0;
       attachedToWorld = false;
       setParentTo('stand');
       anchor.rotation.set(0, standOutsideYaw, 0);
@@ -1156,6 +1436,9 @@ export function createRacerGirlInstance({ carModel, characterId = 'racer_girl', 
         invulnTimer: 0.4,
         frozenTimer: 0,
         jumpVelY: 0,
+        jumpAirAge: 0,
+        wallJump: null,
+        wallJumpCooldown: 0,
         nearCarDoor: false,
         landedY: standParent.position.y,
         walkStartPos: new THREE.Vector3()
@@ -1295,7 +1578,7 @@ export function createRacerGirlInstance({ carModel, characterId = 'racer_girl', 
           let yDiff = aimYaw - ej.yaw;
           while (yDiff > Math.PI) yDiff -= Math.PI * 2;
           while (yDiff < -Math.PI) yDiff += Math.PI * 2;
-          ej.yaw += yDiff * (1 - Math.exp(-7 * dt));
+          ej.yaw += yDiff * (1 - Math.exp(-3.6 * dt));
           anchor.position.copy(ej.pos);
           anchor.rotation.set(curTiltX, ej.yaw, curTiltZ, 'YXZ');
           applyRagdollPose('getup', st, ej.age, false);
@@ -1318,113 +1601,198 @@ export function createRacerGirlInstance({ carModel, characterId = 'racer_girl', 
           applyScale(standScale);
           standParent.updateMatrixWorld(true);
           _tmpDoorPos.set(doorSide * 1.18, 0, seatZ).applyMatrix4(standParent.matrixWorld);
+          if (ej.wallJumpCooldown > 0) ej.wallJumpCooldown = Math.max(0, ej.wallJumpCooldown - dt);
 
-          const cFx = Math.sin(camYaw);
-          const cFz = Math.cos(camYaw);
           const mFwd = (footInput?.forward ? 1 : 0) - (footInput?.back ? 1 : 0);
           const mSide = (footInput?.right ? 1 : 0) - (footInput?.left ? 1 : 0);
-          let moveX = cFx * mFwd - cFz * mSide;
-          let moveZ = cFz * mFwd + cFx * mSide;
-          const mLen = Math.hypot(moveX, moveZ);
-          if (mLen > 0.001) {
-            moveX /= mLen;
-            moveZ /= mLen;
+          // Steer player yaw calmly with inertia so camera never whips around rapidly
+          const targetTurnVel = !ej.wallJump && mSide !== 0
+            ? -mSide * (footInput?.sprint ? 1.35 : 1.55)
+            : 0;
+          ej.turnVel = THREE.MathUtils.lerp(ej.turnVel || 0, targetTurnVel, 1 - Math.exp(-8.5 * dt));
+          if (Math.abs(ej.turnVel) > 0.002) {
+            ej.yaw += ej.turnVel * dt;
+            while (ej.yaw > Math.PI) ej.yaw -= Math.PI * 2;
+            while (ej.yaw < -Math.PI) ej.yaw += Math.PI * 2;
           }
+          const dirSign = mFwd < 0 ? -1 : 1;
+          const moveX = Math.sin(ej.yaw) * dirSign;
+          const moveZ = Math.cos(ej.yaw) * dirSign;
+          const mLen = (mFwd !== 0 || mSide !== 0) ? 1 : 0;
 
           const floorStandY = groundY + standGroundY;
-          if (footInput?.jump && (ej.wasOnGround || ej.pos.y <= floorStandY + 0.06) && ej.jumpVelY <= 0) {
-            ej.jumpVelY = isProceduralChar ? 5.4 : 6.4;
-            ej.wasOnGround = false;
-          }
-
-          const walkSpd = mLen > 0.05 ? (footInput?.sprint ? 5.8 : 3.4) : 0;
-          ej.pos.x += moveX * walkSpd * dt;
-          ej.pos.z += moveZ * walkSpd * dt;
-          resolveHumanWalls(ej, 0.48, false);
-
-          ej.jumpVelY -= 21.5 * dt;
-          ej.pos.y += ej.jumpVelY * dt;
-
-          // Exact solid OBB car-hull collision (player car + all AI cars) so player never clips through bumpers/doors/spoilers
-          let supportFloorY = floorStandY;
-          const resolveCarOBB = (cPos, cYaw, cHalfW, cHalfL, cHeight) => {
-            const dx = ej.pos.x - cPos.x;
-            const dz = ej.pos.z - cPos.z;
-            const fx = Math.sin(cYaw);
-            const fz = Math.cos(cYaw);
-            const rx = Math.cos(cYaw);
-            const rz = -Math.sin(cYaw);
-            const lx = dx * rx + dz * rz;
-            const lz = dx * fx + dz * fz;
-            const colW = (cHalfW || 0.92) + 0.28;
-            const colL = (cHalfL || 1.60) + 0.28;
-            if (Math.abs(lx) < colW && Math.abs(lz) < colL) {
-              const roofY = cPos.y + (cHeight || 1.15);
-              if (ej.pos.y >= roofY - 0.16 && Math.abs(lx) < colW - 0.10 && Math.abs(lz) < colL - 0.14) {
-                supportFloorY = Math.max(supportFloorY, roofY + standGroundY);
-                return;
-              }
-              const penX = colW - Math.abs(lx);
-              const penZ = colL - Math.abs(lz);
-              if (penX < penZ) {
-                const s = lx >= 0 ? 1 : -1;
-                ej.pos.x += rx * s * penX;
-                ej.pos.z += rz * s * penX;
-              } else {
-                const s = lz >= 0 ? 1 : -1;
-                ej.pos.x += fx * s * penZ;
-                ej.pos.z += fz * s * penZ;
-              }
-            }
-          };
-
-          resolveCarOBB(
-            standParent.position,
-            standParent.rotation.y,
-            carModel.halfW,
-            carModel.halfL,
-            (carModel.halfH ?? 0.56) * 2
-          );
-          if (collideCars) {
-            for (let i = 0; i < collideCars.length; i++) {
-              const ai = collideCars[i];
-              if (!ai || !ai.position) continue;
-              resolveCarOBB(
-                ai.position,
-                ai.yaw || 0,
-                ai.car?.halfW,
-                ai.car?.halfL,
-                ((ai.car?.halfH ?? 0.56) * 2)
-              );
-            }
-          }
-          resolveHumanWalls(ej, 0.48, false);
-
-          const prevAirVelY = ej.jumpVelY;
-          if (ej.pos.y <= supportFloorY) {
-            ej.pos.y = supportFloorY;
-            ej.jumpVelY = 0;
-            ej.wasOnGround = true;
+          if (!ej.wasOnGround) {
+            ej.jumpAirAge = (ej.jumpAirAge || 0) + dt;
           } else {
-            ej.wasOnGround = false;
+            ej.jumpAirAge = 0;
+          }
+
+          // Trigger parkour Wall Jump / Barrier Vault when jumping near or against a wall/collider
+          const canCheckVault =
+            !ej.wallJump &&
+            ej.wallJumpCooldown <= 0 &&
+            footInput?.jump &&
+            (ej.wasOnGround || ej.pos.y <= floorStandY + 0.16 || ej.jumpAirAge < 0.45);
+          if (canCheckVault) {
+            const vault = tryCreateWallVault(ej, moveX, moveZ, mLen, camYaw, groundY, collideCars);
+            if (vault) {
+              ej.wallJump = vault;
+              ej.jumpVelY = 0;
+              ej.wasOnGround = false;
+              ej.jumpAirAge = 0;
+            }
+          }
+
+          let inAirHop = false;
+          let walkSpd = 0;
+          let clipSpeed = footInput?.sprint ? 1.55 : 1.05;
+          let animModeFoot = 'idle';
+          let footPhase = ej.phaseAge * 8.8;
+          let prevAirVelY = ej.jumpVelY;
+          let supportFloorY = floorStandY;
+          let wallJumpLandingShock = 0;
+
+          if (ej.wallJump) {
+            const wj = ej.wallJump;
+            wj.age += dt;
+            const t = THREE.MathUtils.clamp(wj.age / wj.dur, 0, 1);
+            // Brief hand-plant onset (0..0.22) then smooth horizontal glide over the barrier
+            const horizU = t < 0.22
+              ? (t / 0.22) * 0.10
+              : 0.10 + 0.90 * ((t - 0.22) / 0.78) * ((t - 0.22) / 0.78) * (3 - 2 * ((t - 0.22) / 0.78));
+            const prevY = ej.pos.y;
+            ej.pos.x = THREE.MathUtils.lerp(wj.startPos.x, wj.endPos.x, horizU);
+            ej.pos.z = THREE.MathUtils.lerp(wj.startPos.z, wj.endPos.z, horizU);
+            const baseY = THREE.MathUtils.lerp(wj.startPos.y, wj.endPos.y, horizU);
+            const lift = Math.max(0.90, wj.apexY - Math.max(wj.startPos.y, wj.endPos.y));
+            const arc = Math.sin(Math.pow(t, 0.85) * Math.PI);
+            ej.pos.y = baseY + arc * lift;
+            ej.jumpVelY = (ej.pos.y - prevY) / Math.max(0.005, dt);
+
+            let yd = wj.yaw - ej.yaw;
+            while (yd > Math.PI) yd -= Math.PI * 2;
+            while (yd < -Math.PI) yd += Math.PI * 2;
+            ej.yaw += yd * (1 - Math.exp(-9.0 * dt));
+
+            inAirHop = t < 0.96;
+            walkSpd = 4.6;
+            animModeFoot = 'walljump';
+            footPhase = t;
+            ej.curSpd = walkSpd;
+            ej.curInAir = inAirHop;
+            ej.tiltX = 0;
+            ej.tiltZ = 0;
+
+            if (t >= 1) {
+              ej.pos.copy(wj.endPos);
+              ej.jumpVelY = 0;
+              ej.wasOnGround = true;
+              ej.wallJump = null;
+              ej.wallJumpCooldown = 0.20;
+              wallJumpLandingShock = 1.65;
+            }
+          } else {
+            if (footInput?.jump && (ej.wasOnGround || ej.pos.y <= floorStandY + 0.06) && ej.jumpVelY <= 0) {
+              ej.jumpVelY = isProceduralChar ? 5.4 : 6.4;
+              ej.wasOnGround = false;
+            }
+
+            if (mFwd > 0) {
+              walkSpd = footInput?.sprint ? 5.8 : 3.4;
+              clipSpeed = footInput?.sprint ? 1.55 : 1.05;
+            } else if (mFwd < 0) {
+              walkSpd = footInput?.sprint ? 3.2 : 2.2;
+              clipSpeed = footInput?.sprint ? -1.15 : -0.88;
+            } else if (mSide !== 0) {
+              walkSpd = footInput?.sprint ? 2.4 : 1.6;
+              clipSpeed = 0.85;
+            } else {
+              walkSpd = 0;
+            }
+            ej.pos.x += moveX * walkSpd * dt;
+            ej.pos.z += moveZ * walkSpd * dt;
+            resolveHumanWalls(ej, 0.48, false);
+
+            ej.jumpVelY -= 21.5 * dt;
+            ej.pos.y += ej.jumpVelY * dt;
+
+            // Exact solid OBB car-hull collision (player car + all AI cars) so player never clips through bumpers/doors/spoilers
+            const resolveCarOBB = (cPos, cYaw, cHalfW, cHalfL, cHeight) => {
+              const dx = ej.pos.x - cPos.x;
+              const dz = ej.pos.z - cPos.z;
+              const fx = Math.sin(cYaw);
+              const fz = Math.cos(cYaw);
+              const rx = Math.cos(cYaw);
+              const rz = -Math.sin(cYaw);
+              const lx = dx * rx + dz * rz;
+              const lz = dx * fx + dz * fz;
+              const colW = (cHalfW || 0.92) + 0.28;
+              const colL = (cHalfL || 1.60) + 0.28;
+              if (Math.abs(lx) < colW && Math.abs(lz) < colL) {
+                const roofY = cPos.y + (cHeight || 1.15);
+                if (ej.pos.y >= roofY - 0.16 && Math.abs(lx) < colW - 0.10 && Math.abs(lz) < colL - 0.14) {
+                  supportFloorY = Math.max(supportFloorY, roofY + standGroundY);
+                  return;
+                }
+                const penX = colW - Math.abs(lx);
+                const penZ = colL - Math.abs(lz);
+                if (penX < penZ) {
+                  const s = lx >= 0 ? 1 : -1;
+                  ej.pos.x += rx * s * penX;
+                  ej.pos.z += rz * s * penX;
+                } else {
+                  const s = lz >= 0 ? 1 : -1;
+                  ej.pos.x += fx * s * penZ;
+                  ej.pos.z += fz * s * penZ;
+                }
+              }
+            };
+
+            resolveCarOBB(
+              standParent.position,
+              standParent.rotation.y,
+              carModel.halfW,
+              carModel.halfL,
+              (carModel.halfH ?? 0.56) * 2
+            );
+            if (collideCars) {
+              for (let i = 0; i < collideCars.length; i++) {
+                const ai = collideCars[i];
+                if (!ai || !ai.position) continue;
+                resolveCarOBB(
+                  ai.position,
+                  ai.yaw || 0,
+                  ai.car?.halfW,
+                  ai.car?.halfL,
+                  ((ai.car?.halfH ?? 0.56) * 2)
+                );
+              }
+            }
+            resolveHumanWalls(ej, 0.48, false);
+
+            prevAirVelY = ej.jumpVelY;
+            if (ej.pos.y <= supportFloorY) {
+              ej.pos.y = supportFloorY;
+              ej.jumpVelY = 0;
+              ej.wasOnGround = true;
+            } else {
+              ej.wasOnGround = false;
+            }
+
+            inAirHop = ej.pos.y > supportFloorY + 0.06;
+            ej.curSpd = walkSpd;
+            ej.curInAir = inAirHop;
+            ej.tiltX = 0;
+            ej.tiltZ = 0;
+            const isFastFwd = mFwd > 0 && footInput?.sprint;
+            animModeFoot = inAirHop ? 'air' : walkSpd > 0.1 ? (isFastFwd ? 'run' : 'walk') : 'idle';
+            footPhase = ej.phaseAge * (isFastFwd ? 12.8 : 8.8);
           }
 
           const carDist = Math.hypot(ej.pos.x - standParent.position.x, ej.pos.z - standParent.position.z);
-          const inAirHop = ej.pos.y > supportFloorY + 0.06;
-          const animModeFoot = inAirHop ? 'air' : walkSpd > 0.1 ? (footInput?.sprint ? 'run' : 'walk') : 'idle';
-          const footPhase = ej.phaseAge * (footInput?.sprint ? 12.8 : 8.8);
-
-          // Face movement direction smoothly first so turn banking & head look-ahead match
-          if (mLen > 0.05) {
-            const wantYaw = Math.atan2(moveX, moveZ);
-            let yd = wantYaw - ej.yaw;
-            while (yd > Math.PI) yd -= Math.PI * 2;
-            while (yd < -Math.PI) yd += Math.PI * 2;
-            ej.yaw += yd * (1 - Math.exp(-14 * dt));
-          }
 
           if (humanDriver) {
-            const footLandShock = prevWasInAir && !inAirHop ? Math.min(2.2, Math.abs(prevAirVelY) * 0.25) : 0;
+            const footLandShock = wallJumpLandingShock || (prevWasInAir && !inAirHop ? Math.min(2.2, Math.abs(prevAirVelY) * 0.25) : 0);
             humanDriver.step(dt, {
               speed: walkSpd,
               maxWalkSpeed: 3.4,
@@ -1436,7 +1804,7 @@ export function createRacerGirlInstance({ carModel, characterId = 'racer_girl', 
           }
 
           stepAnimClipOrProcedural(dt, animModeFoot, footPhase, {
-            clipSpeed: footInput?.sprint ? 1.55 : 1.05,
+            clipSpeed,
             velY: ej.jumpVelY
           });
 
@@ -1444,7 +1812,19 @@ export function createRacerGirlInstance({ carModel, characterId = 'racer_girl', 
           anchor.rotation.set(0, ej.yaw, 0);
 
           if (!isProceduralChar) {
-            if (inAirHop) {
+            if (animModeFoot === 'walljump') {
+              for (const b of poseBones) {
+                if (b?.userData?.baseQuat) b.quaternion.copy(b.userData.baseQuat);
+              }
+              applyWallJumpLimbs({
+                root: girlRoot,
+                bones,
+                poseType: activeSpec.poseType,
+                u: footPhase,
+                driver: null,
+                bendBoneFn: bendBoneInCharSpace
+              });
+            } else if (inAirHop) {
               // Athletic running-jump stride pose in mid-air (forward knee tuck, trailing push leg, raised balance arms)
               const riseBias = THREE.MathUtils.clamp(ej.jumpVelY / 8.4, -0.5, 1.0);
               bendBoneInCharSpace(girlRoot, bones.spine2, _charRight, 0.14);
@@ -1459,10 +1839,11 @@ export function createRacerGirlInstance({ carModel, characterId = 'racer_girl', 
               bendBoneInCharSpace(girlRoot, bones.lForearm, _charRight, -0.85);
               bendBoneInCharSpace(girlRoot, bones.rForearm, _charRight, -0.85);
             } else if (walkSpd > 0.1) {
-              // Athletic running forward lean & symmetrical arm pump
-              const sprintBias = footInput?.sprint ? 1.0 : 0.45;
-              const swing = Math.sin(ej.phaseAge * (footInput?.sprint ? 14.5 : 10.5));
-              bendBoneInCharSpace(girlRoot, bones.spine2, _charRight, 0.12 + 0.14 * sprintBias);
+              // Athletic running forward lean & symmetrical arm pump (upright poise when stepping backward)
+              const sprintBias = mFwd > 0 && footInput?.sprint ? 1.0 : 0.45;
+              const stepSign = mFwd < 0 ? -1 : 1;
+              const swing = Math.sin(ej.phaseAge * (mFwd > 0 && footInput?.sprint ? 14.5 : 10.5) * stepSign);
+              bendBoneInCharSpace(girlRoot, bones.spine2, _charRight, mFwd < 0 ? 0.04 : 0.12 + 0.14 * sprintBias);
               bendBoneInCharSpace(girlRoot, bones.lUpperArm, _charRight, -0.35 + swing * (0.45 + 0.35 * sprintBias));
               bendBoneInCharSpace(girlRoot, bones.rUpperArm, _charRight, -0.35 - swing * (0.45 + 0.35 * sprintBias));
               bendBoneInCharSpace(girlRoot, bones.lForearm, _charRight, -1.05);
@@ -1471,7 +1852,7 @@ export function createRacerGirlInstance({ carModel, characterId = 'racer_girl', 
           }
 
           if (softBank) {
-            const landImpulse = prevWasInAir && !inAirHop ? 1.45 : 0;
+            const landImpulse = wallJumpLandingShock || (prevWasInAir && !inAirHop ? 1.45 : 0);
             softBank.step(dt, {
               velY: ej.jumpVelY,
               speed: walkSpd,
@@ -1484,7 +1865,7 @@ export function createRacerGirlInstance({ carModel, characterId = 'racer_girl', 
           prevWasInAir = inAirHop;
 
           const distDoor = Math.hypot(ej.pos.x - _tmpDoorPos.x, ej.pos.z - _tmpDoorPos.z);
-          ej.nearCarDoor = (distDoor < 2.6 || carDist < 2.95) && carUpright;
+          ej.nearCarDoor = (distDoor < 2.6 || carDist < 2.95) && carUpright && !ej.wallJump;
           carModel.setDoorOpen?.(ej.nearCarDoor ? 0.38 : 0);
           return;
         }

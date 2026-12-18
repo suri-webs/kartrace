@@ -710,6 +710,95 @@ function applyFingersAndEyelids(root, bones, curlAmount, driver, bendBoneFn) {
 }
 
 /**
+ * Procedural 3-phase parkour barrier vault / wall-jump limbs (hand plant -> hurdle vault -> landing absorb).
+ */
+export function applyWallJumpLimbs({
+  root,
+  bones,
+  poseType = 'procedural_tpose',
+  u = 0,
+  driver = null,
+  bendBoneFn
+}) {
+  if (!root || !bones || !bendBoneFn) return;
+  const t = THREE.MathUtils.clamp(u, 0, 1);
+  const isProc = poseType !== 'animated';
+  const armRestZ = poseType === 'procedural_tpose' ? 1.13 : poseType === 'procedural_apose' ? 0.44 : 0;
+
+  // Stage weights:
+  // plant (0..0.38): reach hands up/forward to barrier crest while driving lead knee up to wall
+  // vault (0.22..0.78): lean chest over crest, press arms past hips, tuck knees high to clear rail
+  // land  (0.66..1.00): open legs cleanly for landing & absorb impact
+  const plant = Math.sin(THREE.MathUtils.clamp(t / 0.38, 0, 1) * Math.PI);
+  const vault = Math.sin(THREE.MathUtils.clamp((t - 0.22) / 0.56, 0, 1) * Math.PI);
+  const landPrep = THREE.MathUtils.clamp((t - 0.66) / 0.34, 0, 1);
+  const absorb = Math.sin(THREE.MathUtils.clamp((t - 0.80) / 0.20, 0, 1) * Math.PI);
+
+  if (isProc) {
+    const clavDrop = 0.04;
+    const clavLift = plant * 0.16 - vault * 0.08;
+    if (bones.lClavicle) bendBoneFn(root, bones.lClavicle, _charFwd, -clavDrop + clavLift);
+    if (bones.rClavicle) bendBoneFn(root, bones.rClavicle, _charFwd, clavDrop - clavLift);
+  }
+
+  const torsoLean = plant * 0.22 + vault * 0.46 + absorb * 0.22 - landPrep * 0.10;
+  if (isProc && bones.lowerSpine) {
+    bendBoneFn(root, bones.lowerSpine, _charRight, torsoLean * 0.35);
+    if (bones.spine) bendBoneFn(root, bones.spine, _charRight, torsoLean * 0.35);
+    if (bones.spine2) bendBoneFn(root, bones.spine2, _charRight, torsoLean * 0.30);
+  } else if (bones.spine2) {
+    bendBoneFn(root, bones.spine2, _charRight, torsoLean * 0.78);
+  }
+  if (bones.spine2) {
+    bendBoneFn(root, bones.spine2, _charUp, vault * 0.16 - absorb * 0.04);
+  }
+
+  if (isProc && bones.neck) bendBoneFn(root, bones.neck, _charRight, -torsoLean * 0.32);
+  if (bones.head) {
+    bendBoneFn(root, bones.head, _charRight, -torsoLean * (isProc ? 0.48 : 0.62) - plant * 0.10);
+    bendBoneFn(root, bones.head, _charUp, -vault * 0.12);
+  }
+
+  const lArmPitch = -1.62 * plant + 0.32 * vault - 0.56 * Math.sin(landPrep * Math.PI * 0.75);
+  const rArmPitch = -1.48 * plant + 0.24 * vault - 0.50 * Math.sin(landPrep * Math.PI * 0.75);
+  const armSplay = 0.08 + vault * 0.18 + landPrep * 0.22;
+  if (bones.lUpperArm) {
+    bendBoneFn(root, bones.lUpperArm, _charFwd, armRestZ > 0 ? -armRestZ + armSplay : armSplay);
+    bendBoneFn(root, bones.lUpperArm, _charRight, lArmPitch);
+  }
+  if (bones.rUpperArm) {
+    bendBoneFn(root, bones.rUpperArm, _charFwd, armRestZ > 0 ? armRestZ - armSplay : -armSplay);
+    bendBoneFn(root, bones.rUpperArm, _charRight, rArmPitch);
+  }
+  const lElbow = -0.42 * plant - 0.96 * vault - 0.46 * (landPrep + absorb * 0.4);
+  const rElbow = -0.52 * plant - 0.92 * vault - 0.46 * (landPrep + absorb * 0.4);
+  if (bones.lForearm) bendBoneFn(root, bones.lForearm, _charRight, lElbow);
+  if (bones.rForearm) bendBoneFn(root, bones.rForearm, _charRight, rElbow);
+
+  const lHip = -0.95 * plant - 1.24 * vault - 0.38 * absorb;
+  const rHip = 0.22 * plant - 1.05 * vault - 0.32 * absorb;
+  const lKnee = 1.28 * plant + 1.62 * vault + 0.76 * absorb;
+  const rKnee = 0.55 * plant + 1.48 * vault + 0.72 * absorb;
+  if (bones.lThigh) {
+    bendBoneFn(root, bones.lThigh, _charRight, lHip);
+    bendBoneFn(root, bones.lThigh, _charFwd, -0.05 - vault * 0.08);
+  }
+  if (bones.rThigh) {
+    bendBoneFn(root, bones.rThigh, _charRight, rHip);
+    bendBoneFn(root, bones.rThigh, _charFwd, 0.05 + vault * 0.08);
+  }
+  if (bones.lCalf) bendBoneFn(root, bones.lCalf, _charRight, lKnee);
+  if (bones.rCalf) bendBoneFn(root, bones.rCalf, _charRight, rKnee);
+
+  if (isProc) {
+    if (bones.lAnkle) bendBoneFn(root, bones.lAnkle, _charRight, 0.26 * (plant + vault) - 0.28 * absorb);
+    if (bones.rAnkle) bendBoneFn(root, bones.rAnkle, _charRight, 0.22 * (plant + vault) - 0.28 * absorb);
+    applyFingersAndEyelids(root, bones, 0.52 * plant + 0.25 * vault, driver, bendBoneFn);
+    if (driver) applyHairPhysics(root, bones, driver, bendBoneFn, false);
+  }
+}
+
+/**
  * Procedural biomechanical animation for clip-less skeletons (Hinata T-pose, Moto Driver A-pose).
  */
 export function applyProceduralBodyPose({
@@ -832,6 +921,23 @@ export function applyProceduralBodyPose({
     bendBoneFn(root, bones.lHand, _charUp, -0.18);
     bendBoneFn(root, bones.rHand, _charUp, 0.18);
     if (driver) applyHairPhysics(root, bones, driver, bendBoneFn, false);
+    return;
+  }
+
+  if (animState === 'walljump') {
+    const u = THREE.MathUtils.clamp(phase, 0, 1);
+    const hipTuck = Math.sin(THREE.MathUtils.clamp((u - 0.16) / 0.62, 0, 1) * Math.PI) * 0.07;
+    if (bones.hips) {
+      shiftBoneInCharSpace(root, bones.hips, _charUp, 1.66, hipTuck);
+    }
+    applyWallJumpLimbs({
+      root,
+      bones,
+      poseType,
+      u,
+      driver,
+      bendBoneFn
+    });
     return;
   }
 

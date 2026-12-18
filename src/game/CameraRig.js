@@ -160,13 +160,16 @@ export class CameraRig {
     if (isEjected && humanCam?.humanWorldPos) {
       const toCarX = carPos.x - humanCam.humanWorldPos.x;
       const toCarZ = carPos.z - humanCam.humanWorldPos.z;
-      const toCarDist = Math.hypot(toCarX, toCarZ);
       const isClimbing = humanCam.ejectPhase === 'climb' || humanCam.ejectPhase === 'waitupright';
-      if (isClimbing || toCarDist < 1.35) {
+      const isFaceAlignedPhase =
+        humanCam.ejectPhase === 'onfoot' ||
+        humanCam.ejectPhase === 'walljump' ||
+        humanCam.ejectPhase === 'getup';
+      if (isClimbing) {
         targetYaw = yaw;
-      } else if (humanCam.ejectPhase === 'onfoot') {
-        // Without mouse camera rotation, gently keep player's car framed ahead when far away
-        targetYaw = toCarDist > 2.6 ? Math.atan2(toCarX, toCarZ) : this.camYaw;
+      } else if (isFaceAlignedPhase && typeof humanCam.humanYaw === 'number') {
+        // Keep over-shoulder camera aligned behind where the driver's face actually points
+        targetYaw = humanCam.humanYaw;
       } else {
         targetYaw = Math.atan2(toCarX, toCarZ);
       }
@@ -188,8 +191,12 @@ export class CameraRig {
     while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
     while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
     // Calm deadzone (~4.5 deg) so minor steering corrections stay rock-steady; ramps smoothly on real corners
+    const isFootFollow = Boolean(
+      isEjected &&
+      (humanCam?.ejectPhase === 'onfoot' || humanCam?.ejectPhase === 'walljump' || humanCam?.ejectPhase === 'getup')
+    );
     const turnMag = Math.min(1, Math.max(0, (Math.abs(yawDiff) - 0.08) / 0.50));
-    const yawFollowRate = isEjected ? 3.2 : THREE.MathUtils.lerp(0.85, 2.8, turnMag);
+    const yawFollowRate = isFootFollow ? 2.6 : (isEjected ? 2.4 : THREE.MathUtils.lerp(0.85, 2.8, turnMag));
     this.camYaw += yawDiff * (1 - Math.exp(-yawFollowRate * dt));
 
     // Keep horizon view calmly anchored to camYaw without swinging with car nose twitch
@@ -200,7 +207,7 @@ export class CameraRig {
     let lookYawDiff = desiredLookYaw - this.lookYaw;
     while (lookYawDiff > Math.PI) lookYawDiff -= Math.PI * 2;
     while (lookYawDiff < -Math.PI) lookYawDiff += Math.PI * 2;
-    this.lookYaw += lookYawDiff * (1 - Math.exp(-4.2 * dt));
+    this.lookYaw += lookYawDiff * (1 - Math.exp(-(isFootFollow ? 4.0 : 4.2) * dt));
 
     const effCamYaw = this.camYaw + this.userYawOffset;
     const effLookYaw = this.lookYaw + this.userYawOffset;

@@ -115,6 +115,7 @@ export function attachWebSocketServer(httpServer, { path: wsPath = '/ws' } = {})
         color: p.color,
         slot: p.slot,
         ready: p.ready,
+        mic: Boolean(p.mic),
         finished: p.finished,
         finishTimeMs: p.finishTimeMs
       }))
@@ -190,6 +191,7 @@ export function attachWebSocketServer(httpServer, { path: wsPath = '/ws' } = {})
           slot: 0,
           color: SLOT_COLORS[0],
           ready: true,
+          mic: Boolean(msg.mic),
           finished: false,
           finishTimeMs: 0
         };
@@ -235,6 +237,7 @@ export function attachWebSocketServer(httpServer, { path: wsPath = '/ws' } = {})
           slot,
           color: SLOT_COLORS[slot % SLOT_COLORS.length],
           ready: false,
+          mic: Boolean(msg.mic),
           finished: false,
           finishTimeMs: 0
         };
@@ -428,6 +431,35 @@ export function attachWebSocketServer(httpServer, { path: wsPath = '/ws' } = {})
           finishTimeMs: player.finishTimeMs
         }, client.id);
         broadcastRoom(room, { type: 'room_state', room: serializeRoom(room) });
+        break;
+      }
+
+      case 'voice_state': {
+        const room = rooms.get(client.roomCode);
+        const player = room?.players.get(client.id);
+        if (!room || !player) return;
+        player.mic = Boolean(msg.micEnabled);
+        broadcastRoom(room, {
+          type: 'voice_state',
+          playerId: client.id,
+          micEnabled: player.mic,
+          speaking: Boolean(msg.speaking)
+        }, client.id);
+        break;
+      }
+
+      case 'voice_signal': {
+        const room = rooms.get(client.roomCode);
+        if (!room || !room.players.has(client.id)) return;
+        const targetClient = clients.get(msg.targetId);
+        if (targetClient && targetClient.roomCode === room.code) {
+          sendJson(targetClient, {
+            type: 'voice_signal',
+            fromId: client.id,
+            desc: msg.desc || null,
+            candidate: msg.candidate || null
+          });
+        }
         break;
       }
 

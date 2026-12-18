@@ -619,6 +619,18 @@ export class WeaponSystem {
     }
   }
 
+  rebindBotCar(botId, newCar) {
+    const bw = this.aiWeapons.get(botId);
+    if (!bw || !newCar?.equipWeapon) return;
+    const vis = this._instantiateWeaponVisual(bw.def, this.weaponTemplates.get(bw.def.id));
+    bw.group = vis.group;
+    bw.mixer = vis.mixer;
+    bw.animAction = vis.animAction;
+    bw.beamNodes = vis.beamNodes;
+    bw.hasRealModel = Boolean(this.weaponTemplates.get(bw.def.id));
+    newCar.equipWeapon(vis.group, vis.muzzleOffset);
+  }
+
   spawnRemoteShot({ ownerId, ownerName, ownerCar, weaponId, origin, dir, ownerVel = null, targetPos = null }) {
     if (!origin || !dir) return;
     const def = this.getWeaponDefById(weaponId);
@@ -2018,7 +2030,7 @@ export class WeaponSystem {
         if (!p.isRemoteProj) {
           let hitOk = false;
           if (p.def.id === 'snowball' && hitCar.freeze) {
-            hitOk = hitCar.freeze(4.5);
+            hitOk = hitCar.freeze(3.0);
             this._spawnExplosion(hitCar.position, p.def, true);
             if (hitOk) {
               if (p.ownerId === myOwnerId) this.kills++;
@@ -2034,7 +2046,7 @@ export class WeaponSystem {
               if (onHitBanner) onHitBanner(`${hitCar.name.toUpperCase()} FROZEN!`, 2.0);
             }
           } else {
-            hitOk = hitCar.destroy(p.vel.x, p.vel.z, p.def.id);
+            hitOk = hitCar.destroy(p.vel.x, p.vel.z, p.def.id, this.particles);
             if (hitOk && hitCar.car?.setWrecked) {
               hitCar.car.setWrecked(true, this.particles, p.vel, hitCar.position.y);
             }

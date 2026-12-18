@@ -20,6 +20,23 @@ let sharedFlameTex = null;
 let sharedCoreTex = null;
 let sharedNozzleGlowTex = null;
 let sharedBrakeGlowTex = null;
+let sharedUnitPanelGeo = null;
+const sharedPanelMatCache = new Map();
+
+function getSharedPanelGeometry() {
+  if (!sharedUnitPanelGeo) sharedUnitPanelGeo = new THREE.BoxGeometry(1, 1, 1);
+  return sharedUnitPanelGeo;
+}
+
+function getSharedPanelMaterial(colorHex) {
+  const key = Number(colorHex) || 0x334155;
+  let mat = sharedPanelMatCache.get(key);
+  if (!mat) {
+    mat = new THREE.MeshLambertMaterial({ color: key });
+    sharedPanelMatCache.set(key, mat);
+  }
+  return mat;
+}
 
 function getSharedBrakeGlowTexture() {
   if (sharedBrakeGlowTex) return sharedBrakeGlowTex;
@@ -1294,16 +1311,29 @@ export function createCarInstance({ carId = 'cartoon_sports', liveryColor = null
     }
   }
 
-  // Fallback painted body panels for merged-mesh cars (e.g. Fennec, 488, Cartoon GT) so bumpers/hood still tear off
+  // Fallback painted body panels for merged-mesh cars so bumpers/hood/spoiler/doors visibly tear off
   const syntheticPanels = [];
-  if (matchedList.length < 3) {
+  if (matchedList.length < 4) {
     const primaryPaintHex = liveryColor ?? paintMaterials[0]?.userData?.origColorHex ?? damageMaterials[0]?.userData?.origColorHex ?? 0x334155;
-    syntheticPanels.push(
-      { size: [1.18, 0.20, 0.22], offset: [0, -0.20, halfL * 0.92], color: primaryPaintHex, threshold: 0.36, broken: false },
-      { size: [0.96, 0.07, 0.30], offset: [0, 0.40, -halfL * 0.88], color: 0x1e242c, threshold: 0.56, broken: false },
-      { size: [0.94, 0.06, 0.72], offset: [0, 0.14, halfL * 0.52], color: primaryPaintHex, threshold: 0.78, broken: false }
-    );
+    const panelSpecs = [
+      { size: [1.24, 0.22, 0.24], offset: [0, -0.18, halfL * 0.92], color: primaryPaintHex, threshold: 0.34, broken: false },
+      { size: [1.02, 0.08, 0.32], offset: [0, 0.42, -halfL * 0.88], color: 0x1e242c, threshold: 0.52, broken: false },
+      { size: [0.98, 0.07, 0.74], offset: [0, 0.16, halfL * 0.52], color: primaryPaintHex, threshold: 0.70, broken: false },
+      { size: [0.10, 0.34, 0.86], offset: [-halfW * 0.92, -0.02, -0.05], color: primaryPaintHex, threshold: 0.82, broken: false },
+      { size: [0.10, 0.34, 0.86], offset: [halfW * 0.92, -0.02, -0.05], color: primaryPaintHex, threshold: 0.90, broken: false }
+    ];
+    for (let i = 0; i < panelSpecs.length; i++) {
+      syntheticPanels.push(panelSpecs[i]);
+    }
   }
+
+  let matricesDirty = true;
+  const ensureWorldMatrices = () => {
+    if (!matricesDirty) return;
+    carRoot.updateMatrixWorld(true);
+    matricesDirty = false;
+  };
+  const _blastScatterVel = new THREE.Vector3();
 
   const processDetachments = (particles, carVel, groundY) => {
     if (damageLevel <= 0.01) {
@@ -1317,23 +1347,44 @@ export function createCarInstance({ carId = 'cartoon_sports', liveryColor = null
       return;
     }
     if (!particles?.spawnDetachedPart) return;
-    for (const p of detachableParts) {
+    ensureWorldMatrices();
+    const baseVx = carVel?.x || 0;
+    const baseVy = carVel?.y || 0;
+    const baseVz = carVel?.z || 0;
+    const needBlastKick = Math.hypot(baseVx, baseVz) < 4.5 && damageLevel >= 0.88;
+
+    for (let i = 0; i < detachableParts.length; i++) {
+      const p = detachableParts[i];
       if (!p.broken && damageLevel >= p.threshold) {
         p.broken = true;
         p.node.visible = false;
-        particles.spawnDetachedPart(p.node, carVel, groundY);
+        if (needBlastKick) {
+          const ang = (i * 1.9 + 0.5);
+          _blastScatterVel.set(Math.cos(ang) * 7.5, Math.max(baseVy, 4.5), Math.sin(ang) * 7.5);
+          particles.spawnDetachedPart(p.node, _blastScatterVel, groundY);
+        } else {
+          particles.spawnDetachedPart(p.node, carVel, groundY);
+        }
       }
     }
-    for (const sp of syntheticPanels) {
+    for (let i = 0; i < syntheticPanels.length; i++) {
+      const sp = syntheticPanels[i];
       if (!sp.broken && damageLevel >= sp.threshold) {
         sp.broken = true;
         const panelMesh = new THREE.Mesh(
-          new THREE.BoxGeometry(sp.size[0], sp.size[1], sp.size[2]),
-          new THREE.MeshLambertMaterial({ color: sp.color })
+          getSharedPanelGeometry(),
+          getSharedPanelMaterial(sp.color)
         );
+        panelMesh.scale.set(sp.size[0], sp.size[1], sp.size[2]);
         panelMesh.position.set(sp.offset[0], sp.offset[1], sp.offset[2]);
         rollPivot.add(panelMesh);
-        particles.spawnDetachedPart(panelMesh, carVel, groundY);
+        if (needBlastKick) {
+          const ang = (i * 1.45 + 0.9);
+          _blastScatterVel.set(Math.cos(ang) * 8.2, Math.max(baseVy, 5.2), Math.sin(ang) * 8.2);
+          particles.spawnDetachedPart(panelMesh, _blastScatterVel, groundY);
+        } else {
+          particles.spawnDetachedPart(panelMesh, carVel, groundY);
+        }
         rollPivot.remove(panelMesh);
       }
     }
@@ -1484,19 +1535,20 @@ export function createCarInstance({ carId = 'cartoon_sports', liveryColor = null
     },
     getWeaponMuzzleWorldPos(outVec) {
       carRoot.updateMatrixWorld(true);
+      matricesDirty = false;
       outVec.copy(weaponMuzzleLocal);
       weaponSocket.localToWorld(outVec);
       return outVec;
     },
     getHoodWorldPos(outVec) {
-      carRoot.updateMatrixWorld(true);
+      ensureWorldMatrices();
       outVec.set(0, halfH * 0.42, halfL * 0.56);
       rollPivot.localToWorld(outVec);
       return outVec;
     },
     setDamage(level = 0, particles = null, carVel = null, groundY = 0.06) {
       const clamped = THREE.MathUtils.clamp(level, 0, 1);
-      if (Math.abs(clamped - damageLevel) < 0.02 && clamped !== 0 && clamped !== 1) return;
+      if (Math.abs(clamped - damageLevel) < 0.02 && clamped !== 0 && clamped !== 1 && !particles) return;
       damageLevel = clamped;
       if (damageLevel >= 0.95) freezeShellGroup.visible = false;
       processDetachments(particles, carVel, groundY);
@@ -1517,7 +1569,7 @@ export function createCarInstance({ carId = 'cartoon_sports', liveryColor = null
       applyBodyState();
     },
     getTireContactPositions(outPositions, rearOnly = true) {
-      chassisPivot.updateMatrixWorld(true);
+      ensureWorldMatrices();
       let idx = 0;
       for (const w of wheels) {
         if (rearOnly && w.isFront) continue;
@@ -1546,6 +1598,7 @@ export function createCarInstance({ carId = 'cartoon_sports', liveryColor = null
       braking,
       continuousFlame = 0
     }) {
+      matricesDirty = true;
       // Clamp per-frame angular step below spoke Nyquist limit so wheels never appear frozen at speed
       const rawStep = (speed / 0.32) * dt;
       const maxStep = 0.34;

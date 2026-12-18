@@ -19,6 +19,8 @@ export class CarPhysics {
     this.gearbox = gearbox;
     this.paceScale = paceScale;
     this.carProfile = carProfile || {};
+    this.halfW = 0.90;
+    this.halfL = 1.56;
 
     this.position = new THREE.Vector3();
     this.velocity = new THREE.Vector3();
@@ -51,6 +53,7 @@ export class CarPhysics {
     this.frozenTimer = 0;
     this.ejectedTimer = 0;
     this.pendingEjection = null;
+    this.pendingCrashedBlast = false;
     this.justEjected = null;
     this.justCrashedBlast = false;
     this.flipPitch = 0;
@@ -98,6 +101,11 @@ export class CarPhysics {
     this.carProfile = carProfile || {};
   }
 
+  setCarDimensions(halfW = 0.90, halfL = 1.56) {
+    this.halfW = Math.max(0.65, Number(halfW) || 0.90);
+    this.halfL = Math.max(1.10, Number(halfL) || 1.56);
+  }
+
   resetToPose(pos, yaw) {
     this.position.copy(pos);
     const proj = this.trackProgress.project(this.position, -1);
@@ -124,6 +132,7 @@ export class CarPhysics {
     this.frozenTimer = 0;
     this.ejectedTimer = 0;
     this.pendingEjection = null;
+    this.pendingCrashedBlast = false;
     this.justEjected = null;
     this.justCrashedBlast = false;
     this.flipPitch = 0;
@@ -166,6 +175,7 @@ export class CarPhysics {
     this.ejectedTimer = 0;
     this.frozenTimer = 0;
     this.pendingEjection = null;
+    this.pendingCrashedBlast = false;
     this.justEjected = null;
     this.justCrashedBlast = false;
     this.prevGroundY = this.position.y;
@@ -274,7 +284,7 @@ export class CarPhysics {
 
   applyWeaponHit(dirX = 0, dirZ = 1, weaponId = 'rocket') {
     if (weaponId === 'snowball') {
-      this.frozenTimer = 2.4;
+      this.frozenTimer = 3.0;
       this.velocity.multiplyScalar(0.25);
       return;
     }
@@ -304,11 +314,55 @@ export class CarPhysics {
     }
   }
 
+  applyCarBump({ nx = 0, nz = 1, impulse = 6, hitSpeed = 10 } = {}) {
+    const len = Math.hypot(nx, nz) || 1;
+    const rxN = nx / len;
+    const rzN = nz / len;
+    const imp = Math.min(24, Math.max(2.0, Number(impulse) || 5));
+    const spd = Math.min(45, Math.max(2.0, Number(hitSpeed) || imp));
+
+    this.position.x += rxN * 0.16;
+    this.position.z += rzN * 0.16;
+    this.velocity.x += rxN * imp * 0.72;
+    this.velocity.z += rzN * imp * 0.72;
+    this.lastWallImpact = Math.max(this.lastWallImpact, Math.min(1, spd / 18));
+
+    const prevDmg = this.damage || 0;
+    if (spd >= 8.0 && this.damageCooldown <= 0) {
+      this.damage = Math.min(1.0, prevDmg + Math.min(0.28, (spd - 7.0) / 52));
+      this.damageCooldown = 0.36;
+      this.damageRecoveryDelay = 5.5;
+    }
+
+    if (spd >= 10.5 && this.airHeight < 0.25) {
+      const fx = Math.sin(this.yaw);
+      const fz = Math.cos(this.yaw);
+      const rx = fz;
+      const rz = -fx;
+      const fwdDot = rxN * fx + rzN * fz;
+      const sideSign = (rxN * rx + rzN * rz) >= 0 ? -1 : 1;
+      const sev = THREE.MathUtils.clamp((spd - 10.5) / 34, 0.2, 1.0);
+      this.airVelY = Math.max(this.airVelY, 1.8 + sev * 2.8);
+      if (Math.abs(fwdDot) > 0.65) {
+        this.flipPitchVel += (fwdDot > 0 ? 1 : -1) * (2.6 + sev * 2.8);
+        this.flipRollVel += sideSign * (1.6 + sev * 2.0);
+      } else {
+        this.flipRollVel += sideSign * (3.0 + sev * 3.6);
+      }
+    }
+
+    if (prevDmg < 0.88 && this.damage >= 0.88) {
+      this.pendingCrashedBlast = true;
+      this.applyWeaponHit(rxN, rzN, 'rocket');
+    }
+  }
+
   step(dt, input, aiCars = []) {
     this.justFellHazard = null;
     this.justEjected = this.pendingEjection || null;
     this.pendingEjection = null;
-    this.justCrashedBlast = false;
+    this.justCrashedBlast = Boolean(this.pendingCrashedBlast);
+    this.pendingCrashedBlast = false;
     const prevDmgForBlast = this.damage || 0;
     if (this.damageCooldown > 0) this.damageCooldown = Math.max(0, this.damageCooldown - dt);
     if (this.damage > 0) {
@@ -795,50 +849,98 @@ export class CarPhysics {
       }
     }
 
-    // Realistic Car-to-Car momentum transfer & AI knockback
-    for (const ai of aiCars) {
+    // Unified 2D OBB (Oriented Bounding Box) Car-to-Car collision solver for AI & Multiplayer identically
+    const fxA = Math.sin(this.yaw);
+    const fzA = Math.cos(this.yaw);
+    const rxA = fzA;
+    const rzA = -fxA;
+    const hwA = this.halfW * 0.94;
+    const hlA = this.halfL * 0.94;
+
+    for (let ci = 0; ci < aiCars.length; ci++) {
+      const ai = aiCars[ci];
+      if (!ai || !ai.position) continue;
+      if (Math.abs(this.position.y - ai.position.y) > 2.2) continue;
+
+      const hwB = (ai.car?.halfW ?? 0.90) * 0.94;
+      const hlB = (ai.car?.halfL ?? 1.56) * 0.94;
+      const maxReach = hwA + hlA + hwB + hlB;
       const dx = this.position.x - ai.position.x;
       const dz = this.position.z - ai.position.z;
-      const dist = Math.hypot(dx, dz);
-      const minSep = 2.55;
-      if (dist > 0.01 && dist < minSep) {
-        const nx = dx / dist;
-        const nz = dz / dist;
-        const overlap = minSep - dist;
-        // Split separation 50/50 so hitting an AI car visibly shoves it aside
-        this.position.x += nx * overlap * 0.5;
-        this.position.z += nz * overlap * 0.5;
-        ai.position.x -= nx * overlap * 0.5;
-        ai.position.z -= nz * overlap * 0.5;
+      if (Math.abs(dx) > maxReach || Math.abs(dz) > maxReach) continue;
 
-        const relVn = (this.velocity.x - ai.velocity.x) * nx + (this.velocity.z - ai.velocity.z) * nz;
-        if (relVn < 0) {
-          const hitSpd = Math.abs(relVn);
-          const impulse = hitSpd * 0.95;
-          const selfMass = carPhys.massScale ?? 1.0;
-          const aiMass = ai.physics?.carProfile?.massScale ?? 1.0;
-          const selfKnock = THREE.MathUtils.clamp(aiMass / Math.max(0.5, selfMass), 0.72, 1.35);
-          const aiKnock = THREE.MathUtils.clamp(selfMass / Math.max(0.5, aiMass), 0.72, 1.35);
-          // Player reacts proportionally to vehicle mass
-          this.velocity.x += nx * impulse * 0.65 * selfKnock;
-          this.velocity.z += nz * impulse * 0.65 * selfKnock;
-          this.velocity.multiplyScalar(0.92);
-          // AI visibly gets knocked sideways AND flips/barrel-rolls on hard ramming!
-          ai.applyImpact(-nx, -nz, Math.max(4.5, impulse * 1.25 * aiKnock), hitSpd);
-          // Hard high-speed T-bone/corner collision flips/tilts player car realistically
-          if (hitSpd > 18 && this.airHeight < 0.2) {
-            const sideSign = (nx * this._right.x + nz * this._right.z) >= 0 ? -1 : 1;
-            const sev = THREE.MathUtils.clamp((hitSpd - 18) / 35, 0.2, 1.0);
-            this.airVelY = Math.max(this.airVelY, 1.8 + sev * 2.8);
-            this.flipRollVel += sideSign * (2.8 + sev * 3.2);
-          }
-          if (hitSpd > 8.5 && this.damageCooldown <= 0) {
-            this.damage = Math.min(1, this.damage + Math.min(0.24, (hitSpd - 7.5) / 60));
-            this.damageCooldown = 0.38;
-            this.damageRecoveryDelay = 5.5;
-          }
-          this.lastWallImpact = Math.max(this.lastWallImpact, Math.min(1, hitSpd / 18));
+      const yawB = ai.yaw || 0;
+      const fxB = Math.sin(yawB);
+      const fzB = Math.cos(yawB);
+      const rxB = fzB;
+      const rzB = -fxB;
+
+      // 4 SAT face axes of both cars (zero heap allocation)
+      let minOverlap = Infinity;
+      let nx = 0;
+      let nz = 0;
+      let separated = false;
+
+      for (let axisIdx = 0; axisIdx < 4; axisIdx++) {
+        let ax, az;
+        if (axisIdx === 0) { ax = rxA; az = rzA; }
+        else if (axisIdx === 1) { ax = fxA; az = fzA; }
+        else if (axisIdx === 2) { ax = rxB; az = rzB; }
+        else { ax = fxB; az = fzB; }
+
+        const centerProj = Math.abs(dx * ax + dz * az);
+        const radA = hwA * Math.abs(rxA * ax + rzA * az) + hlA * Math.abs(fxA * ax + fzA * az);
+        const radB = hwB * Math.abs(rxB * ax + rzB * az) + hlB * Math.abs(fxB * ax + fzB * az);
+        const pen = radA + radB - centerProj;
+        if (pen <= 0) {
+          separated = true;
+          break;
         }
+        if (pen < minOverlap) {
+          minOverlap = pen;
+          nx = ax;
+          nz = az;
+        }
+      }
+
+      if (separated || !Number.isFinite(minOverlap) || minOverlap <= 0) continue;
+
+      // Orient separation normal cleanly from rival (ai) -> self (this)
+      if (dx * nx + dz * nz < 0) {
+        nx = -nx;
+        nz = -nz;
+      }
+
+      const overlap = Math.min(minOverlap, 1.4);
+      this.position.x += nx * overlap * 0.5;
+      this.position.z += nz * overlap * 0.5;
+      ai.position.x -= nx * overlap * 0.5;
+      ai.position.z -= nz * overlap * 0.5;
+
+      const relVn = (this.velocity.x - ai.velocity.x) * nx + (this.velocity.z - ai.velocity.z) * nz;
+      if (relVn < 0) {
+        const hitSpd = Math.abs(relVn);
+        const impulse = hitSpd * 0.95;
+        const selfMass = carPhys.massScale ?? 1.0;
+        const aiMass = ai.physics?.carProfile?.massScale ?? 1.0;
+        const selfKnock = THREE.MathUtils.clamp(aiMass / Math.max(0.5, selfMass), 0.72, 1.35);
+        const aiKnock = THREE.MathUtils.clamp(selfMass / Math.max(0.5, aiMass), 0.72, 1.35);
+        this.velocity.x += nx * impulse * 0.65 * selfKnock;
+        this.velocity.z += nz * impulse * 0.65 * selfKnock;
+        this.velocity.multiplyScalar(0.92);
+        ai.applyImpact(-nx, -nz, Math.max(4.5, impulse * 1.25 * aiKnock), hitSpd);
+        if (hitSpd > 18 && this.airHeight < 0.2) {
+          const sideSign = (nx * this._right.x + nz * this._right.z) >= 0 ? -1 : 1;
+          const sev = THREE.MathUtils.clamp((hitSpd - 18) / 35, 0.2, 1.0);
+          this.airVelY = Math.max(this.airVelY, 1.8 + sev * 2.8);
+          this.flipRollVel += sideSign * (2.8 + sev * 3.2);
+        }
+        if (hitSpd > 8.5 && this.damageCooldown <= 0) {
+          this.damage = Math.min(1, this.damage + Math.min(0.24, (hitSpd - 7.5) / 60));
+          this.damageCooldown = 0.38;
+          this.damageRecoveryDelay = 5.5;
+        }
+        this.lastWallImpact = Math.max(this.lastWallImpact, Math.min(1, hitSpd / 18));
       }
     }
 

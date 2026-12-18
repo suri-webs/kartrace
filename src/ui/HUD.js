@@ -23,9 +23,12 @@ export class HUD {
     this.elFps = document.getElementById('hud-fps');
     this.elPingRow = document.getElementById('hud-ping-row');
     this.elPing = document.getElementById('hud-ping');
+    this.elRoster = document.getElementById('hud-roster');
+    this._rosterNodes = [];
     this.elGear = document.getElementById('hud-gear');
     this.elSpeed = document.getElementById('hud-speed');
     this.elRpmFill = document.getElementById('hud-rpm-fill');
+    this.rpmSegs = Array.from(document.querySelectorAll('#hud-rpm-segs .rpm-seg'));
     this.elThr = document.getElementById('bar-thr');
     this.elBrk = document.getElementById('bar-brk');
     this.elWrongWay = document.getElementById('wrong-way');
@@ -50,6 +53,7 @@ export class HUD {
     this.minimap = document.getElementById('minimap-canvas');
     this.mctx = this.minimap.getContext('2d');
     this.elTrackTag = document.querySelector('.track-tag');
+    this.elTrackTitle = document.getElementById('hud-track-name');
     this.bannerTimer = 0;
     this._minimapFrame = 0;
     this._cache = {};
@@ -63,6 +67,11 @@ export class HUD {
   setTrackProgress(trackProgress, trackTag = 'GRAND PRIX') {
     this.trackProgress = trackProgress;
     if (this.elTrackTag) this.elTrackTag.textContent = trackTag;
+    if (this.elTrackTitle) {
+      this.elTrackTitle.textContent = String(trackTag || 'Grand Prix')
+        .toLowerCase()
+        .replace(/\b[a-z]/g, (ch) => ch.toUpperCase());
+    }
 
     const pad = 16;
     const w = this.minimap.width - pad * 2;
@@ -83,15 +92,50 @@ export class HUD {
       else bctx.lineTo(mx, my);
     }
     if (!this.trackProgress.isPointToPoint) bctx.closePath();
-    bctx.lineWidth = 6.5;
-    bctx.strokeStyle = 'rgba(56, 189, 248, 0.24)';
+    bctx.lineCap = 'round';
+    bctx.lineJoin = 'round';
+    bctx.lineWidth = 8.5;
+    bctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
     bctx.stroke();
-    bctx.lineWidth = 3;
-    bctx.strokeStyle = '#e2e8f0';
+    bctx.lineWidth = 4.6;
+    bctx.strokeStyle = '#ffffff';
     bctx.stroke();
+
+    // Start/finish checkered flag cleanly beside start line
     const [sx, sy] = this.toMap(pts[0].x, pts[0].z);
+    const nextPt = pts[Math.min(1, pts.length - 1)] || pts[0];
+    const [nx, ny] = this.toMap(nextPt.x, nextPt.z);
+    const tx = nx - sx;
+    const ty = ny - sy;
+    const tl = Math.hypot(tx, ty) || 1;
+    // Perpendicular offset out from track edge
+    const perpX = ty / tl;
+    const perpY = -tx / tl;
+    const tickX = perpX * 4.5;
+    const tickY = perpY * 4.5;
+    bctx.beginPath();
+    bctx.moveTo(sx - tickX, sy - tickY);
+    bctx.lineTo(sx + tickX, sy + tickY);
+    bctx.lineWidth = 2.6;
+    bctx.strokeStyle = '#0f172a';
+    bctx.stroke();
+
+    const fx = Math.max(12, Math.min(this.trackBg.width - 22, sx + (sx < this.trackBg.width * 0.72 ? 12 : -18)));
+    const fy = Math.max(14, Math.min(this.trackBg.height - 16, sy - 6));
     bctx.fillStyle = '#ffffff';
-    bctx.fillRect(sx - 4, sy - 4, 8, 8);
+    bctx.fillRect(fx, fy - 2, 1.8, 13);
+    const cols = 4;
+    const rows = 3;
+    const cell = 3;
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        bctx.fillStyle = (r + c) % 2 === 0 ? '#ffffff' : '#0f172a';
+        bctx.fillRect(fx + 2 + c * cell, fy - 2 + r * cell, cell, cell);
+      }
+    }
+    bctx.strokeStyle = 'rgba(255, 255, 255, 0.7)';
+    bctx.lineWidth = 0.8;
+    bctx.strokeRect(fx + 2, fy - 2, cols * cell, rows * cell);
   }
 
   show(isRaceMode) {
@@ -101,6 +145,11 @@ export class HUD {
 
   hide() {
     this.elHud.classList.add('hidden');
+  }
+
+  setMuted(muted) {
+    const elMuteBtn = document.getElementById('btn-mute');
+    if (elMuteBtn) elMuteBtn.classList.toggle('is-muted', Boolean(muted));
   }
 
   setStartLights(litCount, go = false, visible = true) {
@@ -177,6 +226,7 @@ export class HUD {
     aiCars,
     fps,
     pingMs = null,
+    roster = null,
     weapon,
     kills = 0,
     lootboxes = []
@@ -190,10 +240,20 @@ export class HUD {
       this._cache.gear = gearText;
       this.elGear.textContent = gearText;
     }
-    const rpmPct = `${Math.min(100, (rpm / 7400) * 100).toFixed(0)}%`;
+    const rpmNorm = Math.max(0, Math.min(1, rpm / 7400));
+    const rpmPct = `${(rpmNorm * 100).toFixed(0)}%`;
     if (this._cache.rpmPct !== rpmPct) {
       this._cache.rpmPct = rpmPct;
-      this.elRpmFill.style.width = rpmPct;
+      if (this.elRpmFill) this.elRpmFill.style.width = rpmPct;
+    }
+    if (this.rpmSegs.length) {
+      const litCount = rpm > 350 ? Math.max(1, Math.min(this.rpmSegs.length, Math.round(rpmNorm * this.rpmSegs.length))) : 0;
+      if (this._cache.rpmLit !== litCount) {
+        this._cache.rpmLit = litCount;
+        for (let i = 0; i < this.rpmSegs.length; i++) {
+          this.rpmSegs[i].classList.toggle('lit', i < litCount);
+        }
+      }
     }
     const thrW = throttle ? '100%' : '0%';
     if (this._cache.thrW !== thrW) {
@@ -206,7 +266,7 @@ export class HUD {
       this.elBrk.style.width = brkW;
     }
 
-    const surfText = surface === SURFACE.ROAD ? 'TARMAC' : surface === SURFACE.CURB ? 'KERB' : 'GRAVEL / GRASS';
+    const surfText = surface === SURFACE.ROAD ? 'Tarmac' : surface === SURFACE.CURB ? 'Kerb' : 'Gravel / Grass';
     if (this._cache.surfText !== surfText) {
       this._cache.surfText = surfText;
       this.elSurface.textContent = surfText;
@@ -233,7 +293,7 @@ export class HUD {
       this.elLap.textContent = lapText;
     }
     if (isRaceMode) {
-      const posText = `P${position}/${totalCars}`;
+      const posText = `P${position} / ${totalCars}`;
       if (this._cache.posText !== posText) {
         this._cache.posText = posText;
         this.elPos.textContent = posText;
@@ -312,9 +372,95 @@ export class HUD {
       if (this.bannerTimer <= 0) this.elLapBanner.classList.add('hidden');
     }
 
+    if (this.elRoster) {
+      this.updateRoster(roster);
+    }
+
     this._minimapFrame = (this._minimapFrame + 1) & 3;
     if (this._minimapFrame === 0) {
       this.drawMinimap(playerPos, aiCars, lootboxes);
+    }
+  }
+
+  updateRoster(roster) {
+    if (!this.elRoster) return;
+    if (!Array.isArray(roster) || roster.length === 0) {
+      if (this._cache.rosterVisible !== false) {
+        this._cache.rosterVisible = false;
+        this.elRoster.classList.add('hidden');
+      }
+      return;
+    }
+    if (this._cache.rosterVisible !== true) {
+      this._cache.rosterVisible = true;
+      this.elRoster.classList.remove('hidden');
+    }
+
+    const slotCss = ['#eab308', '#f97316', '#38bdf8', '#22c55e'];
+    const micSvg = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a1 1 0 1 0-2 0 3 3 0 0 1-6 0 1 1 0 1 0-2 0 5 5 0 0 0 4 4.9V19H9a1 1 0 1 0 0 2h6a1 1 0 1 0 0-2h-2v-3.1A5 5 0 0 0 17 11z"/></svg>';
+
+    while (this._rosterNodes.length < roster.length) {
+      const row = document.createElement('div');
+      row.className = 'squad-row';
+
+      const num = document.createElement('span');
+      num.className = 'squad-num';
+
+      const name = document.createElement('span');
+      name.className = 'squad-name';
+
+      const tag = document.createElement('span');
+      tag.className = 'squad-tag';
+
+      const mic = document.createElement('span');
+      mic.className = 'squad-mic';
+      mic.innerHTML = micSvg;
+
+      const hpTrack = document.createElement('div');
+      hpTrack.className = 'squad-hp-track';
+      const hpFill = document.createElement('div');
+      hpFill.className = 'squad-hp-fill';
+      hpTrack.appendChild(hpFill);
+
+      row.append(num, name, tag, mic, hpTrack);
+      this.elRoster.appendChild(row);
+      this._rosterNodes.push({ row, num, name, tag, mic, hpFill, lastKey: '' });
+    }
+
+    for (let i = 0; i < this._rosterNodes.length; i++) {
+      const node = this._rosterNodes[i];
+      if (i >= roster.length) {
+        if (node.lastKey !== 'hidden') {
+          node.lastKey = 'hidden';
+          node.row.style.display = 'none';
+        }
+        continue;
+      }
+      const entry = roster[i];
+      const slot = Math.max(0, Number(entry.slot) || i) % 4;
+      const hp = Math.max(0, Math.min(1, Number.isFinite(entry.hp) ? entry.hp : 1));
+      const hpPct = Math.round(hp * 100);
+      const tagStr = entry.isSelf ? 'YOU' : entry.isBot ? 'BOT' : '';
+      const key = `${slot}|${entry.name}|${tagStr}|${hpPct}|${entry.micOn ? 1 : 0}|${entry.speaking ? 1 : 0}|${entry.isSelf ? 1 : 0}`;
+      if (node.lastKey === key) continue;
+      node.lastKey = key;
+
+      node.row.style.display = 'flex';
+      node.row.classList.toggle('is-me', Boolean(entry.isSelf));
+      node.row.classList.toggle('is-speaking', Boolean(entry.speaking));
+      node.num.textContent = String(slot + 1);
+      node.num.style.background = slotCss[slot];
+      node.name.textContent = String(entry.name || 'RACER');
+      node.tag.textContent = tagStr;
+      node.tag.style.display = tagStr ? 'inline' : 'none';
+
+      node.mic.style.display = entry.isBot ? 'none' : 'inline-flex';
+      node.mic.classList.toggle('is-on', Boolean(entry.micOn));
+      node.mic.classList.toggle('is-speaking', Boolean(entry.speaking));
+
+      node.hpFill.style.width = `${hpPct}%`;
+      node.hpFill.classList.toggle('hp-warn', hpPct <= 65 && hpPct > 35);
+      node.hpFill.classList.toggle('hp-crit', hpPct <= 35);
     }
   }
 
@@ -342,25 +488,49 @@ export class HUD {
       ctx.strokeRect(bx - 3.5, by - 3.5, 7, 7);
     }
 
-    // AI dots (grey if destroyed, frost-blue if frozen, cyan if active)
-    for (const ai of aiCars) {
+    const drawJewelPin = (x, y, fill, rim, glow, radius) => {
+      ctx.save();
+      ctx.shadowColor = glow;
+      ctx.shadowBlur = 9;
+      ctx.beginPath();
+      ctx.arc(x, y, radius, 0, Math.PI * 2);
+      ctx.fillStyle = fill;
+      ctx.fill();
+      ctx.shadowBlur = 0;
+      ctx.lineWidth = 1.6;
+      ctx.strokeStyle = rim;
+      ctx.stroke();
+      // Glossy bright core dot inside colored marker
+      ctx.beginPath();
+      ctx.arc(x, y, radius * 0.34, 0, Math.PI * 2);
+      ctx.fillStyle = '#ffffff';
+      ctx.fill();
+      ctx.restore();
+    };
+
+    const slotPalette = [
+      { fill: '#eab308', rim: '#fef08a', glow: 'rgba(234, 179, 8, 0.72)' },
+      { fill: '#f97316', rim: '#fed7aa', glow: 'rgba(249, 115, 22, 0.75)' },
+      { fill: '#06b6d4', rim: '#a5f3fc', glow: 'rgba(6, 182, 212, 0.72)' },
+      { fill: '#16c60c', rim: '#86efac', glow: 'rgba(34, 197, 94, 0.78)' }
+    ];
+    // Rival car markers with glowing ring jewel dots
+    for (let i = 0; i < aiCars.length; i++) {
+      const ai = aiCars[i];
       const ax = this.mapOffsetX + (ai.position.x - this.trackProgress.minX) * this.mapScale;
       const ay = this.mapOffsetZ + (ai.position.z - this.trackProgress.minZ) * this.mapScale;
-      ctx.beginPath();
-      ctx.arc(ax, ay, 4.5, 0, Math.PI * 2);
-      ctx.fillStyle = ai.destroyed ? '#64748b' : ai.frozen ? '#bae6fd' : '#38bdf8';
-      ctx.fill();
+      const slot = Math.max(0, Number(ai.gridSlot ?? i) || 0) % 4;
+      const pal = ai.destroyed
+        ? { fill: '#64748b', rim: '#cbd5e1', glow: 'rgba(100, 116, 139, 0.4)' }
+        : ai.frozen
+          ? { fill: '#38bdf8', rim: '#e0f2fe', glow: 'rgba(56, 189, 248, 0.7)' }
+          : slotPalette[slot];
+      drawJewelPin(ax, ay, pal.fill, pal.rim, pal.glow, 6.4);
     }
 
-    // Player dot
+    // Player marker (vibrant crimson glow jewel pin with white core)
     const px = this.mapOffsetX + (playerPos.x - this.trackProgress.minX) * this.mapScale;
     const py = this.mapOffsetZ + (playerPos.z - this.trackProgress.minZ) * this.mapScale;
-    ctx.beginPath();
-    ctx.arc(px, py, 5.5, 0, Math.PI * 2);
-    ctx.fillStyle = '#ef4444';
-    ctx.fill();
-    ctx.lineWidth = 2;
-    ctx.strokeStyle = '#ffffff';
-    ctx.stroke();
+    drawJewelPin(px, py, '#ff2432', '#ff8b94', 'rgba(255, 36, 50, 0.85)', 7.2);
   }
 }

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { CarPhysics } from './CarPhysics.js';
 import { getCarMeta } from '../data/carCatalog.js';
 import { createRacerGirlInstance } from './RacerGirl.js';
+import { createCarNameTag } from './NameTagSprite.js';
 
 export class AIRacer {
   constructor({ id, name, carId = 'cartoon_sports', characterId = 'racer_girl', carModel, liveryColor = null, track, trackProgress, gridSlot, paceFactor, laneOffset }) {
@@ -22,8 +23,16 @@ export class AIRacer {
       characterId: this.characterId,
       liveryColor,
       isPlayer: false,
-      phaseOffset: 0.7 + this.id * 1.15
+      phaseOffset: 0.7 + (Number(gridSlot) || 0) * 1.15
     });
+
+    this._tag = createCarNameTag({
+      name: this.name,
+      slotIndex: Number(gridSlot) || 0,
+      health: 1,
+      heightOffset: 1.84
+    });
+    this.car.root.add(this._tag.sprite);
 
     this.physics = new CarPhysics({
       track,
@@ -32,6 +41,7 @@ export class AIRacer {
       paceScale: paceFactor,
       carProfile: getCarMeta(carId).physics
     });
+    this.physics.setCarDimensions(this.car.halfW, this.car.halfL);
     this._right = new THREE.Vector3();
     this._peerList = [];
 
@@ -224,7 +234,8 @@ export class AIRacer {
 
     this.destroyed = true;
     this.destroyTimer = 6.2;
-    if (this.car.setWrecked) this.car.setWrecked(true);
+    this.car.setWrecked?.(true, this._lastStepParticles, this.physics.velocity, this.physics.position.y);
+    this.prevDamage = 1.0;
 
     this.physics.applyWeaponHit(dirX, dirZ, weaponId);
     this.physics.damage = 1.0;
@@ -238,12 +249,13 @@ export class AIRacer {
       trackProgress: this.trackProgress,
       dirX,
       dirZ,
-      carVel: this.physics.velocity
+      carVel: this.physics.velocity,
+      duration: 3.1
     });
     return true;
   }
 
-  freeze(duration = 4.5) {
+  freeze(duration = 3.0) {
     if (this.finished || this.destroyed) return false;
     this.frozen = true;
     this.physics.frozenTimer = duration;
@@ -450,12 +462,13 @@ export class AIRacer {
     // Finished all laps: drive using full CarPhysics to dedicated parking spot & stop cleanly
     if (this.finished) {
       if (!this.parked) {
+        const slotIdx = Number(this.gridSlot) || 0;
         const parkProg = this.trackProgress.isPointToPoint
-          ? Math.min(0.995, 0.97 + this.id * 0.006)
-          : 0.025 + this.id * 0.011;
+          ? Math.min(0.995, 0.97 + slotIdx * 0.006)
+          : 0.025 + slotIdx * 0.011;
         const { pos: parkPt, tangent } = this.trackProgress.sampleAtProgress(parkProg);
         this._right.set(-tangent.z, 0, tangent.x);
-        const sideOffset = this.id % 2 === 0 ? -3.4 : 3.4;
+        const sideOffset = slotIdx % 2 === 0 ? -3.4 : 3.4;
         const aimX = parkPt.x + this._right.x * sideOffset;
         const aimZ = parkPt.z + this._right.z * sideOffset;
 
@@ -643,6 +656,19 @@ export class AIRacer {
       braking,
       continuousFlame
     });
+    this._tag?.update({
+      name: this.name,
+      slotIndex: Number(this.gridSlot) || 0,
+      health: this.destroyed ? 0 : Math.max(0, 1 - (this.physics.damage || 0)),
+      isMicOn: false,
+      isSpeaking: false
+    });
+  }
+
+  destroyInstance() {
+    this.girl?.destroy?.();
+    this._tag?.dispose?.();
+    this.car.root?.parent?.remove(this.car.root);
   }
 
   updateGirl({ dt, mode = 'seated', walkProgress = 1 } = {}) {
