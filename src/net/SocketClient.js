@@ -259,6 +259,16 @@ export class SocketClient {
     }
   }
 
+  sendPacket(packet) {
+    if (!this.isConnected || !packet) return false;
+    try {
+      this.ws.send(JSON.stringify(packet));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   _startPingLoop() {
     this._stopPingLoop();
     this.send('ping', { clientTs: Date.now() });

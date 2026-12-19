@@ -104,6 +104,9 @@ export class RemoteRacer {
     this.lastSnapshotAge = 0;
     this.hasSnapshot = false;
     this._prevDmg = 0;
+    this._serverDmg = 0;
+    this._impactDmgBoost = 0;
+    this._snapInterval = 0.05;
     this._prevFrozen = false;
     this._prevDestroyed = false;
     this._prevYaw = 0;
@@ -161,6 +164,9 @@ export class RemoteRacer {
     this.hasSnapshot = false;
     this.onFootState = null;
     this._prevDmg = 0;
+    this._serverDmg = 0;
+    this._impactDmgBoost = 0;
+    this._snapInterval = 0.05;
     this._prevFrozen = false;
     this._prevDestroyed = false;
     this._localDmgCooldown = 0;
@@ -269,16 +275,29 @@ export class RemoteRacer {
     if (typeof pkt.air === 'number') this.airHeight = pkt.air;
     if (pkt.brk !== undefined) this.braking = Boolean(pkt.brk);
     if (pkt.bst !== undefined) this.boosting = Boolean(pkt.bst);
-    if (typeof pkt.dmg === 'number') this.damage = Math.max(this.damage * 0.92, pkt.dmg);
+    if (typeof pkt.dmg === 'number') {
+      this._serverDmg = pkt.dmg;
+      this.damage = Math.max(this._serverDmg, this._impactDmgBoost);
+    }
     if (pkt.frz !== undefined) this.frozen = Boolean(pkt.frz);
     if (pkt.des !== undefined) this.destroyed = Boolean(pkt.des);
     if (typeof pkt.lap === 'number') this.lap = pkt.lap;
     if (typeof pkt.prog === 'number') this.progress = pkt.prog;
     if (typeof pkt.tProg === 'number') this.totalProgress = pkt.tProg;
     if (pkt.fin !== undefined) this.finished = Boolean(pkt.fin);
+    if (this.finished) {
+      this._serverDmg = 0;
+      this._impactDmgBoost = 0;
+      this.damage = 0;
+      this.frozen = false;
+      this.destroyed = false;
+    }
     if (typeof pkt.finMs === 'number') this.finishTimeMs = pkt.finMs;
     this.onFootState = pkt.foot || null;
 
+    if (this.hasSnapshot && this.lastSnapshotAge > 0.008 && this.lastSnapshotAge < 0.25) {
+      this._snapInterval = THREE.MathUtils.lerp(this._snapInterval, this.lastSnapshotAge, 0.35);
+    }
     this.lastSnapshotAge = 0;
     this.hasSnapshot = true;
   }
@@ -332,14 +351,15 @@ export class RemoteRacer {
     this._lastHitDirZ = nz;
 
     const pSys = particles || this._lastParticles;
-    // Tactile immediate push + impulse so colliding with a remote car matches local AI collisions
-    this._bumpOffset.x = THREE.MathUtils.clamp(this._bumpOffset.x + nx * 0.28, -1.35, 1.35);
-    this._bumpOffset.z = THREE.MathUtils.clamp(this._bumpOffset.z + nz * 0.28, -1.35, 1.35);
-    this.velocity.x += nx * strength * 0.58;
-    this.velocity.z += nz * strength * 0.58;
+    // Strong immediate tactile push + impulse so colliding with a remote player matches solid car impact
+    const kickDist = Math.min(0.95, 0.24 + strength * 0.045);
+    this._bumpOffset.x = THREE.MathUtils.clamp(this._bumpOffset.x + nx * kickDist, -3.2, 3.2);
+    this._bumpOffset.z = THREE.MathUtils.clamp(this._bumpOffset.z + nz * kickDist, -3.2, 3.2);
+    this.velocity.x += nx * strength * 0.72;
+    this.velocity.z += nz * strength * 0.72;
 
-    if (hitSpeed >= 8.0 && this._localDmgCooldown <= 0) {
-      const nextDmg = Math.min(1.0, this.damage + Math.min(0.32, hitSpeed / 50));
+    if (hitSpeed >= 6.5 && this._localDmgCooldown <= 0) {
+      const nextDmg = Math.min(1.0, this.damage + Math.min(0.32, hitSpeed / 48));
       if (this.damage < 0.45 && nextDmg >= 0.45 && pSys?.spawnDebris) {
         pSys.spawnDebris(this.position, 8, 7.0, [0xe0f2fe, 0x93c5fd, 0xffffff], {
           scaleMin: 0.22,
@@ -349,7 +369,8 @@ export class RemoteRacer {
         });
       }
       this.damage = nextDmg;
-      this._localDmgCooldown = 0.36;
+      this._impactDmgBoost = nextDmg;
+      this._localDmgCooldown = 0.34;
       this.car.setDamage?.(this.damage, pSys, this.velocity, this.position.y);
       this._prevDmg = this.damage;
       if (this.damage >= 0.88 && !this.destroyed) {
@@ -359,25 +380,25 @@ export class RemoteRacer {
       }
     }
 
-    if (hitSpeed >= 10.0 && this.airHeight + this._localAirY < 0.25) {
+    if (hitSpeed >= 6.5 && this.airHeight + this._localAirY < 0.25) {
       const fx = Math.sin(this.yaw);
       const fz = Math.cos(this.yaw);
       const rx = fz;
       const rz = -fx;
       const fwdDot = nx * fx + nz * fz;
       const sideSign = (nx * rx + nz * rz) >= 0 ? 1 : -1;
-      const sev = THREE.MathUtils.clamp((hitSpeed - 10) / 35, 0.2, 1.0);
-      this._localAirVelY = Math.max(this._localAirVelY, 2.0 + sev * 2.8);
+      const sev = THREE.MathUtils.clamp((hitSpeed - 6.5) / 32, 0.2, 1.0);
+      this._localAirVelY = Math.max(this._localAirVelY, 1.4 + sev * 2.6);
       if (Math.abs(fwdDot) > 0.65) {
-        this._localPitchVel += (fwdDot > 0 ? 1 : -1) * (2.6 + sev * 2.8);
-        this._localRollVel += sideSign * (1.4 + sev * 1.8);
+        this._localPitchVel += (fwdDot > 0 ? 1 : -1) * (2.2 + sev * 2.8);
+        this._localRollVel += sideSign * (1.2 + sev * 1.8);
       } else {
-        this._localRollVel += sideSign * (3.0 + sev * 3.4);
+        this._localRollVel += sideSign * (2.6 + sev * 3.4);
       }
     }
 
     const nowMs = performance.now();
-    if (nowMs - this._lastBumpEmitMs >= 140) {
+    if (nowMs - this._lastBumpEmitMs >= 85) {
       this._lastBumpEmitMs = nowMs;
       this.onBump?.(this.id, nx, nz, strength, hitSpeed);
     }
@@ -410,8 +431,13 @@ export class RemoteRacer {
     this.lastSnapshotAge += dt;
     if (this._localDmgCooldown > 0) this._localDmgCooldown = Math.max(0, this._localDmgCooldown - dt);
 
+    if (this._impactDmgBoost > 0) {
+      this._impactDmgBoost = Math.max(0, this._impactDmgBoost - dt * 0.35);
+      this.damage = Math.max(this._serverDmg, this._impactDmgBoost);
+    }
+
     // Smooth decay of tactile collision bump/hop offset
-    const bumpDecay = Math.exp(-5.5 * dt);
+    const bumpDecay = Math.exp(-3.0 * dt);
     this._bumpOffset.multiplyScalar(bumpDecay);
     if (this._localAirY > 0 || this._localAirVelY > 0) {
       this._localAirVelY -= 20.0 * dt;
@@ -424,8 +450,15 @@ export class RemoteRacer {
     this._localPitchVel *= Math.exp(-4.5 * dt);
 
     if (this.hasSnapshot && raceStarted) {
-      // Non-mutating bounded prediction prevents Render jitter rubberbanding
-      const lead = Math.min(0.14, this.lastSnapshotAge);
+      // Continuous velocity dead-reckoning + smooth error pull avoids rubberband snaps on jittery ping
+      const activeAge = Math.min(0.28, this.lastSnapshotAge);
+      const velFade = this.lastSnapshotAge > 0.25 ? Math.exp(-(this.lastSnapshotAge - 0.25) * 4.5) : 1.0;
+      const lead = Math.min(0.11, activeAge * 0.72 + Math.min(0.035, this._snapInterval * 0.45));
+
+      this.position.x += this.serverVel.x * velFade * dt;
+      this.position.y += this.serverVel.y * velFade * dt;
+      this.position.z += this.serverVel.z * velFade * dt;
+
       this._predPos.set(
         this.serverPos.x + this.serverVel.x * lead + this._bumpOffset.x,
         this.serverPos.y,
@@ -433,12 +466,12 @@ export class RemoteRacer {
       );
 
       const distSq = this.position.distanceToSquared(this._predPos);
-      if (distSq > 196) {
+      if (distSq > 225) {
         this.position.copy(this._predPos);
         this.yaw = this.targetYaw;
       } else {
-        const posBlend = 1 - Math.exp(-13 * dt);
-        const rotBlend = 1 - Math.exp(-14 * dt);
+        const posBlend = 1 - Math.exp(-9.5 * dt);
+        const rotBlend = 1 - Math.exp(-12.5 * dt);
         this.position.lerp(this._predPos, posBlend);
         this.yaw = lerpAngle(this.yaw, this.targetYaw, rotBlend);
       }

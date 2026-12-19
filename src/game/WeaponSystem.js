@@ -541,6 +541,40 @@ export class WeaponSystem {
     this._tmpStep = new THREE.Vector3();
     this._toTarget = new THREE.Vector3();
     this._beamEnd = new THREE.Vector3();
+    this._tmpFlashPos = new THREE.Vector3();
+    this._tmpVentPos = new THREE.Vector3();
+    this._tmpSpawnPos = new THREE.Vector3();
+    this._tmpRemoteVel = new THREE.Vector3();
+    this._rocketSmokeOpts = {
+      scaleStart: 0.24,
+      scaleEnd: 0.92,
+      upMin: 0.25,
+      upMax: 0.95,
+      maxLife: 0.52,
+      yOffset: 0,
+      posJitter: 0.06,
+      opacity: 0.72
+    };
+    this._rocketFlameOpts = {
+      scaleStart: 0.20,
+      scaleEnd: 0.42,
+      upMin: 0.05,
+      upMax: 0.25,
+      maxLife: 0.16,
+      yOffset: 0,
+      posJitter: 0.03,
+      opacity: 0.92
+    };
+    this._snowTrailOpts = {
+      scaleStart: 0.18,
+      scaleEnd: 0.58,
+      upMin: 0.15,
+      upMax: 0.55,
+      maxLife: 0.36,
+      yOffset: 0,
+      posJitter: 0.06,
+      opacity: 0.76
+    };
 
     this._projGeos = {
       rocket: new THREE.ConeGeometry(0.16, 0.72, 8),
@@ -570,6 +604,93 @@ export class WeaponSystem {
     this._beamCoreGeo = new THREE.CylinderGeometry(0.045, 0.065, 1, 8, 1, true);
     this._beamCoreGeo.rotateX(Math.PI / 2);
     this._beamCoreGeo.translate(0, 0, 0.5);
+
+    // Preallocated 3D hold-to-aim sight beam + target ground lock ring (hidden until F is held)
+    this._aimBeamMat = new THREE.MeshBasicMaterial({
+      color: 0xa6ff24,
+      transparent: true,
+      opacity: 0.05,
+      blending: THREE.NormalBlending,
+      depthWrite: false,
+      side: THREE.FrontSide,
+      toneMapped: false
+    });
+    this._aimBeamMesh = new THREE.Mesh(this._beamCoreGeo, this._aimBeamMat);
+    this._aimBeamMesh.visible = false;
+    this._aimBeamMesh.frustumCulled = false;
+    this.scene.add(this._aimBeamMesh);
+
+    const aimRingGeo = new THREE.RingGeometry(1.32, 1.66, 28);
+    aimRingGeo.rotateX(-Math.PI / 2);
+    this._aimRingMat = new THREE.MeshBasicMaterial({
+      color: 0xa6ff24,
+      transparent: true,
+      opacity: 0.85,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      toneMapped: false
+    });
+    this._aimRingMesh = new THREE.Mesh(aimRingGeo, this._aimRingMat);
+    this._aimRingMesh.visible = false;
+    this._aimRingMesh.frustumCulled = false;
+    this.scene.add(this._aimRingMesh);
+
+    this._aimWorldPt = new THREE.Vector3();
+    this._aimScreenPt = new THREE.Vector3();
+    this._aimRayDir = new THREE.Vector3();
+    this._aimHomingDir = new THREE.Vector3();
+
+    // Reusable VFX & projectile object pools (eliminates runtime shader compilation & GC spikes on hits/explosions)
+    this._projMeshPools = { rocket: [], snowball: [], energy: [] };
+    this._beamPool = [];
+    this._explPool = [];
+    this._swPool = [];
+    this._iceSpikePool = [];
+    this._plasmaArcPool = [];
+    this._plasmaRingPool = [];
+    this._initVfxPools();
+    this.aimState = {
+      active: false,
+      age: 0,
+      lockedTargetId: null,
+      hasAimDir: false,
+      aimDir: new THREE.Vector3(0, 0, 1),
+      screenX: 0.5,
+      screenY: 0.44,
+      lockX: 0.5,
+      lockY: 0.5,
+      lockName: '',
+      lockSlot: 0,
+      lockDist: 0,
+      weaponColor: '#a6ff24',
+      candidates: Array.from({ length: 8 }, () => ({
+        active: false,
+        id: '',
+        name: '',
+        slot: 0,
+        dist: 0,
+        sx: 0,
+        sy: 0,
+        locked: false
+      })),
+      candidateCount: 0
+    };
+    this._primaryOwnerId = 'player';
+    this.localWeapons = new Map();
+    this.localKills = new Map();
+    this._localWarnedTimers = new Map();
+    this._localIdSet = new Set();
+    this._activeLocals = [];
+    this._defaultLocalSlot = {
+      id: 'player',
+      name: 'PLAYER',
+      car: null,
+      physics: null,
+      finished: false,
+      onBanner: null,
+      onHit: null
+    };
     this._onExplosion = null;
     this._mp = {
       enabled: false,
@@ -580,6 +701,58 @@ export class WeaponSystem {
     };
   }
 
+  _resolveOwnerId(ownerId = null) {
+    if (ownerId) return ownerId;
+    return this._mp.enabled ? this._mp.localPlayerId : this._primaryOwnerId || 'player';
+  }
+
+  _isPrimaryId(id) {
+    return (
+      id === this._primaryOwnerId ||
+      (this._mp.enabled && id === this._mp.localPlayerId) ||
+      id === 'player' ||
+      id === 'local_0'
+    );
+  }
+
+  getLocalWeapon(ownerId = null) {
+    const id = this._resolveOwnerId(ownerId);
+    if (this.localWeapons.has(id)) return this.localWeapons.get(id);
+    if (this._isPrimaryId(id)) return this.equipped;
+    return null;
+  }
+
+  _setLocalWeapon(ownerId, stateObj) {
+    const id = this._resolveOwnerId(ownerId);
+    if (stateObj) {
+      this.localWeapons.set(id, stateObj);
+    } else {
+      this.localWeapons.delete(id);
+    }
+    if (this._isPrimaryId(id)) {
+      this.equipped = stateObj || null;
+    }
+  }
+
+  getLocalKills(ownerId = null) {
+    const id = this._resolveOwnerId(ownerId);
+    return this.localKills.get(id) || (this._isPrimaryId(id) ? this.kills : 0);
+  }
+
+  _addKill(ownerId) {
+    const id = this._resolveOwnerId(ownerId);
+    const next = (this.localKills.get(id) || 0) + 1;
+    this.localKills.set(id, next);
+    if (this._isPrimaryId(id)) {
+      this.kills = next;
+    }
+  }
+
+  clearLocalWeapons() {
+    this.equipped = null;
+    this.localWeapons.clear();
+  }
+
   setMultiplayerCallbacks(opts = null) {
     if (!opts || !opts.enabled) {
       this._mp.enabled = false;
@@ -587,13 +760,18 @@ export class WeaponSystem {
       this._mp.onLootboxClaim = null;
       this._mp.onWeaponFire = null;
       this._mp.onWeaponHit = null;
+      this._primaryOwnerId = 'player';
       return;
     }
     this._mp.enabled = true;
     this._mp.localPlayerId = opts.localPlayerId || 'player';
+    this._primaryOwnerId = this._mp.localPlayerId;
     this._mp.onLootboxClaim = opts.onLootboxClaim || null;
     this._mp.onWeaponFire = opts.onWeaponFire || null;
     this._mp.onWeaponHit = opts.onWeaponHit || null;
+    if (this.localWeapons.has(this._primaryOwnerId)) {
+      this.equipped = this.localWeapons.get(this._primaryOwnerId);
+    }
   }
 
   getWeaponDefById(id) {
@@ -631,6 +809,205 @@ export class WeaponSystem {
     newCar.equipWeapon(vis.group, vis.muzzleOffset);
   }
 
+  _initVfxPools() {
+    for (let i = 0; i < 8; i++) {
+      const outerMat = new THREE.MeshBasicMaterial({
+        color: 0x22d3ee,
+        transparent: true,
+        opacity: 0.85,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        toneMapped: false
+      });
+      const coreMat = new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.98,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        toneMapped: false
+      });
+      const group = new THREE.Group();
+      const outer = new THREE.Mesh(this._beamGeo, outerMat);
+      const core = new THREE.Mesh(this._beamCoreGeo, coreMat);
+      group.add(outer, core);
+      group.visible = false;
+      group.frustumCulled = false;
+      this.scene.add(group);
+      this._beamPool.push({ mesh: group, outerMat, coreMat });
+    }
+
+    for (let i = 0; i < 12; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.9,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        toneMapped: false
+      });
+      const mesh = new THREE.Mesh(this._explosionGeo, mat);
+      mesh.visible = false;
+      mesh.frustumCulled = false;
+      this.scene.add(mesh);
+      this._explPool.push(mesh);
+    }
+
+    for (let i = 0; i < 12; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0xffb347,
+        transparent: true,
+        opacity: 0.8,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        toneMapped: false
+      });
+      const mesh = new THREE.Mesh(this._shockwaveGeo, mat);
+      mesh.visible = false;
+      mesh.frustumCulled = false;
+      this.scene.add(mesh);
+      this._swPool.push(mesh);
+    }
+
+    for (let i = 0; i < 28; i++) {
+      const mat = new THREE.MeshPhongMaterial({
+        color: 0xe0f2fe,
+        emissive: 0x0284c7,
+        emissiveIntensity: 0.55,
+        transparent: true,
+        opacity: 0.9,
+        shininess: 110,
+        flatShading: true
+      });
+      const mesh = new THREE.Mesh(this._iceSpikeGeo, mat);
+      mesh.visible = false;
+      mesh.frustumCulled = false;
+      this.scene.add(mesh);
+      this._iceSpikePool.push(mesh);
+    }
+
+    for (let i = 0; i < 8; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0x67e8f9,
+        transparent: true,
+        opacity: 0.92,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        toneMapped: false
+      });
+      const mesh = new THREE.Mesh(this._plasmaTorusGeo, mat);
+      mesh.visible = false;
+      mesh.frustumCulled = false;
+      this.scene.add(mesh);
+      this._plasmaRingPool.push(mesh);
+    }
+
+    for (let i = 0; i < 16; i++) {
+      const pts = [];
+      const segs = 5;
+      for (let s = 0; s <= segs; s++) {
+        const f = s / segs;
+        const jit = s === 0 ? 0 : 0.12 + f * 0.12;
+        pts.push(new THREE.Vector3((Math.random() - 0.5) * jit, (Math.random() - 0.5) * jit, f));
+      }
+      const arcGeo = new THREE.BufferGeometry().setFromPoints(pts);
+      const arcMat = new THREE.LineBasicMaterial({
+        color: i % 3 === 0 ? 0xffffff : i % 2 === 0 ? 0x22d3ee : 0xa5b4fc,
+        transparent: true,
+        opacity: 0.98,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        toneMapped: false
+      });
+      const arcLine = new THREE.Line(arcGeo, arcMat);
+      arcLine.visible = false;
+      arcLine.frustumCulled = false;
+      this.scene.add(arcLine);
+      this._plasmaArcPool.push(arcLine);
+    }
+  }
+
+  _acquireProjMesh(weaponId) {
+    const key = weaponId === 'rocket' ? 'rocket' : weaponId === 'snowball' ? 'snowball' : 'energy';
+    const pool = this._projMeshPools[key];
+    while (pool.length > 0) {
+      const candidate = pool.pop();
+      if (key === 'rocket' && this.rocketProjTemplate && !candidate.userData.isRealRocket) {
+        this.scene.remove(candidate);
+        continue;
+      }
+      candidate.visible = true;
+      return candidate;
+    }
+    let mesh;
+    if (key === 'rocket') {
+      const hasReal = Boolean(this.rocketProjTemplate);
+      mesh = (this.rocketProjTemplate || buildRocketProjectileTemplate(null)).clone(true);
+      mesh.userData.isRealRocket = hasReal;
+      mesh.userData.flameObj = mesh.getObjectByName?.('rocketFlame') || null;
+    } else {
+      const mat = this._projMats[key] || this._projMats.energy;
+      mesh = new THREE.Mesh(this._projGeos[key] || this._projGeos.snowball, mat);
+      if (key === 'energy') mesh.scale.set(0.75, 0.75, 2.6);
+    }
+    this.scene.add(mesh);
+    return mesh;
+  }
+
+  _releaseProjMesh(p) {
+    if (!p?.mesh) return;
+    p.mesh.visible = false;
+    const key = p.def?.id === 'rocket' ? 'rocket' : p.def?.id === 'snowball' ? 'snowball' : 'energy';
+    this._projMeshPools[key]?.push(p.mesh);
+  }
+
+  _releaseBeam(b) {
+    if (!b?.mesh) return;
+    b.mesh.visible = false;
+    if (b.fromPool) this._beamPool.push(b.poolEntry);
+    else {
+      this.scene.remove(b.mesh);
+      b.outerMat?.dispose?.();
+      b.coreMat?.dispose?.();
+    }
+  }
+
+  _releaseExplosion(ex) {
+    if (!ex?.mesh) return;
+    ex.mesh.visible = false;
+    if (ex.fromPool) this._explPool.push(ex.mesh);
+    else {
+      this.scene.remove(ex.mesh);
+      ex.mesh.material?.dispose?.();
+    }
+  }
+
+  _releaseShockwave(sw) {
+    if (!sw?.mesh) return;
+    sw.mesh.visible = false;
+    if (sw.fromPool) this._swPool.push(sw.mesh);
+    else {
+      this.scene.remove(sw.mesh);
+      sw.mesh.material?.dispose?.();
+    }
+  }
+
+  _releaseBlastFx(fx) {
+    if (!fx?.mesh) return;
+    fx.mesh.visible = false;
+    if (fx.fromPool) {
+      if (fx.kind === 'iceSpike') this._iceSpikePool.push(fx.mesh);
+      else if (fx.kind === 'plasmaArc') this._plasmaArcPool.push(fx.mesh);
+      else if (fx.kind === 'plasmaRing') this._plasmaRingPool.push(fx.mesh);
+    } else {
+      this.scene.remove(fx.mesh);
+      if (fx.disposeGeo) fx.mesh.geometry?.dispose?.();
+      fx.mesh.material?.dispose?.();
+    }
+  }
+
   spawnRemoteShot({ ownerId, ownerName, ownerCar, weaponId, origin, dir, ownerVel = null, targetPos = null }) {
     if (!origin || !dir) return;
     const def = this.getWeaponDefById(weaponId);
@@ -642,7 +1019,7 @@ export class WeaponSystem {
     const stateObj = bw || { def, ammo: 1, cooldown: 0, fireAnimPlaying: false, animAge: 0, pendingClearTimer: 0 };
     const origVec = this._tmpOrigin.set(origin[0], origin[1], origin[2]);
     const dirVec = this._tmpDir.set(dir[0], dir[1], dir[2]).normalize();
-    const velVec = ownerVel ? new THREE.Vector3(ownerVel[0], ownerVel[1], ownerVel[2]) : null;
+    const velVec = ownerVel ? this._tmpRemoteVel.set(ownerVel[0], ownerVel[1], ownerVel[2]) : null;
     const dist = targetPos ? origVec.distanceTo(targetPos) : 0;
     this._launchShot({
       stateObj,
@@ -662,34 +1039,33 @@ export class WeaponSystem {
     if (!renderer || !camera || !this.scene || this._shadersWarmed) return;
     this._shadersWarmed = true;
     try {
+      const toggled = [];
+      const showTemp = (m) => {
+        if (m && !m.visible) {
+          m.visible = true;
+          toggled.push(m);
+        }
+      };
+      showTemp(this._beamPool[0]?.mesh);
+      showTemp(this._explPool[0]);
+      showTemp(this._swPool[0]);
+      showTemp(this._iceSpikePool[0]);
+      showTemp(this._plasmaRingPool[0]);
+      showTemp(this._plasmaArcPool[0]);
+
       const dummyGroup = new THREE.Group();
       dummyGroup.position.set(0, -5000, 0);
-      const mats = [];
-      const addDummy = (geo, mat) => {
-        const m = new THREE.Mesh(geo, mat);
-        m.frustumCulled = false;
-        dummyGroup.add(m);
-        mats.push(mat);
-      };
-      addDummy(this._projGeos.snowball, this._projMats.snowball);
-      addDummy(this._projGeos.energy, this._projMats.energy);
-      addDummy(this._explosionGeo, new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.5, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false }));
-      addDummy(this._shockwaveGeo, new THREE.MeshBasicMaterial({ color: 0xffb347, transparent: true, opacity: 0.5, side: THREE.DoubleSide, depthWrite: false, toneMapped: false }));
-      addDummy(this._shockwaveGeo, new THREE.MeshBasicMaterial({ color: 0x78716c, transparent: true, opacity: 0.4, side: THREE.DoubleSide, depthWrite: false }));
-      addDummy(this._iceSpikeGeo, new THREE.MeshPhongMaterial({ color: 0xe0f2fe, emissive: 0x0ea5e9, emissiveIntensity: 0.45, shininess: 110, flatShading: true, transparent: true, opacity: 0.85, depthWrite: false }));
-      addDummy(this._beamGeo, new THREE.MeshBasicMaterial({ color: 0x22d3ee, transparent: true, opacity: 0.7, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false }));
-      const lineGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 1, 0)]);
-      const lineMat = new THREE.LineBasicMaterial({ color: 0xa5f3fc, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
-      dummyGroup.add(new THREE.Line(lineGeo, lineMat));
-
+      const mSnow = new THREE.Mesh(this._projGeos.snowball, this._projMats.snowball);
+      const mEner = new THREE.Mesh(this._projGeos.energy, this._projMats.energy);
+      mSnow.frustumCulled = false;
+      mEner.frustumCulled = false;
+      dummyGroup.add(mSnow, mEner);
       this.scene.add(dummyGroup);
+
       renderer.compile(this.scene, camera);
+
       this.scene.remove(dummyGroup);
-      lineGeo.dispose();
-      lineMat.dispose();
-      for (const mat of mats) {
-        if (mat !== this._projMats.snowball && mat !== this._projMats.energy) mat.dispose();
-      }
+      for (const m of toggled) m.visible = false;
     } catch {
       // Ignore in non-WebGL test environments
     }
@@ -706,7 +1082,7 @@ export class WeaponSystem {
       try {
         const tmp = new THREE.Scene();
         tmp.add(obj);
-        renderer.compileAsync?.(tmp, camera)?.catch?.(() => {});
+        renderer.compileAsync?.(tmp, camera)?.catch?.(() => { });
       } catch {
         // Ignore in headless/test contexts
       }
@@ -969,30 +1345,15 @@ export class WeaponSystem {
   }
 
   clearProjectiles() {
-    for (const p of this.projectiles) {
-      this.scene.remove(p.mesh);
-    }
+    for (const p of this.projectiles) this._releaseProjMesh(p);
     this.projectiles = [];
-    for (const b of this.beams) {
-      this.scene.remove(b.mesh);
-      b.mesh.traverse?.((c) => c.material?.dispose?.());
-    }
+    for (const b of this.beams) this._releaseBeam(b);
     this.beams = [];
-    for (const ex of this.explosions) {
-      this.scene.remove(ex.mesh);
-      ex.mesh.material.dispose();
-    }
+    for (const ex of this.explosions) this._releaseExplosion(ex);
     this.explosions = [];
-    for (const sw of this.shockwaves) {
-      this.scene.remove(sw.mesh);
-      sw.mesh.material?.dispose?.();
-    }
+    for (const sw of this.shockwaves) this._releaseShockwave(sw);
     this.shockwaves = [];
-    for (const fx of this.blastFx) {
-      this.scene.remove(fx.mesh);
-      if (fx.disposeGeo) fx.mesh.geometry?.dispose?.();
-      fx.mesh.material?.dispose?.();
-    }
+    for (const fx of this.blastFx) this._releaseBlastFx(fx);
     this.blastFx = [];
   }
 
@@ -1038,15 +1399,206 @@ export class WeaponSystem {
     };
   }
 
-  resetSession(playerCar, track, trackProgress, aiCars = []) {
+  clearAim(playerCar = null, keepMeshes = false) {
+    if (!keepMeshes) {
+      if (this._aimBeamMesh) this._aimBeamMesh.visible = false;
+      if (this._aimRingMesh) this._aimRingMesh.visible = false;
+    }
+    this.aimState.active = false;
+    this.aimState.age = 0;
+    this.aimState.lockedTargetId = null;
+    this.aimState.hasAimDir = false;
+    this.aimState.candidateCount = 0;
+    playerCar?.setWeaponAim?.(null);
+  }
+
+  updateAim({
+    active = false,
+    dt = 0.016,
+    ownerId = null,
+    playerCar,
+    playerPhysics,
+    aiCars = [],
+    camera,
+    aimNdcX = 0,
+    aimNdcY = 0.06,
+    pointerMoved = false,
+    cycleOffset = 0
+  } = {}) {
+    const eq = this.getLocalWeapon(ownerId);
+    if (!active || !camera || !playerPhysics || !eq || eq.ammo <= 0 || this._isRacerDowned(playerPhysics)) {
+      this.clearAim(playerCar);
+      return null;
+    }
+
+    const st = this.aimState;
+    st.active = true;
+    st.age += dt;
+    const def = eq.def;
+    st.weaponColor = def.id === 'rocket' ? '#ff6b2b' : def.id === 'snowball' ? '#38bdf8' : '#22d3ee';
+
+    camera.updateMatrixWorld();
+    const fx = Math.sin(playerPhysics.yaw);
+    const fz = Math.cos(playerPhysics.yaw);
+    const aspect = camera.aspect || 1.6;
+    const curNdcX = pointerMoved ? aimNdcX : 0;
+    const curNdcY = pointerMoved ? aimNdcY : 0.06;
+    st.screenX = (curNdcX + 1) * 0.5;
+    st.screenY = (1 - curNdcY) * 0.5;
+
+    let bestAi = null;
+    let bestScore = Infinity;
+    let cCount = 0;
+    const maxRange = 140;
+
+    for (let i = 0; i < aiCars.length; i++) {
+      const ai = aiCars[i];
+      if (!ai || ai.destroyed || ai.finished) continue;
+      this._toTarget.set(
+        ai.position.x - playerPhysics.position.x,
+        (ai.position.y + 0.85) - (playerPhysics.position.y + 0.85),
+        ai.position.z - playerPhysics.position.z
+      );
+      const dist = this._toTarget.length();
+      if (dist < 2.2 || dist > maxRange) continue;
+
+      this._aimScreenPt.set(ai.position.x, ai.position.y + 0.92, ai.position.z).project(camera);
+      const inFrontCam = this._aimScreenPt.z > -1 && this._aimScreenPt.z < 1.0;
+      const onScreen = inFrontCam && Math.abs(this._aimScreenPt.x) <= 1.02 && Math.abs(this._aimScreenPt.y) <= 1.02;
+      if (!onScreen) continue;
+
+      const horizLen = Math.hypot(this._toTarget.x, this._toTarget.z) || 1;
+      const align = (this._toTarget.x * fx + this._toTarget.z * fz) / horizLen;
+      const cursorDist = Math.hypot((this._aimScreenPt.x - curNdcX) * aspect, this._aimScreenPt.y - curNdcY);
+
+      if (cCount < st.candidates.length) {
+        const slotObj = st.candidates[cCount++];
+        slotObj.active = true;
+        slotObj.id = ai.id;
+        slotObj.name = ai.name || `RACER ${i + 1}`;
+        slotObj.slot = Number(ai.gridSlot ?? i) || 0;
+        slotObj.dist = Math.round(dist);
+        slotObj.sx = (this._aimScreenPt.x + 1) * 0.5;
+        slotObj.sy = (1 - this._aimScreenPt.y) * 0.5;
+        slotObj.ndcX = this._aimScreenPt.x;
+        slotObj.locked = false;
+        slotObj._ai = ai;
+      }
+
+      if (pointerMoved) {
+        // Screen-space cursor targeting with generous magnetic lock radius
+        if (cursorDist <= 0.42) {
+          const score = cursorDist + dist * 0.0008;
+          if (score < bestScore) {
+            bestScore = score;
+            bestAi = ai;
+          }
+        }
+      } else if (align > 0.45 || Math.abs(this._aimScreenPt.x) < 0.72) {
+        const score = cursorDist * 0.75 + (1 - Math.max(-0.5, align)) * 0.55 + dist * 0.0022;
+        if (score < bestScore) {
+          bestScore = score;
+          bestAi = ai;
+        }
+      }
+    }
+    st.candidateCount = cCount;
+
+    // Keyboard [Tab] cycle overrides auto-pick across all currently visible rival targets
+    if (!pointerMoved && cycleOffset > 0 && cCount > 0) {
+      const pickedCand = st.candidates[cycleOffset % cCount];
+      if (pickedCand?._ai) bestAi = pickedCand._ai;
+    }
+
+    st.lockedTargetId = bestAi ? bestAi.id : null;
+    st.lockName = '';
+    st.lockDist = 0;
+    for (let i = 0; i < cCount; i++) {
+      const cand = st.candidates[i];
+      if (bestAi && cand.id === bestAi.id) {
+        cand.locked = true;
+        st.lockX = cand.sx;
+        st.lockY = cand.sy;
+        st.lockName = cand.name;
+        st.lockSlot = cand.slot;
+        st.lockDist = cand.dist;
+      }
+    }
+
+    if (playerCar?.getWeaponMuzzleWorldPos) {
+      playerCar.getWeaponMuzzleWorldPos(this._tmpOrigin);
+    } else {
+      this._tmpOrigin.copy(playerPhysics.position).setY(playerPhysics.position.y + 1.45);
+    }
+
+    if (bestAi) {
+      if (!pointerMoved) {
+        st.screenX = st.lockX;
+        st.screenY = st.lockY;
+      }
+      this._aimWorldPt.set(bestAi.position.x, bestAi.position.y + 0.68, bestAi.position.z);
+      this._tmpDir.subVectors(this._aimWorldPt, this._tmpOrigin).normalize();
+      const beamDist = Math.min(maxRange, this._tmpOrigin.distanceTo(this._aimWorldPt));
+
+      this._aimBeamMat.color.setHex(0xa6ff24);
+      this._aimBeamMat.opacity = 0.07;
+      this._aimBeamMesh.visible = true;
+      this._aimBeamMesh.position.copy(this._tmpOrigin);
+      this._aimBeamMesh.lookAt(this._aimWorldPt);
+      this._aimBeamMesh.scale.set(0.60, 0.60, beamDist);
+
+      this._aimRingMat.color.setHex(0xa6ff24);
+      this._aimRingMat.opacity = 0.22 + Math.sin(st.age * 10) * 0.06;
+      this._aimRingMesh.visible = true;
+      this._aimRingMesh.position.set(bestAi.position.x, bestAi.position.y + 0.16, bestAi.position.z);
+      const pulse = 1.0 + Math.sin(st.age * 8) * 0.12;
+      this._aimRingMesh.scale.setScalar(pulse);
+    } else {
+      this._aimRingMesh.visible = false;
+      this._aimRayDir.set(curNdcX, curNdcY, 0.5).unproject(camera).sub(camera.position).normalize();
+      const targetPlaneY = playerPhysics.position.y + 0.72;
+      if (this._aimRayDir.y < -0.025) {
+        const hitT = THREE.MathUtils.clamp((targetPlaneY - camera.position.y) / this._aimRayDir.y, 12, 95);
+        this._aimWorldPt.copy(camera.position).addScaledVector(this._aimRayDir, hitT);
+      } else {
+        this._aimWorldPt.copy(camera.position).addScaledVector(this._aimRayDir, 68);
+      }
+      this._tmpDir.subVectors(this._aimWorldPt, this._tmpOrigin).normalize();
+      this._tmpDir.y = THREE.MathUtils.clamp(this._tmpDir.y, -0.20, 0.25);
+      this._tmpDir.normalize();
+
+      this._aimBeamMat.color.setHex(def.colorHex || 0xa6ff24);
+      this._aimBeamMat.opacity = 0.035;
+      this._aimBeamMesh.visible = true;
+      this._aimBeamMesh.position.copy(this._tmpOrigin);
+      this._beamEnd.copy(this._tmpOrigin).addScaledVector(this._tmpDir, 44);
+      this._aimBeamMesh.lookAt(this._beamEnd);
+      this._aimBeamMesh.scale.set(0.45, 0.45, 44);
+    }
+
+    st.aimDir.copy(this._tmpDir);
+    st.hasAimDir = true;
+    playerCar?.setWeaponAim?.(this._tmpDir, dt);
+    return st;
+  }
+
+  resetSession(playerCar, track, trackProgress, aiCars = [], extraLocalCars = []) {
     this._ownerCar = playerCar || null;
+    this._primaryOwnerId = 'player';
+    this.clearAim(playerCar);
     this.clearProjectiles();
     this.equipped = null;
+    this.localWeapons.clear();
+    this.localKills.clear();
+    this._localWarnedTimers.clear();
     this.kills = 0;
     this.pickupCount = 0;
     this._warnedFullTimer = 0;
     this.aiWeapons.clear();
     if (playerCar?.clearWeapon) playerCar.clearWeapon();
+    for (const c of extraLocalCars) {
+      if (c?.clearWeapon) c.clearWeapon();
+    }
     for (const ai of aiCars) {
       if (ai?.car?.clearWeapon) ai.car.clearWeapon();
     }
@@ -1075,15 +1627,16 @@ export class WeaponSystem {
     };
   }
 
-  _equipRandomWeapon(playerCar) {
+  _equipRandomWeapon(playerCar, ownerId = null) {
     const def = WEAPON_DEFS[this.pickupCount % WEAPON_DEFS.length];
     this.pickupCount++;
-    this.equipped = this._buildWeaponState(def, playerCar, this.pickupCount);
-    this.equipped.cooldown = 0;
+    const st = this._buildWeaponState(def, playerCar, this.pickupCount);
+    st.cooldown = 0;
+    this._setLocalWeapon(ownerId, st);
     return def;
   }
 
-  _launchShot({ stateObj, ownerId, ownerName, ownerCar, origin, dir, forwardSpeed, ownerVel = null, bestTargetDist, isRemoteProj = false }) {
+  _launchShot({ stateObj, ownerId, ownerName, ownerCar, origin, dir, forwardSpeed, ownerVel = null, bestTargetDist, isRemoteProj = false, targetRef = null }) {
     const def = stateObj.def;
     stateObj.ammo -= 1;
     stateObj.cooldown = def.cooldown;
@@ -1118,11 +1671,11 @@ export class WeaponSystem {
 
     const vxBase = ownerVel ? ownerVel.x : dir.x * Math.max(0, forwardSpeed);
     const vzBase = ownerVel ? ownerVel.z : dir.z * Math.max(0, forwardSpeed);
-    const flashOrigin = origin.clone().addScaledVector(dir, 0.30);
+    const flashOrigin = this._tmpFlashPos.copy(origin).addScaledVector(dir, 0.30);
 
     // Incandescent muzzle flash flame + forward sparks + propellant plume anchored to moving car speed
     if (this.particles?.emitFlames && def.id !== 'snowball') {
-      this.particles.emitFlames(flashOrigin, 5, 1.4, {
+      this.particles.emitFlames(flashOrigin, 4, 1.4, {
         colorHex: def.id === 'energy' ? 0x38bdf8 : 0xffb347,
         scaleStart: 0.38,
         scaleEnd: def.id === 'rocket' ? 1.55 : 1.15,
@@ -1139,7 +1692,7 @@ export class WeaponSystem {
         : def.id === 'energy'
           ? [0xffffff, 0x67e8f9, 0x22d3ee]
           : [0xfff5c0, 0xffbe3b, 0xff7714];
-      this.particles.emitSparks(flashOrigin, 8, 6.5, {
+      this.particles.emitSparks(flashOrigin, 6, 6.5, {
         colors: mSparks,
         upMin: 0.6,
         upMax: 3.4,
@@ -1148,7 +1701,7 @@ export class WeaponSystem {
         baseVelZ: vzBase * 0.96 + dir.z * 16.0
       });
     }
-    this.particles?.emit(flashOrigin, def.id === 'rocket' ? 0xffe4b5 : def.colorHex, 12, 3.4, {
+    this.particles?.emit(flashOrigin, def.id === 'rocket' ? 0xffe4b5 : def.colorHex, 8, 3.4, {
       scaleStart: 0.36,
       scaleEnd: 1.25,
       maxLife: 0.22,
@@ -1159,8 +1712,8 @@ export class WeaponSystem {
       baseVelZ: vzBase * 0.95 + dir.z * 5.0
     });
     if (def.id === 'rocket') {
-      const ventPos = origin.clone().addScaledVector(dir, -0.45);
-      this.particles?.emit(ventPos, 0xcbd5e1, 9, 2.6, {
+      const ventPos = this._tmpVentPos.copy(origin).addScaledVector(dir, -0.45);
+      this.particles?.emit(ventPos, 0xcbd5e1, 6, 2.6, {
         scaleStart: 0.38,
         scaleEnd: 1.75,
         upMin: 0.5,
@@ -1173,7 +1726,7 @@ export class WeaponSystem {
         baseVelZ: vzBase * 0.76 - dir.z * 4.0
       });
     } else if (def.id === 'snowball') {
-      this.particles?.emit(flashOrigin, 0xe0f2fe, 8, 2.8, {
+      this.particles?.emit(flashOrigin, 0xe0f2fe, 6, 2.8, {
         scaleStart: 0.28,
         scaleEnd: 1.15,
         upMin: 0.4,
@@ -1188,24 +1741,16 @@ export class WeaponSystem {
     }
 
     if (def.id === 'energy') {
-      const beamLen = bestTargetDist ? Math.min(58, bestTargetDist + 1.5) : 54;
+      const beamLen = bestTargetDist ? Math.min(140, bestTargetDist + 1.5) : 54;
       this._spawnLaserBeam(flashOrigin, dir, beamLen, 0x22d3ee, ownerCar);
     }
 
-    let projMesh;
-    if (def.id === 'rocket') {
-      projMesh = (this.rocketProjTemplate || buildRocketProjectileTemplate(null)).clone(true);
-    } else {
-      const mat = this._projMats[def.id] || this._projMats.energy;
-      projMesh = new THREE.Mesh(this._projGeos[def.id] || this._projGeos.snowball, mat);
-      if (def.id === 'energy') projMesh.scale.set(0.75, 0.75, 2.6);
-    }
+    const projMesh = this._acquireProjMesh(def.id);
     // Offset rocket slightly forward along barrel so its tail exhaust flame clears the roof mount
     const spawnLead = def.id === 'rocket' ? 0.58 : 0.26;
-    const spawnPos = origin.clone().addScaledVector(dir, spawnLead);
+    const spawnPos = this._tmpSpawnPos.copy(origin).addScaledVector(dir, spawnLead);
     projMesh.position.copy(spawnPos);
     projMesh.lookAt(spawnPos.x + dir.x * 5, spawnPos.y + dir.y * 5, spawnPos.z + dir.z * 5);
-    this.scene.add(projMesh);
 
     const totalSpeed = def.projSpeed + Math.max(0, forwardSpeed) * 0.92;
     this.projectiles.push({
@@ -1213,12 +1758,15 @@ export class WeaponSystem {
       ownerId,
       ownerName,
       isRemoteProj,
+      targetRef,
       mesh: projMesh,
-      pos: spawnPos,
+      flameObj: projMesh.userData?.flameObj || null,
+      pos: spawnPos.clone(),
       vel: dir.clone().multiplyScalar(totalSpeed),
       age: 0,
       maxLife: 2.2,
-      traveled: 0
+      traveled: 0,
+      _trailAccum: 0
     });
 
     if (stateObj.ammo <= 0) {
@@ -1278,37 +1826,49 @@ export class WeaponSystem {
   }
 
   _spawnLaserBeam(origin, dir, length = 54, colorHex = 0x22d3ee, ownerCar = null) {
-    const outerMat = new THREE.MeshBasicMaterial({
-      color: colorHex,
-      transparent: true,
-      opacity: 0.85,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-      toneMapped: false
-    });
-    const coreMat = new THREE.MeshBasicMaterial({
-      color: 0xffffff,
-      transparent: true,
-      opacity: 0.98,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-      toneMapped: false
-    });
-    const group = new THREE.Group();
-    const outer = new THREE.Mesh(this._beamGeo, outerMat);
-    const core = new THREE.Mesh(this._beamCoreGeo, coreMat);
-    group.add(outer, core);
+    let poolEntry = this._beamPool.pop() || null;
+    let group, outerMat, coreMat;
+    if (poolEntry) {
+      group = poolEntry.mesh;
+      outerMat = poolEntry.outerMat;
+      coreMat = poolEntry.coreMat;
+      outerMat.color.setHex(colorHex);
+      outerMat.opacity = 0.85;
+      coreMat.opacity = 0.98;
+      group.visible = true;
+    } else {
+      outerMat = new THREE.MeshBasicMaterial({
+        color: colorHex,
+        transparent: true,
+        opacity: 0.85,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        toneMapped: false
+      });
+      coreMat = new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.98,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        toneMapped: false
+      });
+      group = new THREE.Group();
+      group.add(new THREE.Mesh(this._beamGeo, outerMat), new THREE.Mesh(this._beamCoreGeo, coreMat));
+      this.scene.add(group);
+    }
     group.position.copy(origin);
     this._beamEnd.copy(origin).addScaledVector(dir, length);
     group.lookAt(this._beamEnd);
     group.scale.set(1.25, 1.25, 2.0);
-    this.scene.add(group);
     this.beams.push({
       mesh: group,
       outerMat,
       coreMat,
+      poolEntry,
+      fromPool: Boolean(poolEntry),
       ownerCar,
       dir: dir.clone(),
       targetLength: length,
@@ -1323,20 +1883,22 @@ export class WeaponSystem {
       racer.destroyed ||
       racer.frozen ||
       racer.finished ||
+      (racer.ejectedTimer || 0) > 0 ||
       (racer.frozenTimer || 0) > 0 ||
-      Math.abs(racer.flipRoll || 0) > 0.55 ||
-      Math.abs(racer.flipPitch || 0) > 0.55 ||
-      (racer.damage || 0) >= 0.85
+      Math.abs(racer.flipRoll || 0) > 0.85 ||
+      Math.abs(racer.flipPitch || 0) > 0.85
     );
   }
 
-  firePlayerWeapon({ playerCar, playerPhysics, aiCars, onHitBanner = null }) {
-    if (!this.equipped || this.equipped.ammo <= 0 || this.equipped.cooldown > 0) return false;
+  firePlayerWeapon({ ownerId = null, ownerName = 'PLAYER', playerCar, playerPhysics, aiCars, lockedTargetId = null, aimDir = null, onHitBanner = null }) {
+    const resolvedId = this._resolveOwnerId(ownerId);
+    const eq = this.getLocalWeapon(resolvedId);
+    if (!eq || eq.ammo <= 0 || eq.cooldown > 0) return false;
     if (this._isRacerDowned(playerPhysics)) {
       if (onHitBanner) onHitBanner('CANNOT FIRE WHILE WRECKED / FLIPPED!', 1.2);
       return false;
     }
-    const def = this.equipped.def;
+    const def = eq.def;
 
     if (playerCar?.getWeaponMuzzleWorldPos) {
       playerCar.getWeaponMuzzleWorldPos(this._tmpOrigin);
@@ -1346,24 +1908,47 @@ export class WeaponSystem {
 
     const fx = Math.sin(playerPhysics.yaw);
     const fz = Math.cos(playerPhysics.yaw);
-    this._tmpDir.set(fx, 0, fz).normalize();
+    if (aimDir) {
+      this._tmpDir.copy(aimDir).normalize();
+    } else {
+      this._tmpDir.set(fx, 0, fz).normalize();
+    }
 
     let bestAi = null;
-    let bestScore = 85;
-    for (const ai of aiCars) {
-      if (ai.destroyed || ai.finished) continue;
-      this._toTarget.set(
-        ai.position.x - this._tmpOrigin.x,
-        (ai.position.y + 0.7) - this._tmpOrigin.y,
-        ai.position.z - this._tmpOrigin.z
-      );
-      const dist = this._toTarget.length();
-      if (dist > 2.0 && dist < 85) {
-        const horizLen = Math.hypot(this._toTarget.x, this._toTarget.z) || 1;
-        const align = (this._toTarget.x * fx + this._toTarget.z * fz) / horizLen;
-        if (align > 0.94 && dist < bestScore) {
-          bestScore = dist;
-          bestAi = ai;
+    let bestScore = 140;
+    if (lockedTargetId) {
+      for (const ai of aiCars) {
+        if (ai && ai.id === lockedTargetId && !ai.destroyed && !ai.finished) {
+          const dist = playerPhysics.position.distanceTo(ai.position);
+          if (dist < 150) {
+            bestAi = ai;
+            bestScore = dist;
+          }
+          break;
+        }
+      }
+    }
+    if (!bestAi) {
+      const aimX = this._tmpDir.x;
+      const aimZ = this._tmpDir.z;
+      const aimHLen = Math.hypot(aimX, aimZ) || 1;
+      const ax = aimX / aimHLen;
+      const az = aimZ / aimHLen;
+      for (const ai of aiCars) {
+        if (ai.destroyed || ai.finished) continue;
+        this._toTarget.set(
+          ai.position.x - this._tmpOrigin.x,
+          (ai.position.y + 0.7) - this._tmpOrigin.y,
+          ai.position.z - this._tmpOrigin.z
+        );
+        const dist = this._toTarget.length();
+        if (dist > 2.0 && dist < 95) {
+          const horizLen = Math.hypot(this._toTarget.x, this._toTarget.z) || 1;
+          const align = (this._toTarget.x * ax + this._toTarget.z * az) / horizLen;
+          if (align > 0.93 && dist < bestScore) {
+            bestScore = dist;
+            bestAi = ai;
+          }
         }
       }
     }
@@ -1376,7 +1961,7 @@ export class WeaponSystem {
     }
 
     const carFwdSpeed = Math.max(0, playerPhysics.velocity.x * fx + playerPhysics.velocity.z * fz);
-    const localOwnerId = this._mp.enabled ? this._mp.localPlayerId : 'player';
+    const localOwnerId = this._resolveOwnerId(ownerId);
     if (this._mp.enabled && this._mp.onWeaponFire) {
       this._mp.onWeaponFire({
         ownerId: localOwnerId,
@@ -1388,16 +1973,17 @@ export class WeaponSystem {
       });
     }
     this._launchShot({
-      stateObj: this.equipped,
+      stateObj: eq,
       ownerId: localOwnerId,
-      ownerName: 'PLAYER',
+      ownerName: ownerName || 'PLAYER',
       ownerCar: playerCar,
       origin: this._tmpOrigin,
       dir: this._tmpDir,
       forwardSpeed: carFwdSpeed,
       ownerVel: playerPhysics.velocity,
       bestTargetDist: bestAi ? bestScore : 0,
-      isRemoteProj: false
+      isRemoteProj: false,
+      targetRef: bestAi
     });
     return true;
   }
@@ -1461,10 +2047,63 @@ export class WeaponSystem {
       });
     }
 
+    const spawnExplSphere = (x, y, z, colorHex, opacity, initScale, maxLife, maxRadius) => {
+      let mesh = this._explPool.pop();
+      let fromPool = true;
+      if (!mesh) {
+        fromPool = false;
+        mesh = new THREE.Mesh(
+          this._explosionGeo,
+          new THREE.MeshBasicMaterial({
+            color: colorHex,
+            transparent: true,
+            opacity,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false,
+            toneMapped: false
+          })
+        );
+        this.scene.add(mesh);
+      } else {
+        mesh.material.color.setHex(colorHex);
+        mesh.material.opacity = opacity;
+        mesh.visible = true;
+      }
+      mesh.position.set(x, y, z);
+      mesh.scale.setScalar(initScale);
+      this.explosions.push({ mesh, fromPool, age: 0, maxLife, maxRadius });
+    };
+
+    const spawnShockRing = (x, y, z, colorHex, opacity, initScale, maxLife, maxScale) => {
+      let mesh = this._swPool.pop();
+      let fromPool = true;
+      if (!mesh) {
+        fromPool = false;
+        mesh = new THREE.Mesh(
+          this._shockwaveGeo,
+          new THREE.MeshBasicMaterial({
+            color: colorHex,
+            transparent: true,
+            opacity,
+            side: THREE.DoubleSide,
+            depthWrite: false,
+            toneMapped: false
+          })
+        );
+        this.scene.add(mesh);
+      } else {
+        mesh.material.color.setHex(colorHex);
+        mesh.material.opacity = opacity;
+        mesh.visible = true;
+      }
+      mesh.position.set(x, y, z);
+      mesh.scale.setScalar(initScale);
+      this.shockwaves.push({ mesh, fromPool, age: 0, maxLife, maxScale, baseOpacity: opacity });
+    };
+
     if (isCryo) {
       // === REALISTIC ICE / CRYO SHATTER BLAST ===
-      // Heavy cryogenic nitrogen fog hugging & rolling across the track tarmac
-      this.particles?.emit(pos, 0xe0f2fe, Math.round(28 * power), 8.2 * power, {
+      this.particles?.emit(pos, 0xe0f2fe, Math.round(22 * power), 8.2 * power, {
         scaleStart: 0.75,
         scaleEnd: 4.8 * (0.65 + 0.35 * power),
         upMin: 0.4,
@@ -1476,8 +2115,7 @@ export class WeaponSystem {
         opacity: 0.86,
         endColorHex: 0xbae6fd
       });
-      // High frosty ice spray mist
-      this.particles?.emit(pos, 0xffffff, Math.round(16 * power), 6.2 * power, {
+      this.particles?.emit(pos, 0xffffff, Math.round(12 * power), 6.2 * power, {
         scaleStart: 0.45,
         scaleEnd: 3.1 * (0.65 + 0.35 * power),
         upMin: 2.5,
@@ -1489,21 +2127,30 @@ export class WeaponSystem {
         opacity: 0.90,
         endColorHex: 0x7dd3fc
       });
-      // Erupting 3D jagged crystalline ice spikes
       const spikeCount = isCarHit ? 14 : 8;
       for (let i = 0; i < spikeCount; i++) {
         const ang = (i / spikeCount) * Math.PI * 2 + (Math.random() - 0.5) * 0.35;
         const tilt = 0.25 + Math.random() * 0.78;
-        const spikeMat = new THREE.MeshPhongMaterial({
-          color: i % 2 === 0 ? 0xe0f2fe : 0x7dd3fc,
-          emissive: 0x0284c7,
-          emissiveIntensity: 0.55,
-          transparent: true,
-          opacity: 0.90,
-          shininess: 110,
-          flatShading: true
-        });
-        const spike = new THREE.Mesh(this._iceSpikeGeo, spikeMat);
+        let spike = this._iceSpikePool.pop();
+        let fromPool = true;
+        if (!spike) {
+          fromPool = false;
+          const spikeMat = new THREE.MeshPhongMaterial({
+            color: i % 2 === 0 ? 0xe0f2fe : 0x7dd3fc,
+            emissive: 0x0284c7,
+            emissiveIntensity: 0.55,
+            transparent: true,
+            opacity: 0.90,
+            shininess: 110,
+            flatShading: true
+          });
+          spike = new THREE.Mesh(this._iceSpikeGeo, spikeMat);
+          this.scene.add(spike);
+        } else {
+          spike.material.color.setHex(i % 2 === 0 ? 0xe0f2fe : 0x7dd3fc);
+          spike.material.opacity = 0.90;
+          spike.visible = true;
+        }
         spike.position.set(
           pos.x + Math.cos(ang) * (0.35 + Math.random() * 0.55),
           pos.y + 0.05,
@@ -1513,10 +2160,10 @@ export class WeaponSystem {
         const targetH = (0.95 + Math.random() * 1.15) * (0.65 + 0.35 * power);
         const targetW = 0.65 + Math.random() * 0.65;
         spike.scale.set(targetW, 0.15, targetW);
-        this.scene.add(spike);
         this.blastFx.push({
           kind: 'iceSpike',
           mesh: spike,
+          fromPool,
           age: 0,
           maxLife: 0.62 + Math.random() * 0.28,
           velX: Math.cos(ang) * (2.6 + Math.random() * 2.2) * power,
@@ -1526,25 +2173,10 @@ export class WeaponSystem {
           baseOpacity: 0.90
         });
       }
-      // Crisp brief cryo core flash
-      const iceFlashMat = new THREE.MeshBasicMaterial({
-        color: 0xe0f9ff,
-        transparent: true,
-        opacity: 0.90,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-        toneMapped: false
-      });
-      const iceFlash = new THREE.Mesh(this._explosionGeo, iceFlashMat);
-      iceFlash.position.copy(pos).setY(pos.y + 0.45);
-      iceFlash.scale.setScalar(0.6);
-      this.scene.add(iceFlash);
-      this.explosions.push({ mesh: iceFlash, age: 0, maxLife: 0.18, maxRadius: 3.4 * power });
+      spawnExplSphere(pos.x, pos.y + 0.45, pos.z, 0xe0f9ff, 0.90, 0.6, 0.18, 3.4 * power);
     } else if (isEnergy) {
-      // === REALISTIC PLASMA / EMP ARC DETONATION ===
-      // Twin-tone ionized cyan + electric violet plasma flare billows
       if (this.particles?.emitFlames) {
-        this.particles.emitFlames(pos, Math.round(14 * power), 5.2 * power, {
+        this.particles.emitFlames(pos, Math.round(12 * power), 5.2 * power, {
           colorHex: 0x22d3ee,
           scaleStart: 0.72,
           scaleEnd: 4.0 * (0.65 + 0.35 * power),
@@ -1561,8 +2193,7 @@ export class WeaponSystem {
           maxLife: 0.40
         });
       }
-      // Vaporized dark-ozone plasma smoke puff
-      this.particles?.emit(pos, 0x22d3ee, Math.round(20 * power), 8.5 * power, {
+      this.particles?.emit(pos, 0x22d3ee, Math.round(16 * power), 8.5 * power, {
         scaleStart: 0.85,
         scaleEnd: 4.6 * (0.65 + 0.35 * power),
         upMin: 1.8,
@@ -1574,62 +2205,83 @@ export class WeaponSystem {
         opacity: 0.88,
         endColorHex: 0x1e1b4b
       });
-      // Crackling 3D jagged electric lightning arcs radiating outward
       const arcCount = isCarHit ? 10 : 6;
       for (let i = 0; i < arcCount; i++) {
         const ang = (i / arcCount) * Math.PI * 2 + Math.random() * 0.4;
         const elev = (Math.random() - 0.1) * 1.15;
         const maxLen = (3.4 + Math.random() * 2.6) * (0.65 + 0.35 * power);
-        const pts = [];
-        const segs = 5;
-        for (let s = 0; s <= segs; s++) {
-          const f = s / segs;
-          const jit = s === 0 ? 0 : (0.35 + f * 0.35);
-          pts.push(new THREE.Vector3(
-            Math.cos(ang) * Math.cos(elev) * maxLen * f + (Math.random() - 0.5) * jit,
-            0.55 + Math.sin(elev) * maxLen * f * 0.7 + (Math.random() - 0.5) * jit,
-            Math.sin(ang) * Math.cos(elev) * maxLen * f + (Math.random() - 0.5) * jit
-          ));
+        let arcLine = this._plasmaArcPool.pop();
+        let fromPool = true;
+        let disposeGeo = false;
+        if (!arcLine) {
+          fromPool = false;
+          disposeGeo = true;
+          const pts = [];
+          for (let s = 0; s <= 5; s++) {
+            const f = s / 5;
+            const jit = s === 0 ? 0 : 0.12 + f * 0.12;
+            pts.push(new THREE.Vector3((Math.random() - 0.5) * jit, (Math.random() - 0.5) * jit, f));
+          }
+          arcLine = new THREE.Line(
+            new THREE.BufferGeometry().setFromPoints(pts),
+            new THREE.LineBasicMaterial({
+              color: i % 3 === 0 ? 0xffffff : i % 2 === 0 ? 0x22d3ee : 0xa5b4fc,
+              transparent: true,
+              opacity: 0.98,
+              blending: THREE.AdditiveBlending,
+              depthWrite: false,
+              toneMapped: false
+            })
+          );
+          this.scene.add(arcLine);
+        } else {
+          arcLine.material.color.setHex(i % 3 === 0 ? 0xffffff : i % 2 === 0 ? 0x22d3ee : 0xa5b4fc);
+          arcLine.material.opacity = 0.98;
+          arcLine.visible = true;
         }
-        const arcGeo = new THREE.BufferGeometry().setFromPoints(pts);
-        const arcMat = new THREE.LineBasicMaterial({
-          color: i % 3 === 0 ? 0xffffff : (i % 2 === 0 ? 0x22d3ee : 0xa5b4fc),
-          transparent: true,
-          opacity: 0.98,
-          blending: THREE.AdditiveBlending,
-          depthWrite: false,
-          toneMapped: false
-        });
-        const arcLine = new THREE.Line(arcGeo, arcMat);
-        arcLine.position.copy(pos);
-        this.scene.add(arcLine);
+        arcLine.position.set(pos.x, pos.y + 0.55, pos.z);
+        arcLine.rotation.set(elev * 0.65, ang, 0);
+        arcLine.scale.set(maxLen, maxLen, maxLen);
         this.blastFx.push({
           kind: 'plasmaArc',
           mesh: arcLine,
-          disposeGeo: true,
+          fromPool,
+          disposeGeo,
+          baseArcLen: maxLen,
           age: 0,
           maxLife: 0.42 + Math.random() * 0.16,
           baseOpacity: 0.98
         });
       }
-      // Tilted electromagnetic containment plasma torus rings
       for (let r = 0; r < 2; r++) {
-        const tMat = new THREE.MeshBasicMaterial({
-          color: r === 0 ? 0x67e8f9 : 0x818cf8,
-          transparent: true,
-          opacity: 0.92,
-          blending: THREE.AdditiveBlending,
-          depthWrite: false,
-          toneMapped: false
-        });
-        const torus = new THREE.Mesh(this._plasmaTorusGeo, tMat);
-        torus.position.copy(pos).setY(pos.y + 0.65);
+        let torus = this._plasmaRingPool.pop();
+        let fromPool = true;
+        if (!torus) {
+          fromPool = false;
+          torus = new THREE.Mesh(
+            this._plasmaTorusGeo,
+            new THREE.MeshBasicMaterial({
+              color: r === 0 ? 0x67e8f9 : 0x818cf8,
+              transparent: true,
+              opacity: 0.92,
+              blending: THREE.AdditiveBlending,
+              depthWrite: false,
+              toneMapped: false
+            })
+          );
+          this.scene.add(torus);
+        } else {
+          torus.material.color.setHex(r === 0 ? 0x67e8f9 : 0x818cf8);
+          torus.material.opacity = 0.92;
+          torus.visible = true;
+        }
+        torus.position.set(pos.x, pos.y + 0.65, pos.z);
         torus.rotation.set(r === 0 ? 0.55 : -0.65, r * 1.1, r === 0 ? 0.35 : -0.45);
         torus.scale.setScalar(0.6);
-        this.scene.add(torus);
         this.blastFx.push({
           kind: 'plasmaRing',
           mesh: torus,
+          fromPool,
           age: 0,
           maxLife: 0.50 + r * 0.10,
           maxScale: (8.8 - r * 1.6) * (0.65 + 0.35 * power),
@@ -1637,25 +2289,11 @@ export class WeaponSystem {
           baseOpacity: 0.92
         });
       }
-      // Fast blinding white-cyan ionized core flash
-      const pCoreMat = new THREE.MeshBasicMaterial({
-        color: 0xe0ffff,
-        transparent: true,
-        opacity: 0.98,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-        toneMapped: false
-      });
-      const pCore = new THREE.Mesh(this._explosionGeo, pCoreMat);
-      pCore.position.copy(pos).setY(pos.y + 0.55);
-      pCore.scale.setScalar(0.6);
-      this.scene.add(pCore);
-      this.explosions.push({ mesh: pCore, age: 0, maxLife: 0.22, maxRadius: 4.0 * (0.65 + 0.35 * power) });
+      spawnExplSphere(pos.x, pos.y + 0.55, pos.z, 0xe0ffff, 0.98, 0.6, 0.22, 4.0 * (0.65 + 0.35 * power));
     } else {
       // === REALISTIC FUEL-AIR FIRE DETONATION ===
-      // Layered scorching flame tongues (bright white-gold core + deep orange combustion)
       if (this.particles?.emitFlames) {
-        this.particles.emitFlames(pos, Math.round(16 * power), 5.4 * power, {
+        this.particles.emitFlames(pos, Math.round(14 * power), 5.4 * power, {
           colorHex: 0xffc145,
           scaleStart: 0.78,
           scaleEnd: 4.1 * (0.65 + 0.35 * power),
@@ -1663,7 +2301,7 @@ export class WeaponSystem {
           upMax: 7.8,
           maxLife: 0.52
         });
-        this.particles.emitFlames(pos, Math.round(12 * power), 6.2 * power, {
+        this.particles.emitFlames(pos, Math.round(10 * power), 6.2 * power, {
           colorHex: 0xff4500,
           scaleStart: 0.92,
           scaleEnd: 4.8 * (0.65 + 0.35 * power),
@@ -1672,8 +2310,7 @@ export class WeaponSystem {
           maxLife: 0.60
         });
       }
-      // Churning fireball cooling quickly into dense dark soot
-      this.particles?.emit(pos, 0xff6b1a, Math.round(28 * power), 9.6 * power, {
+      this.particles?.emit(pos, 0xff6b1a, Math.round(22 * power), 9.6 * power, {
         scaleStart: 0.95,
         scaleEnd: 5.5 * (0.65 + 0.35 * power),
         upMin: 2.4,
@@ -1685,8 +2322,7 @@ export class WeaponSystem {
         opacity: 0.94,
         endColorHex: 0x18181b
       });
-      // Rising heavy black mushroom smoke column
-      this.particles?.emit(pos, 0x18181b, Math.round(24 * power), 5.6 * power, {
+      this.particles?.emit(pos, 0x18181b, Math.round(18 * power), 5.6 * power, {
         scaleStart: 1.25,
         scaleEnd: 7.4 * (0.65 + 0.35 * power),
         upMin: 3.2,
@@ -1698,34 +2334,8 @@ export class WeaponSystem {
         opacity: 0.86,
         endColorHex: 0x334155
       });
-      // Rapid blinding ignition core flash (short-lived so it flashes instead of looking like a plastic ball)
-      const coreMat = new THREE.MeshBasicMaterial({
-        color: 0xfff8dc,
-        transparent: true,
-        opacity: 0.98,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-        toneMapped: false
-      });
-      const coreMesh = new THREE.Mesh(this._explosionGeo, coreMat);
-      coreMesh.position.copy(pos).setY(pos.y + 0.50);
-      coreMesh.scale.setScalar(0.75);
-      this.scene.add(coreMesh);
-      this.explosions.push({ mesh: coreMesh, age: 0, maxLife: 0.16, maxRadius: 4.4 * (0.65 + 0.35 * power) });
-
-      const flashMat = new THREE.MeshBasicMaterial({
-        color: 0xff6200,
-        transparent: true,
-        opacity: 0.78,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-        toneMapped: false
-      });
-      const flash = new THREE.Mesh(this._explosionGeo, flashMat);
-      flash.position.copy(pos).setY(pos.y + 0.55);
-      flash.scale.setScalar(0.9);
-      this.scene.add(flash);
-      this.explosions.push({ mesh: flash, age: 0, maxLife: 0.26, maxRadius: 6.4 * (0.65 + 0.35 * power) });
+      spawnExplSphere(pos.x, pos.y + 0.50, pos.z, 0xfff8dc, 0.98, 0.75, 0.16, 4.4 * (0.65 + 0.35 * power));
+      spawnExplSphere(pos.x, pos.y + 0.55, pos.z, 0xff6200, 0.78, 0.90, 0.26, 6.4 * (0.65 + 0.35 * power));
     }
 
     // 3. Tumbling 3D shrapnel / ice crystal / ionized shards with ground bounce
@@ -1734,7 +2344,7 @@ export class WeaponSystem {
       : isEnergy
         ? [0x0f172a, 0x1e293b, 0x22d3ee, 0xa5f3fc]
         : [0x18181b, 0x334155, 0x78350f, 0xff7714, 0xfacc15];
-    this.particles?.spawnDebris(pos, Math.round(28 * power), 16.0 * (0.65 + 0.35 * power), debrisPalette, {
+    this.particles?.spawnDebris(pos, Math.round(22 * power), 16.0 * (0.65 + 0.35 * power), debrisPalette, {
       upMin: 5.8,
       upMax: 15.8 * (0.65 + 0.35 * power),
       scaleMin: 0.85,
@@ -1743,61 +2353,59 @@ export class WeaponSystem {
 
     // 4. Dual expanding supersonic shockwave + ground pressure/frost/EMP rings
     const ringColor = isCryo ? 0xbae6fd : (isEnergy ? 0x22d3ee : 0xffb347);
-    const ringMat = new THREE.MeshBasicMaterial({
-      color: ringColor,
-      transparent: true,
-      opacity: isCarHit ? 0.82 : 0.54,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-      toneMapped: false
-    });
-    const ring = new THREE.Mesh(this._shockwaveGeo, ringMat);
-    ring.position.copy(pos).setY(pos.y + 0.12);
-    ring.scale.setScalar(1.0);
-    this.scene.add(ring);
-    this.shockwaves.push({
-      mesh: ring,
-      age: 0,
-      maxLife: isCarHit ? 0.62 : 0.42,
-      maxScale: (isCarHit ? 13.5 : 7.0),
-      baseOpacity: ringMat.opacity
-    });
-
-    const dustRingMat = new THREE.MeshBasicMaterial({
-      color: isCryo ? 0xe0f2fe : (isEnergy ? 0x818cf8 : 0x78716c),
-      transparent: true,
-      opacity: isCarHit ? 0.58 : 0.38,
-      side: THREE.DoubleSide,
-      depthWrite: false
-    });
-    const dustRing = new THREE.Mesh(this._shockwaveGeo, dustRingMat);
-    dustRing.position.copy(pos).setY(pos.y + 0.09);
-    dustRing.scale.setScalar(1.2);
-    this.scene.add(dustRing);
-    this.shockwaves.push({
-      mesh: dustRing,
-      age: 0,
-      maxLife: isCarHit ? 0.88 : 0.55,
-      maxScale: (isCarHit ? 16.0 : 8.2),
-      baseOpacity: dustRingMat.opacity
-    });
+    spawnShockRing(pos.x, pos.y + 0.12, pos.z, ringColor, isCarHit ? 0.82 : 0.54, 1.0, isCarHit ? 0.62 : 0.42, isCarHit ? 13.5 : 7.0);
+    spawnShockRing(pos.x, pos.y + 0.09, pos.z, isCryo ? 0xe0f2fe : (isEnergy ? 0x818cf8 : 0x78716c), isCarHit ? 0.58 : 0.38, 1.2, isCarHit ? 0.88 : 0.55, isCarHit ? 16.0 : 8.2);
 
     if (this._onExplosion) this._onExplosion(pos, isCarHit ? 1.4 : 0.68);
     if (this.audio?.playExplosion) this.audio.playExplosion(def.id);
   }
 
-  update({ dt, playerCar, playerPhysics, aiCars, track, trackProgress, onPickupBanner = null, onHitBanner = null, onExplosion = null }) {
+  update({ dt, playerCar, playerPhysics, localRacers = null, aiCars, track, trackProgress, playerFinished = false, onPickupBanner = null, onHitBanner = null, onExplosion = null }) {
     this._onExplosion = onExplosion;
     if (this._warnedFullTimer > 0) this._warnedFullTimer = Math.max(0, this._warnedFullTimer - dt);
-
-    // Step player equipped weapon animations & post-fire cleanup
-    this._stepWeaponAnimation(this.equipped, dt, playerCar, () => {
-      this.equipped = null;
-      if (onHitBanner) onHitBanner('AMMO EMPTY — GRAB ANOTHER ? BOX', 1.6);
+    this._localWarnedTimers.forEach((v, k) => {
+      if (v > 0) this._localWarnedTimers.set(k, Math.max(0, v - dt));
     });
+
+    const activeLocals = this._activeLocals;
+    activeLocals.length = 0;
+    this._localIdSet.clear();
+    if (Array.isArray(localRacers) && localRacers.length > 0) {
+      for (let i = 0; i < localRacers.length; i++) {
+        const lr = localRacers[i];
+        if (!lr || !lr.physics) continue;
+        activeLocals.push(lr);
+        this._localIdSet.add(lr.id);
+      }
+    } else if (playerPhysics) {
+      const defId = this._mp.enabled ? this._mp.localPlayerId : 'player';
+      const ds = this._defaultLocalSlot;
+      ds.id = defId;
+      ds.name = 'PLAYER';
+      ds.car = playerCar;
+      ds.physics = playerPhysics;
+      ds.finished = playerFinished;
+      ds.onBanner = onPickupBanner;
+      ds.onHit = onHitBanner;
+      activeLocals.push(ds);
+      this._localIdSet.add(defId);
+    }
+
+    // Step equipped weapon animations & post-fire cleanup for all local players
+    for (let i = 0; i < activeLocals.length; i++) {
+      const lr = activeLocals[i];
+      const eq = this.getLocalWeapon(lr.id);
+      if (!eq) continue;
+      this._stepWeaponAnimation(eq, dt, lr.car, () => {
+        this._setLocalWeapon(lr.id, null);
+        const hitCb = lr.onHit || onHitBanner;
+        if (hitCb) hitCb('AMMO EMPTY — GRAB ANOTHER ? BOX', 1.6);
+      });
+    }
 
     // Step bot weapons & AI firing logic (skip remote human players — they fire over socket)
     for (const ai of aiCars) {
+      if (this._localIdSet.has(ai.id)) continue;
       const bw = this.aiWeapons.get(ai.id);
       if (!bw) continue;
       this._stepWeaponAnimation(bw, dt, ai.car, () => {
@@ -1811,26 +2419,30 @@ export class WeaponSystem {
         let bestTargetId = null;
         let bestDist = 48;
 
-        // Check player car as valid bot target
-        this._toTarget.set(
-          playerPhysics.position.x - ai.position.x,
-          playerPhysics.position.y - ai.position.y,
-          playerPhysics.position.z - ai.position.z
-        );
-        const pDist = this._toTarget.length();
-        if (pDist > 7 && pDist < bestDist && !(playerPhysics.frozenTimer > 0)) {
-          const pHoriz = Math.hypot(this._toTarget.x, this._toTarget.z) || 1;
-          const align = (this._toTarget.x * afx + this._toTarget.z * afz) / pHoriz;
-          if (align > 0.965) {
-            bestDist = pDist;
-            bestPos = playerPhysics.position;
-            bestTargetId = this._mp.enabled ? this._mp.localPlayerId : 'player';
+        // Check every non-finished local racer as valid bot target
+        for (let lIdx = 0; lIdx < activeLocals.length; lIdx++) {
+          const lr = activeLocals[lIdx];
+          if (lr.finished || (lr.physics.frozenTimer > 0) || (lr.physics.ejectedTimer > 0)) continue;
+          this._toTarget.set(
+            lr.physics.position.x - ai.position.x,
+            lr.physics.position.y - ai.position.y,
+            lr.physics.position.z - ai.position.z
+          );
+          const pDist = this._toTarget.length();
+          if (pDist > 7 && pDist < bestDist) {
+            const pHoriz = Math.hypot(this._toTarget.x, this._toTarget.z) || 1;
+            const align = (this._toTarget.x * afx + this._toTarget.z * afz) / pHoriz;
+            if (align > 0.965) {
+              bestDist = pDist;
+              bestPos = lr.physics.position;
+              bestTargetId = lr.id;
+            }
           }
         }
 
         // Also check other active rival cars ahead
         for (const other of aiCars) {
-          if (other === ai || other.destroyed || other.frozen || other.finished) continue;
+          if (other === ai || this._localIdSet.has(other.id) || other.destroyed || other.frozen || other.finished) continue;
           this._toTarget.set(
             other.position.x - ai.position.x,
             other.position.y - ai.position.y,
@@ -1855,53 +2467,57 @@ export class WeaponSystem {
     }
 
     // 1. Update & check pickups for the 3 once-per-map ? lootboxes (no respawn!)
-    const px = playerPhysics.position.x;
-    const py = playerPhysics.position.y;
-    const pz = playerPhysics.position.z;
     for (const lb of this.lootboxes) {
       if (lb.active) {
         lb.phase += dt * 3.1;
         lb.meshGroup.rotation.y += dt * 2.1;
         lb.meshGroup.position.y = 0.52 + Math.sin(lb.phase) * 0.20;
 
-        // Player pickup: only 1 weapon allowed at a time! If holding one, leave box on map
-        const d2 = (px - lb.pos.x) ** 2 + (pz - lb.pos.z) ** 2;
-        if (d2 < 2.65 * 2.65 && Math.abs(py - lb.pos.y) < 3.2) {
-          if (this.equipped) {
-            if (this._warnedFullTimer <= 0 && onPickupBanner) {
-              this._warnedFullTimer = 2.0;
-              onPickupBanner('ALREADY ARMED! FIRE CURRENT WEAPON FIRST', 1.4);
-            }
-          } else {
-            // Single-use box: permanently gone for this race once picked up!
-            lb.active = false;
-            lb.container.visible = false;
+        // Local player pickup check across all local split-screen cars
+        for (let lIdx = 0; lIdx < activeLocals.length && lb.active; lIdx++) {
+          const lr = activeLocals[lIdx];
+          if (lr.finished || (lr.physics.ejectedTimer > 0)) continue;
+          const lPos = lr.physics.position;
+          const d2 = (lPos.x - lb.pos.x) ** 2 + (lPos.z - lb.pos.z) ** 2;
+          if (d2 < 2.65 * 2.65 && Math.abs(lPos.y - lb.pos.y) < 3.2) {
+            if (this.getLocalWeapon(lr.id)) {
+              const wt = this._localWarnedTimers.get(lr.id) || 0;
+              const pickCb = lr.onBanner || onPickupBanner;
+              if (wt <= 0 && pickCb) {
+                this._localWarnedTimers.set(lr.id, 2.0);
+                pickCb('ALREADY ARMED! FIRE CURRENT WEAPON FIRST', 1.4);
+              }
+            } else {
+              lb.active = false;
+              lb.container.visible = false;
 
-            const picked = this._equipRandomWeapon(playerCar);
-            if (this._mp.enabled && this._mp.onLootboxClaim) {
-              this._mp.onLootboxClaim(lb.zoneIdx, this._mp.localPlayerId, picked.id);
-            }
-            if (this.audio?.playPickup) this.audio.playPickup();
-            this.particles?.emit(lb.pos, 0xfacc15, 16, 4.8, {
-              scaleStart: 0.25,
-              scaleEnd: 0.95,
-              upMin: 1.5,
-              upMax: 5.0,
-              gravity: 8,
-              maxLife: 0.65,
-              yOffset: 0.8,
-              opacity: 0.95
-            });
-            if (onPickupBanner) {
-              onPickupBanner(`${picked.name} EQUIPPED! [F / CLICK TO FIRE]`, 2.4);
+              const picked = this._equipRandomWeapon(lr.car, lr.id);
+              if (this._mp.enabled && this._mp.onLootboxClaim) {
+                this._mp.onLootboxClaim(lb.zoneIdx, lr.id, picked.id);
+              }
+              if (this.audio?.playPickup) this.audio.playPickup();
+              this.particles?.emit(lb.pos, 0xfacc15, 16, 4.8, {
+                scaleStart: 0.25,
+                scaleEnd: 0.95,
+                upMin: 1.5,
+                upMax: 5.0,
+                gravity: 8,
+                maxLife: 0.65,
+                yOffset: 0.8,
+                opacity: 0.95
+              });
+              const pickCb = lr.onBanner || onPickupBanner;
+              if (pickCb) {
+                pickCb(`${picked.name} EQUIPPED! HOLD [F / RB] TO AIM`, 2.4);
+              }
             }
           }
         }
       }
 
-      // AI bots (locally simulated only, never remote players) also grab weapons
+      // AI bots (locally simulated only, never remote or local split-screen players) also grab weapons
       for (const ai of aiCars) {
-        if (ai.isRemote || ai.destroyed || ai.frozen || ai.finished) continue;
+        if (this._localIdSet.has(ai.id) || ai.isRemote || ai.destroyed || ai.frozen || ai.finished) continue;
         if (this.aiWeapons.has(ai.id) || lb.claimedByAi.has(ai.id)) continue;
         const ad2 = (ai.position.x - lb.pos.x) ** 2 + (ai.position.z - lb.pos.z) ** 2;
         if (ad2 < 3.4 * 3.4 && Math.abs(ai.position.y - lb.pos.y) < 3.5) {
@@ -1922,9 +2538,27 @@ export class WeaponSystem {
       const p = this.projectiles[i];
       p.age += dt;
       if (p.age >= p.maxLife) {
-        this.scene.remove(p.mesh);
+        this._releaseProjMesh(p);
         this.projectiles.splice(i, 1);
         continue;
+      }
+
+      if (!p.isRemoteProj && p.targetRef && !p.targetRef.destroyed && !p.targetRef.finished) {
+        const curSpd = p.vel.length();
+        this._aimHomingDir.set(
+          p.targetRef.position.x - p.pos.x,
+          (p.targetRef.position.y + 0.65) - p.pos.y,
+          p.targetRef.position.z - p.pos.z
+        );
+        const remDist = this._aimHomingDir.length();
+        if (remDist > 0.4 && remDist < 145) {
+          this._aimHomingDir.multiplyScalar(1 / remDist);
+          const turnRate = p.def.id === 'rocket' ? 5.2 : 4.0;
+          const steerAmt = 1 - Math.exp(-turnRate * dt);
+          this._tmpDir.copy(p.vel).multiplyScalar(1 / Math.max(0.01, curSpd)).lerp(this._aimHomingDir, steerAmt).normalize();
+          p.vel.copy(this._tmpDir).multiplyScalar(curSpd);
+          p.mesh.lookAt(p.pos.x + this._tmpDir.x * 5, p.pos.y + this._tmpDir.y * 5, p.pos.z + this._tmpDir.z * 5);
+        }
       }
 
       this._tmpPrevPos.copy(p.pos);
@@ -1938,85 +2572,71 @@ export class WeaponSystem {
         p.mesh.rotation.y += dt * 9;
       } else if (p.def.id === 'rocket') {
         p.mesh.rotation.z += dt * 12;
-        const flame = p.mesh.getObjectByName?.('rocketFlame');
-        if (flame) {
+        if (p.flameObj) {
           const fl = 0.85 + Math.sin(p.age * 55) * 0.28;
-          flame.scale.set(1, fl, 1);
+          p.flameObj.scale.set(1, fl, 1);
         }
       }
 
-      // Continuous multi-point smoke/thruster wake so projectile motion looks real & visceral
-      if (p.def.id === 'rocket') {
-        this._tmpMidPos.copy(this._tmpPrevPos).lerp(p.pos, 0.5);
-        // Thick pale-grey rocket exhaust smoke ribbon
-        this.particles?.emit(this._tmpMidPos, Math.random() < 0.5 ? 0xcbd5e1 : 0x64748b, 1, 1.3, {
-          scaleStart: 0.24,
-          scaleEnd: 0.92,
-          upMin: 0.25,
-          upMax: 0.95,
-          maxLife: 0.52,
-          yOffset: 0,
-          posJitter: 0.06,
-          opacity: 0.72
-        });
-        // Hot orange thruster flame spark at missile tail
-        this.particles?.emit(p.pos, 0xff7a1a, 1, 0.9, {
-          scaleStart: 0.20,
-          scaleEnd: 0.42,
-          upMin: 0.05,
-          upMax: 0.25,
-          maxLife: 0.16,
-          yOffset: 0,
-          posJitter: 0.03,
-          opacity: 0.92
-        });
-      } else if (p.def.id === 'snowball') {
-        this._tmpMidPos.copy(this._tmpPrevPos).lerp(p.pos, 0.5);
-        this.particles?.emit(this._tmpMidPos, 0xe0f2fe, 1, 1.4, {
-          scaleStart: 0.18,
-          scaleEnd: 0.58,
-          upMin: 0.15,
-          upMax: 0.55,
-          maxLife: 0.36,
-          yOffset: 0,
-          posJitter: 0.06,
-          opacity: 0.76
-        });
+      // Throttled rocket/snowball wake ribbon (~35Hz) for silky frame pacing
+      p._trailAccum = (p._trailAccum || 0) + dt;
+      if (p._trailAccum >= 0.028) {
+        p._trailAccum = 0;
+        if (p.def.id === 'rocket') {
+          this._tmpMidPos.copy(this._tmpPrevPos).lerp(p.pos, 0.5);
+          this.particles?.emit(this._tmpMidPos, Math.random() < 0.5 ? 0xcbd5e1 : 0x64748b, 1, 1.3, this._rocketSmokeOpts);
+          this.particles?.emit(p.pos, 0xff7a1a, 1, 0.9, this._rocketFlameOpts);
+        } else if (p.def.id === 'snowball') {
+          this._tmpMidPos.copy(this._tmpPrevPos).lerp(p.pos, 0.5);
+          this.particles?.emit(this._tmpMidPos, 0xe0f2fe, 1, 1.4, this._snowTrailOpts);
+        }
       }
 
-      // Check Player hit (for locally-simulated AI bot projectiles only; remote player hits are delivered via weapon_hit)
+      // Check Local Racer hits (bots OR rival local split-screen players)
       const hr2 = p.def.hitRadius * p.def.hitRadius;
-      const myOwnerId = this._mp.enabled ? this._mp.localPlayerId : 'player';
-      if (!p.isRemoteProj && p.ownerId !== myOwnerId) {
-        const pdx = p.pos.x - playerPhysics.position.x;
-        const pdy = p.pos.y - (playerPhysics.position.y + 0.75);
-        const pdz = p.pos.z - playerPhysics.position.z;
-        if (pdx * pdx + pdy * pdy + pdz * pdz <= hr2) {
-          if (playerPhysics.applyWeaponHit) {
-            playerPhysics.applyWeaponHit(p.vel.x, p.vel.z, p.def.id);
+      let hitLocal = null;
+      if (!p.isRemoteProj) {
+        for (let lIdx = 0; lIdx < activeLocals.length; lIdx++) {
+          const lr = activeLocals[lIdx];
+          if (lr.finished || lr.id === p.ownerId) continue;
+          const lPos = lr.physics.position;
+          const pdx = p.pos.x - lPos.x;
+          const pdy = p.pos.y - (lPos.y + 0.75);
+          const pdz = p.pos.z - lPos.z;
+          if (pdx * pdx + pdy * pdy + pdz * pdz <= hr2) {
+            hitLocal = lr;
+            break;
           }
-          if (p.def.id === 'snowball' && playerCar?.setFrozen) {
-            playerCar.setFrozen(true);
-            if (onHitBanner) onHitBanner(`FROZEN BY ${p.ownerName.toUpperCase()}!`, 2.0);
-          } else {
-            if (playerCar?.setWrecked) {
-              playerCar.setWrecked(true, this.particles, p.vel, playerPhysics.position.y);
-            }
-            if (onHitBanner) {
-              onHitBanner(`HIT BY ${p.ownerName.toUpperCase()}!`, 2.0);
-            }
-          }
-          this._spawnExplosion(playerPhysics.position, p.def, true);
-          this.scene.remove(p.mesh);
-          this.projectiles.splice(i, 1);
-          continue;
         }
       }
 
-      // Check rival AI / remote cars (excluding the shooter itself)
+      if (hitLocal) {
+        const hitCb = hitLocal.onHit || onHitBanner;
+        if (hitLocal.physics.applyWeaponHit) {
+          hitLocal.physics.applyWeaponHit(p.vel.x, p.vel.z, p.def.id);
+        }
+        if (p.def.id === 'snowball' && hitLocal.car?.setFrozen) {
+          hitLocal.car.setFrozen(true);
+          if (hitCb) hitCb(`FROZEN BY ${p.ownerName.toUpperCase()}!`, 2.0);
+        } else {
+          if (hitLocal.car?.setWrecked) {
+            hitLocal.car.setWrecked(true, this.particles, p.vel, hitLocal.physics.position.y);
+          }
+          if (hitCb) hitCb(`HIT BY ${p.ownerName.toUpperCase()}!`, 2.0);
+        }
+        if (this._localIdSet.has(p.ownerId)) {
+          this._addKill(p.ownerId);
+        }
+        this._spawnExplosion(hitLocal.physics.position, p.def, true);
+        this._releaseProjMesh(p);
+        this.projectiles.splice(i, 1);
+        continue;
+      }
+
+      // Check rival AI / remote cars (excluding shooter & local split-screen players already tested above)
       let hitCar = null;
       for (const ai of aiCars) {
-        if (ai.id === p.ownerId || ai.destroyed || ai.finished) continue;
+        if (ai.id === p.ownerId || this._localIdSet.has(ai.id) || ai.destroyed || ai.finished) continue;
         const dx = p.pos.x - ai.position.x;
         const dy = p.pos.y - (ai.position.y + 0.75);
         const dz = p.pos.z - ai.position.z;
@@ -2033,7 +2653,7 @@ export class WeaponSystem {
             hitOk = hitCar.freeze(3.0);
             this._spawnExplosion(hitCar.position, p.def, true);
             if (hitOk) {
-              if (p.ownerId === myOwnerId) this.kills++;
+              if (this._localIdSet.has(p.ownerId)) this._addKill(p.ownerId);
               if (this._mp.enabled && hitCar.isRemote && this._mp.onWeaponHit) {
                 this._mp.onWeaponHit({
                   shooterId: p.ownerId,
@@ -2051,16 +2671,21 @@ export class WeaponSystem {
               hitCar.car.setWrecked(true, this.particles, p.vel, hitCar.position.y);
             }
             this._spawnExplosion(hitCar.position, p.def, true);
-            // Point-blank blast wave also blasts the player if they detonate right next to their own car
-            const dPlayer = hitCar.position.distanceTo(playerPhysics.position);
-            if (dPlayer < 4.5 && playerPhysics.applyWeaponHit) {
-              playerPhysics.applyWeaponHit(playerPhysics.position.x - hitCar.position.x, playerPhysics.position.z - hitCar.position.z, p.def.id);
-              if (playerCar?.setWrecked) {
-                playerCar.setWrecked(true, this.particles, playerPhysics.velocity, playerPhysics.position.y);
+            // Point-blank blast wave also blasts nearby local cars if they detonate right next to target
+            for (let lIdx = 0; lIdx < activeLocals.length; lIdx++) {
+              const lr = activeLocals[lIdx];
+              if (lr.finished) continue;
+              const lp = lr.physics;
+              const dPlayer = hitCar.position.distanceTo(lp.position);
+              if (dPlayer < 4.5 && lp.applyWeaponHit) {
+                lp.applyWeaponHit(lp.position.x - hitCar.position.x, lp.position.z - hitCar.position.z, p.def.id);
+                if (lr.car?.setWrecked) {
+                  lr.car.setWrecked(true, this.particles, lp.velocity, lp.position.y);
+                }
               }
             }
             if (hitOk) {
-              if (p.ownerId === myOwnerId) this.kills++;
+              if (this._localIdSet.has(p.ownerId)) this._addKill(p.ownerId);
               if (this._mp.enabled && hitCar.isRemote && this._mp.onWeaponHit) {
                 this._mp.onWeaponHit({
                   shooterId: p.ownerId,
@@ -2077,7 +2702,7 @@ export class WeaponSystem {
           // Remote visual projectile reached a car cleanly: play visual impact only
           this._spawnExplosion(hitCar.position, p.def, true);
         }
-        this.scene.remove(p.mesh);
+        this._releaseProjMesh(p);
         this.projectiles.splice(i, 1);
         continue;
       }
@@ -2088,13 +2713,20 @@ export class WeaponSystem {
         const wHit = track.probeWall(p.pos, this._tmpDir, stepDist + 0.45);
         if (wHit) {
           this._spawnExplosion(wHit.point, p.def, false);
-          if (p.def.id !== 'snowball' && wHit.point.distanceTo(playerPhysics.position) < 4.8 && playerPhysics.applyWeaponHit) {
-            playerPhysics.applyWeaponHit(playerPhysics.position.x - wHit.point.x, playerPhysics.position.z - wHit.point.z, p.def.id);
-            if (playerCar?.setWrecked) {
-              playerCar.setWrecked(true, this.particles, playerPhysics.velocity, playerPhysics.position.y);
+          if (p.def.id !== 'snowball') {
+            for (let lIdx = 0; lIdx < activeLocals.length; lIdx++) {
+              const lr = activeLocals[lIdx];
+              if (lr.finished) continue;
+              const lp = lr.physics;
+              if (wHit.point.distanceTo(lp.position) < 4.8 && lp.applyWeaponHit) {
+                lp.applyWeaponHit(lp.position.x - wHit.point.x, lp.position.z - wHit.point.z, p.def.id);
+                if (lr.car?.setWrecked) {
+                  lr.car.setWrecked(true, this.particles, lp.velocity, lp.position.y);
+                }
+              }
             }
           }
-          this.scene.remove(p.mesh);
+          this._releaseProjMesh(p);
           this.projectiles.splice(i, 1);
         }
       }
@@ -2179,9 +2811,7 @@ export class WeaponSystem {
       b.age += dt;
       const frac = b.age / b.maxLife;
       if (frac >= 1) {
-        this.scene.remove(b.mesh);
-        b.outerMat?.dispose?.();
-        b.coreMat?.dispose?.();
+        this._releaseBeam(b);
         this.beams.splice(i, 1);
         continue;
       }
@@ -2208,8 +2838,7 @@ export class WeaponSystem {
       ex.age += dt;
       const frac = ex.age / ex.maxLife;
       if (frac >= 1) {
-        this.scene.remove(ex.mesh);
-        ex.mesh.material.dispose();
+        this._releaseExplosion(ex);
         this.explosions.splice(i, 1);
         continue;
       }
@@ -2224,8 +2853,7 @@ export class WeaponSystem {
       sw.age += dt;
       const frac = sw.age / sw.maxLife;
       if (frac >= 1) {
-        this.scene.remove(sw.mesh);
-        sw.mesh.material?.dispose?.();
+        this._releaseShockwave(sw);
         this.shockwaves.splice(i, 1);
         continue;
       }
@@ -2242,9 +2870,7 @@ export class WeaponSystem {
       fx.age += dt;
       const frac = fx.age / fx.maxLife;
       if (frac >= 1) {
-        this.scene.remove(fx.mesh);
-        if (fx.disposeGeo) fx.mesh.geometry?.dispose?.();
-        fx.mesh.material?.dispose?.();
+        this._releaseBlastFx(fx);
         this.blastFx.splice(i, 1);
         continue;
       }
@@ -2256,8 +2882,8 @@ export class WeaponSystem {
         fx.mesh.scale.set(fx.targetW * (0.4 + 0.6 * erupt) * shrink, fx.targetH * erupt * shrink, fx.targetW * (0.4 + 0.6 * erupt) * shrink);
         fx.mesh.material.opacity = fx.baseOpacity * (1 - Math.pow(frac, 2.0));
       } else if (fx.kind === 'plasmaArc') {
-        const jitterS = 0.88 + Math.random() * 0.28;
-        fx.mesh.scale.setScalar((0.6 + Math.min(0.6, frac * 1.8)) * jitterS);
+        const jitterS = (fx.baseArcLen || 4.0) * (0.6 + Math.min(0.6, frac * 1.8)) * (0.88 + Math.random() * 0.28);
+        fx.mesh.scale.setScalar(jitterS);
         fx.mesh.rotation.y += dt * (i % 2 === 0 ? 4.5 : -4.5);
         fx.mesh.material.opacity = fx.baseOpacity * (1 - frac) * (0.65 + Math.random() * 0.35);
       } else if (fx.kind === 'plasmaRing') {

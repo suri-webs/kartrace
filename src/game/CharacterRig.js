@@ -670,7 +670,7 @@ function applyHairPhysics(root, bones, driver, bendBoneFn, isSeated) {
       const pAng = (driver.hairPitch * pitchScale * tipFrac) + flutter + seatLift;
       const rAng = (driver.hairRoll * rollScale * tipFrac) + Math.cos(waveT * 0.8 - i * 0.5 + sideBias) * 0.016 * driver.moveBlend;
       bendBoneFn(root, b, _charRight, pAng);
-      bendBoneFn(root, b, _charFwd, rAng);
+      bendBoneFn(root, b, _charFwd, rAng, false);
     }
   };
   applyChain(bones.hairBack, 0, 0.62, 0.52);
@@ -696,7 +696,7 @@ function applyFingersAndEyelids(root, bones, curlAmount, driver, bendBoneFn) {
       if (!b) continue;
       // Gentle anatomical finger curl around local Z/X finger flexion axis
       bendBoneFn(root, b, _charFwd, signSide * curlAmount);
-      bendBoneFn(root, b, _charRight, curlAmount * 0.35);
+      bendBoneFn(root, b, _charRight, curlAmount * 0.35, false);
     }
   };
   applyHandCurl(bones.lFingers, 1);
@@ -987,8 +987,8 @@ export function applyProceduralBodyPose({
     // Graceful catwalk hip sway + twist (stronger feminine hip figure-8 during walk, taut athletic drive when sprinting)
     if (bones.hips) {
       bendBoneFn(root, bones.hips, _charUp, s * (0.14 - 0.02 * runF) * mF);
-      bendBoneFn(root, bones.hips, _charFwd, -s * (0.082 - 0.032 * runF) * mF + turnRoll * 0.55);
-      bendBoneFn(root, bones.hips, _charRight, -0.02 * catwalkF + 0.06 * runF - squat * 0.2);
+      bendBoneFn(root, bones.hips, _charFwd, -s * (0.082 - 0.032 * runF) * mF + turnRoll * 0.55, false);
+      bendBoneFn(root, bones.hips, _charRight, -0.02 * catwalkF + 0.06 * runF - squat * 0.2, false);
       const strideDropY = -Math.abs(s) * (0.035 + 0.032 * runF) * mF - squat * 0.16;
       const latWeightShiftX = s * (0.030 - 0.008 * runF) * mF;
       shiftBoneInCharSpace(root, bones.hips, _charUp, 1.66, strideDropY);
@@ -1004,36 +1004,35 @@ export function applyProceduralBodyPose({
     const leanFwd = (0.015 * catwalkF + 0.17 * runF) + squat * 0.35 + spineInertial;
     const torsoCounterRoll = s * 0.045 * catwalkF + turnRoll * 0.65;
     bendBoneFn(root, bones.lowerSpine, _charUp, twistTotal * 0.25);
-    bendBoneFn(root, bones.lowerSpine, _charRight, leanFwd * 0.35);
+    bendBoneFn(root, bones.lowerSpine, _charRight, leanFwd * 0.35, false);
     bendBoneFn(root, bones.spine, _charUp, twistTotal * 0.35);
-    bendBoneFn(root, bones.spine, _charRight, leanFwd * 0.35);
+    bendBoneFn(root, bones.spine, _charRight, leanFwd * 0.35, false);
     bendBoneFn(root, bones.spine2, _charUp, twistTotal * 0.40);
-    bendBoneFn(root, bones.spine2, _charRight, leanFwd * 0.30);
-    bendBoneFn(root, bones.spine2, _charFwd, torsoCounterRoll);
+    bendBoneFn(root, bones.spine2, _charRight, leanFwd * 0.30, false);
+    bendBoneFn(root, bones.spine2, _charFwd, torsoCounterRoll, false);
 
     // Vestibulo-ocular neck & head poise stabilization with inertial nod
     bendBoneFn(root, bones.neck, _charUp, -twistTotal * 0.45);
     bendBoneFn(root, bones.head, _charUp, -twistTotal * 0.35 + (driver ? THREE.MathUtils.clamp(driver.turnYawVel * 0.04, -0.18, 0.18) : 0));
-    bendBoneFn(root, bones.head, _charRight, -leanFwd * 0.55 + headInertial);
-    bendBoneFn(root, bones.head, _charFwd, -torsoCounterRoll * 0.7);
+    bendBoneFn(root, bones.head, _charRight, -leanFwd * 0.55 + headInertial, false);
+    bendBoneFn(root, bones.head, _charFwd, -torsoCounterRoll * 0.7, false);
 
     // Balanced natural leg spacing (~20% wider than tight centerline so shoes/ankles clear cleanly while keeping graceful stride)
     // Note: around +Z (_charFwd), -angle brings L leg (+X) inward (-X), +angle brings R leg (-X) inward (+X)
     const thighAdduct = (0.055 * catwalkF + 0.045 * runF) * mF;
     bendBoneFn(root, bones.lThigh, _charRight, -s * stride - squat * 0.45);
+    bendBoneFn(root, bones.lThigh, _charFwd, -thighAdduct, false);
     bendBoneFn(root, bones.rThigh, _charRight, s * stride - squat * 0.45);
-    bendBoneFn(root, bones.lThigh, _charFwd, -thighAdduct);
-    bendBoneFn(root, bones.rThigh, _charFwd, thighAdduct);
+    bendBoneFn(root, bones.rThigh, _charFwd, thighAdduct, false);
 
     const lSwingClear = Math.max(0, -Math.cos(p - 0.55)) * kneeFlex;
     const rSwingClear = Math.max(0, Math.cos(p - 0.55)) * kneeFlex;
     const lStanceFlex = Math.max(0, Math.sin(p - 0.2)) * (0.14 + 0.10 * runF) * mF;
     const rStanceFlex = Math.max(0, -Math.sin(p - 0.2)) * (0.14 + 0.10 * runF) * mF;
     bendBoneFn(root, bones.lCalf, _charRight, 0.05 + lSwingClear + lStanceFlex + squat * 0.85);
+    bendBoneFn(root, bones.lCalf, _charFwd, thighAdduct * 0.25, false);
     bendBoneFn(root, bones.rCalf, _charRight, 0.05 + rSwingClear + rStanceFlex + squat * 0.85);
-    // Keep shins softly vertical with comfortable ankle clearance
-    bendBoneFn(root, bones.lCalf, _charFwd, thighAdduct * 0.25);
-    bendBoneFn(root, bones.rCalf, _charFwd, -thighAdduct * 0.25);
+    bendBoneFn(root, bones.rCalf, _charFwd, -thighAdduct * 0.25, false);
 
     // Plantarflex on toe push-off & dorsiflex before heel strike + forefoot toe roll
     bendBoneFn(root, bones.lAnkle, _charRight, Math.sin(p - 0.4) * 0.28 * mF);
@@ -1045,9 +1044,9 @@ export function applyProceduralBodyPose({
     setShouldersRest(clavBounce, -clavBounce, -s * 0.07 * mF, -s * 0.07 * mF);
     const swingOutClear = 0.06 * mF + 0.04 * runF;
     bendBoneFn(root, bones.lUpperArm, _charFwd, -armRestZ + swingOutClear);
+    bendBoneFn(root, bones.lUpperArm, _charRight, s * armSwing, false);
     bendBoneFn(root, bones.rUpperArm, _charFwd, armRestZ - swingOutClear);
-    bendBoneFn(root, bones.lUpperArm, _charRight, s * armSwing);
-    bendBoneFn(root, bones.rUpperArm, _charRight, -s * armSwing);
+    bendBoneFn(root, bones.rUpperArm, _charRight, -s * armSwing, false);
 
     const baseElbow = 0.12 * catwalkF + 0.62 * runF;
     const lElbow = -(baseElbow + Math.max(0, -armLag) * (0.20 + 0.32 * runF)) * mF - 0.10;
@@ -1055,9 +1054,9 @@ export function applyProceduralBodyPose({
     bendBoneFn(root, bones.lForearm, _charRight, lElbow);
     bendBoneFn(root, bones.rForearm, _charRight, rElbow);
     bendBoneFn(root, bones.lHand, _charFwd, 0.06);
+    bendBoneFn(root, bones.lHand, _charRight, wristLag, false);
     bendBoneFn(root, bones.rHand, _charFwd, -0.06);
-    bendBoneFn(root, bones.lHand, _charRight, wristLag);
-    bendBoneFn(root, bones.rHand, _charRight, -wristLag);
+    bendBoneFn(root, bones.rHand, _charRight, -wristLag, false);
 
     applyFingersAndEyelids(root, bones, 0.16 * catwalkF + 0.42 * runF, driver, bendBoneFn);
     if (driver) applyHairPhysics(root, bones, driver, bendBoneFn, false);
@@ -1075,33 +1074,30 @@ export function applyProceduralBodyPose({
 
   if (bones.hips) {
     bendBoneFn(root, bones.hips, _charFwd, hipShift * 0.035);
-    bendBoneFn(root, bones.hips, _charUp, hipShift * 0.038);
-    bendBoneFn(root, bones.hips, _charRight, squat * 0.25);
+    bendBoneFn(root, bones.hips, _charUp, hipShift * 0.038, false);
+    bendBoneFn(root, bones.hips, _charRight, squat * 0.25, false);
     shiftBoneInCharSpace(root, bones.hips, _charRight, 1.66, hipShift * 0.020);
     shiftBoneInCharSpace(root, bones.hips, _charUp, 1.66, -Math.abs(hipShift) * 0.010 - squat * 0.14);
   }
-  root.updateMatrixWorld(true);
 
   bendBoneFn(root, bones.lowerSpine, _charFwd, -hipShift * 0.018);
   bendBoneFn(root, bones.spine, _charRight, 0.018 * breath + squat * 0.25);
   bendBoneFn(root, bones.spine2, _charRight, 0.028 * breath + squat * 0.22);
-  bendBoneFn(root, bones.spine2, _charFwd, -hipShift * 0.020);
-  bendBoneFn(root, bones.spine2, _charUp, -hipShift * 0.032);
-  root.updateMatrixWorld(true);
+  bendBoneFn(root, bones.spine2, _charFwd, -hipShift * 0.020, false);
+  bendBoneFn(root, bones.spine2, _charUp, -hipShift * 0.032, false);
 
   bendBoneFn(root, bones.neck, _charUp, headLook * 0.35);
   bendBoneFn(root, bones.head, _charUp, headLook * 0.65);
-  bendBoneFn(root, bones.head, _charRight, -0.02 * breath + headInertial);
-  bendBoneFn(root, bones.head, _charFwd, -hipShift * 0.018);
+  bendBoneFn(root, bones.head, _charRight, -0.02 * breath + headInertial, false);
+  bendBoneFn(root, bones.head, _charFwd, -hipShift * 0.018, false);
 
   // One knee softly relaxes as weight shifts onto the other leg (feet naturally close together)
   const lRelax = Math.max(0, -hipShift) * 0.07 + 0.03 + squat * 0.85;
   const rRelax = Math.max(0, hipShift) * 0.07 + 0.03 + squat * 0.85;
   bendBoneFn(root, bones.lThigh, _charRight, -lRelax * 0.55);
   bendBoneFn(root, bones.rThigh, _charRight, -rRelax * 0.55);
-  bendBoneFn(root, bones.lThigh, _charFwd, -0.012);
-  bendBoneFn(root, bones.rThigh, _charFwd, 0.012);
-  root.updateMatrixWorld(true);
+  bendBoneFn(root, bones.lThigh, _charFwd, -0.012, false);
+  bendBoneFn(root, bones.rThigh, _charFwd, 0.012, false);
   bendBoneFn(root, bones.lCalf, _charRight, lRelax);
   bendBoneFn(root, bones.rCalf, _charRight, rRelax);
   bendBoneFn(root, bones.lToes, _charRight, -0.04 * squat);
@@ -1111,9 +1107,8 @@ export function applyProceduralBodyPose({
   setShouldersRest(0.014 * breath + clavBounce, -0.014 * breath - clavBounce);
   bendBoneFn(root, bones.lUpperArm, _charFwd, -armRestZ + 0.02 * breath);
   bendBoneFn(root, bones.rUpperArm, _charFwd, armRestZ - 0.02 * breath);
-  bendBoneFn(root, bones.lUpperArm, _charRight, 0.04 + 0.02 * hipShift);
-  bendBoneFn(root, bones.rUpperArm, _charRight, 0.04 - 0.02 * hipShift);
-  root.updateMatrixWorld(true);
+  bendBoneFn(root, bones.lUpperArm, _charRight, 0.04 + 0.02 * hipShift, false);
+  bendBoneFn(root, bones.rUpperArm, _charRight, 0.04 - 0.02 * hipShift, false);
   bendBoneFn(root, bones.lForearm, _charRight, -0.22 - 0.025 * breath);
   bendBoneFn(root, bones.rForearm, _charRight, -0.22 - 0.025 * breath);
   bendBoneFn(root, bones.lHand, _charFwd, 0.05);

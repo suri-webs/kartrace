@@ -5,7 +5,7 @@ import { preloadCarModel, createCarInstance, setCarTextureAnisotropy } from './g
 import { preloadRacerGirl, createRacerGirlInstance, isRacerGirlLoaded } from './game/RacerGirl.js';
 import { TRACK_CATALOG, getTrackMeta } from './data/trackCatalog.js';
 import { CAR_CATALOG, getCarMeta } from './data/carCatalog.js';
-import { CHARACTER_IDS } from './data/characterCatalog.js';
+import { CHARACTER_IDS, getCharacterSpec } from './data/characterCatalog.js';
 import { TrackProgress } from './game/TrackProgress.js';
 import { CarPhysics } from './game/CarPhysics.js';
 import { AIRacer } from './game/AIRacer.js';
@@ -15,15 +15,19 @@ import { CameraRig } from './game/CameraRig.js';
 import { WeaponSystem } from './game/WeaponSystem.js';
 import { populateMenuThumbnails } from './game/ThumbnailStudio.js';
 import { HUD, formatTime } from './ui/HUD.js';
+import { SplitHUD } from './ui/SplitHUD.js';
+import { GamepadManager } from './input/GamepadManager.js';
 import { SocketClient, DEFAULT_LIVE_WS_URL } from './net/SocketClient.js';
 import { RemoteRacer } from './game/RemoteRacer.js';
 import { VoiceChat } from './net/VoiceChat.js';
 import { createCarNameTag } from './game/NameTagSprite.js';
 
 const canvas = document.getElementById('game-canvas');
+let _viewW = window.innerWidth || 1280;
+let _viewH = window.innerHeight || 720;
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
-renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.setSize(_viewW, _viewH);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.12;
 renderer.shadowMap.enabled = false;
@@ -112,10 +116,46 @@ function applyMapEnvironment(meta) {
   }
 }
 const hud = new HUD(trackProgress);
+const splitHud = new SplitHUD();
 const audio = new AudioEngine();
 const cameraRig = new CameraRig(camera);
 const particles = new ParticleFX(scene);
 const weapons = new WeaponSystem({ scene, particles, audio });
+
+const SPLIT_PLAYER_META = [
+  { id: 'local_0', name: 'PLAYER 1', color: 0xa6ff24, colorHex: '#a6ff24' },
+  { id: 'local_1', name: 'PLAYER 2', color: 0x38bdf8, colorHex: '#38bdf8' },
+  { id: 'local_2', name: 'PLAYER 3', color: 0xfb923c, colorHex: '#fb923c' }
+];
+const splitConfig = {
+  playerCount: 2,
+  layout2P: 'single', // 'single' (1 shared window default) | 'split' (side-by-side)
+  aiFill: true,
+  slots: [
+    { carId: 'cartoon_sports', characterId: 'racer_girl' },
+    { carId: 'awesome_jdm', characterId: 'hinata_bikini' },
+    { carId: 'fennec', characterId: 'race_driver' }
+  ]
+};
+let isSplitRace = false;
+let splitExtras = [];
+let splitSlots = [];
+let splitFinishLeadTimer = -1;
+const _sharedCamState = {
+  initialized: false,
+  yaw: 0,
+  pos: new THREE.Vector3(),
+  look: new THREE.Vector3(),
+  desiredPos: new THREE.Vector3(),
+  desiredLook: new THREE.Vector3(),
+  spread: 0
+};
+
+const gamepadManager = new GamepadManager({
+  onDevicesChange: () => {
+    refreshSplitLobbyUI?.();
+  }
+});
 
 let track = null;
 let playerCar = null;
@@ -142,7 +182,7 @@ let lastBeepStage = 0;
 
 // Multiplayer state & networking
 const socketClient = new SocketClient();
-let netMode = 'solo'; // 'solo' | 'multi'
+let netMode = 'solo'; // 'solo' | 'split' | 'multi'
 let isMultiplayerRace = false;
 let mpCountdownStartAt = 0;
 let mpRaceBots = [];
@@ -182,6 +222,7 @@ const input = {
 
 const _footInput = { forward: false, back: false, left: false, right: false, sprint: false, jump: false };
 const _idleCarInput = { throttle: false, brake: false, left: false, right: false, handbrake: false, boost: false };
+const _mergedCarInput = { throttle: false, throttleAmount: 0, brake: false, brakeAmount: 0, left: false, right: false, steer: 0, handbrake: false, boost: false };
 const _driverWorldPos = new THREE.Vector3();
 
 const PLAYER_REPAIR_DURATION = 5.5;
@@ -209,6 +250,7 @@ function clearInputs() {
   input.right = false;
   input.handbrake = false;
   input.boost = false;
+  if (typeof resetWeaponAim === 'function') resetWeaponAim();
 }
 
 // UI elements
@@ -239,6 +281,11 @@ const elBtnStartLabel = elBtnStart?.querySelector?.('.start-text') || elBtnStart
 
 // Multiplayer Lobby DOM
 const elNetModeSwitch = document.getElementById('net-mode-switch');
+const elSplitLobbyCard = document.getElementById('split-lobby-card');
+const elSplitPadDot = document.getElementById('split-pad-dot');
+const elSplitPadBadge = document.getElementById('split-pad-badge');
+const elSplitLayoutRow = document.getElementById('split-layout-row');
+const elSplitAiFillChk = document.getElementById('split-aifill-chk');
 const elMpLobbyCard = document.getElementById('mp-lobby-card');
 const elMpStatusDot = document.getElementById('mp-status-dot');
 const elMpStatusText = document.getElementById('mp-status-text');
@@ -268,6 +315,16 @@ const elBtnSpk = document.getElementById('btn-spk');
 const elBtnSpkLabel = document.getElementById('btn-spk-label');
 
 const _rosterScratch = [];
+const _rosterPool = Array.from({ length: 12 }, () => ({
+  slot: 0,
+  name: '',
+  hp: 1,
+  micOn: false,
+  speaking: false,
+  isSelf: false,
+  isBot: false
+}));
+let _rosterAccum = 0;
 const voiceChat = new VoiceChat({
   sendSignal: (targetId, payload) => {
     if (socketClient.isConnected && socketClient.room) {
@@ -286,6 +343,7 @@ const voiceChat = new VoiceChat({
 
 function getDisplayPlayerName() {
   if (netMode === 'multi' || isMultiplayerRace) return getLocalPlayerName();
+  if (netMode === 'split' || isSplitRace) return 'PLAYER 1';
   return 'YOU';
 }
 
@@ -386,33 +444,40 @@ function buildRosterSnapshot() {
   if (config.mode !== 'race' && !isMultiplayerRace) return null;
   _rosterScratch.length = 0;
 
+  const allocEntry = (idx) => {
+    if (!_rosterPool[idx]) {
+      _rosterPool[idx] = { slot: 0, name: '', hp: 1, micOn: false, speaking: false, isSelf: false, isBot: false };
+    }
+    return _rosterPool[idx];
+  };
+
   const selfHp = playerPhysics?.ejectedTimer > 0
     ? 0
     : Math.max(0, 1 - (playerPhysics?.damage || 0));
-  _rosterScratch.push({
-    slot: playerSlotIndex,
-    name: getDisplayPlayerName(),
-    hp: selfHp,
-    micOn: isMultiplayerRace && voiceChat.micEnabled,
-    speaking: isMultiplayerRace && voiceChat.localSpeaking,
-    isSelf: true,
-    isBot: false
-  });
+  const selfEntry = allocEntry(0);
+  selfEntry.slot = playerSlotIndex;
+  selfEntry.name = getDisplayPlayerName();
+  selfEntry.hp = selfHp;
+  selfEntry.micOn = isMultiplayerRace && voiceChat.micEnabled;
+  selfEntry.speaking = isMultiplayerRace && voiceChat.localSpeaking;
+  selfEntry.isSelf = true;
+  selfEntry.isBot = false;
+  _rosterScratch.push(selfEntry);
 
   for (let i = 0; i < aiRacers.length; i++) {
     const ai = aiRacers[i];
     if (!ai) continue;
     const isBot = !ai.isRemote || String(ai.id).startsWith('bot_');
     const hp = ai.destroyed ? 0 : Math.max(0, 1 - (ai.damage || ai.physics?.damage || 0));
-    _rosterScratch.push({
-      slot: Number(ai.gridSlot ?? i) || 0,
-      name: ai.name || `RACER ${i + 1}`,
-      hp,
-      micOn: !isBot && voiceChat.isPeerMicOn(ai.id),
-      speaking: !isBot && voiceChat.isPeerSpeaking(ai.id),
-      isSelf: false,
-      isBot
-    });
+    const entry = allocEntry(_rosterScratch.length);
+    entry.slot = Number(ai.gridSlot ?? i) || 0;
+    entry.name = ai.name || `RACER ${i + 1}`;
+    entry.hp = hp;
+    entry.micOn = !isBot && voiceChat.isPeerMicOn(ai.id);
+    entry.speaking = !isBot && voiceChat.isPeerSpeaking(ai.id);
+    entry.isSelf = false;
+    entry.isBot = isBot;
+    _rosterScratch.push(entry);
   }
 
   _rosterScratch.sort((a, b) => a.slot - b.slot);
@@ -463,7 +528,9 @@ function updateStartButtonState() {
   }
   if (netMode !== 'multi') {
     elBtnStart.disabled = false;
-    elBtnStartLabel.textContent = 'START SESSION';
+    elBtnStartLabel.textContent = netMode === 'split'
+      ? `START ${splitConfig.playerCount}P MATCH`
+      : 'START SESSION';
     return;
   }
   if (!socketClient.isConnected || !socketClient.room) {
@@ -610,8 +677,126 @@ function sendLocalPlayerAppearance() {
   });
 }
 
+function refreshSplitLobbyUI(onlyPads = false) {
+  if (!elSplitLobbyCard) return;
+  const pads = gamepadManager.getConnectedPadsInfo();
+  const count = pads.length;
+  if (elSplitPadDot) {
+    elSplitPadDot.classList.remove('connected', 'connecting', 'error');
+    if (count > 0) elSplitPadDot.classList.add('connected');
+    else elSplitPadDot.classList.add('connecting');
+  }
+  if (elSplitPadBadge) {
+    elSplitPadBadge.textContent = count === 1 ? '1 PAD READY' : `${count} PADS READY`;
+  }
+  for (let i = 0; i < 3; i++) {
+    const chip = document.getElementById(`pad-chip-${i}`);
+    if (!chip) continue;
+    const info = pads[i];
+    chip.classList.toggle('connected', Boolean(info));
+    chip.title = info ? info.name : `Connect Controller ${i + 1}`;
+  }
+
+  const bindings = gamepadManager.resolveSlotBindings(splitConfig.playerCount, false);
+  elSplitLobbyCard.querySelectorAll('.split-player-row').forEach((row) => {
+    const slotIdx = Number(row.dataset.slot);
+    row.classList.toggle('hidden', slotIdx >= splitConfig.playerCount);
+    const srcBtn = row.querySelector('.split-src-btn');
+    if (srcBtn && bindings[slotIdx]) {
+      const ov = gamepadManager.slotSources[slotIdx];
+      srcBtn.textContent = ov && ov !== 'auto' ? `${bindings[slotIdx].label} *` : bindings[slotIdx].label;
+    }
+    if (!onlyPads) {
+      const cfg = splitConfig.slots[slotIdx];
+      const carVal = row.querySelector('.sp-car-val');
+      const drvVal = row.querySelector('.sp-drv-val');
+      if (carVal && cfg) carVal.textContent = getCarMeta(cfg.carId)?.name || cfg.carId;
+      if (drvVal && cfg) drvVal.textContent = getCharacterSpec(cfg.characterId)?.name || cfg.characterId;
+    }
+  });
+
+  if (!onlyPads) {
+    syncSegmentedSelection('split-count-switch', splitConfig.playerCount);
+    syncSegmentedSelection('split-layout-switch', splitConfig.layout2P);
+    if (elSplitLayoutRow) {
+      elSplitLayoutRow.classList.remove('hidden');
+    }
+    if (elSplitAiFillChk) {
+      elSplitAiFillChk.checked = Boolean(splitConfig.aiFill);
+    }
+  }
+  updateStartButtonState();
+}
+
+function bindSplitLobbyControls() {
+  if (!elSplitLobbyCard) return;
+  document.getElementById('split-count-switch')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('button');
+    if (!btn) return;
+    splitConfig.playerCount = Number(btn.dataset.val) === 3 ? 3 : 2;
+    refreshSplitLobbyUI();
+    if (state === 'menu' && playerPhysics) setupGridAndCars();
+  });
+  document.getElementById('split-layout-switch')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('button');
+    if (!btn) return;
+    splitConfig.layout2P = btn.dataset.val === 'split' ? 'split' : 'single';
+    refreshSplitLobbyUI();
+  });
+  elSplitAiFillChk?.addEventListener('change', () => {
+    splitConfig.aiFill = Boolean(elSplitAiFillChk.checked);
+    if (state === 'menu' && playerPhysics) setupGridAndCars();
+  });
+
+  const carIds = CAR_CATALOG.map((c) => c.id);
+  elSplitLobbyCard.addEventListener('click', (e) => {
+    const srcBtn = e.target.closest('.split-src-btn');
+    if (srcBtn) {
+      const slotIdx = Number(srcBtn.dataset.slot);
+      gamepadManager.cycleSlotSource(slotIdx);
+      refreshSplitLobbyUI(true);
+      return;
+    }
+    const carPrev = e.target.closest('.sp-car-prev');
+    const carNext = e.target.closest('.sp-car-next');
+    const drvPrev = e.target.closest('.sp-drv-prev');
+    const drvNext = e.target.closest('.sp-drv-next');
+    const btn = carPrev || carNext || drvPrev || drvNext;
+    if (!btn || isSwitchingAsset) return;
+    const slotIdx = Number(btn.dataset.slot);
+    const cfg = splitConfig.slots[slotIdx];
+    if (!cfg) return;
+
+    if (carPrev || carNext) {
+      const step = carNext ? 1 : -1;
+      const curIdx = Math.max(0, carIds.indexOf(cfg.carId));
+      cfg.carId = carIds[(curIdx + step + carIds.length) % carIds.length];
+      if (slotIdx === 0) {
+        config.carId = cfg.carId;
+        syncSegmentedSelection('car-select', config.carId);
+        switchCar(config.carId);
+      } else if (state === 'menu' && playerPhysics) {
+        setupGridAndCars();
+      }
+    } else if (drvPrev || drvNext) {
+      const step = drvNext ? 1 : -1;
+      const curIdx = Math.max(0, CHARACTER_IDS.indexOf(cfg.characterId));
+      cfg.characterId = CHARACTER_IDS[(curIdx + step + CHARACTER_IDS.length) % CHARACTER_IDS.length];
+      if (slotIdx === 0) {
+        config.characterId = cfg.characterId;
+        syncSegmentedSelection('character-select', config.characterId);
+        switchCharacter(config.characterId);
+      } else if (state === 'menu' && playerPhysics) {
+        setupGridAndCars();
+      }
+    }
+    refreshSplitLobbyUI();
+  });
+}
+bindSplitLobbyControls();
+
 function setNetMode(nextMode) {
-  netMode = nextMode === 'multi' ? 'multi' : 'solo';
+  netMode = nextMode === 'multi' ? 'multi' : (nextMode === 'split' ? 'split' : 'solo');
   if (elNetModeSwitch) {
     elNetModeSwitch.querySelectorAll('button').forEach((b) => {
       b.classList.toggle('active', b.dataset.val === netMode);
@@ -621,6 +806,7 @@ function setNetMode(nextMode) {
     config.mode = 'race';
     syncSegmentedSelection('mode-select', 'race');
     document.getElementById('laps-group').style.display = 'block';
+    elSplitLobbyCard?.classList.add('hidden');
     elMpLobbyCard?.classList.remove('hidden');
     if (elMpServerUrl && !elMpServerUrl.value.trim()) {
       elMpServerUrl.value = socketClient.url;
@@ -631,10 +817,27 @@ function setNetMode(nextMode) {
     } else if (socketClient.isConnected) {
       socketClient.send('list_rooms');
     }
+  } else if (netMode === 'split') {
+    isMultiplayerRace = false;
+    pendingMpAction = null;
+    config.mode = 'race';
+    syncSegmentedSelection('mode-select', 'race');
+    document.getElementById('laps-group').style.display = 'block';
+    splitConfig.slots[0].carId = config.carId;
+    splitConfig.slots[0].characterId = config.characterId;
+    elMpLobbyCard?.classList.add('hidden');
+    elSplitLobbyCard?.classList.remove('hidden');
+    showMpError('');
+    voiceChat.disposeAll();
+    if (socketClient.room) {
+      socketClient.send('leave_room');
+    }
+    refreshSplitLobbyUI();
   } else {
     isMultiplayerRace = false;
     pendingMpAction = null;
     elMpLobbyCard?.classList.add('hidden');
+    elSplitLobbyCard?.classList.add('hidden');
     showMpError('');
     voiceChat.disposeAll();
     if (socketClient.room) {
@@ -676,6 +879,7 @@ async function switchTrack(trackId) {
     });
     applyMapEnvironment(meta);
     hud.setTrackProgress(trackProgress, meta.tag);
+    splitHud.setTrackProgress(trackProgress, meta.name);
     const badgeEl = document.querySelector('#menu-overlay .badge.accent');
     if (badgeEl) badgeEl.innerHTML = `<img class="badge-flag-img" src="/ui-flag-icon.png" alt="" /> ${meta.tag}`;
     if (playerPhysics) playerPhysics.setTrack(track, trackProgress);
@@ -719,6 +923,9 @@ async function switchCar(carId) {
     attachOrRefreshPlayerNameTag();
     if (netMode === 'multi' && socketClient.room) {
       sendLocalPlayerAppearance();
+    } else if (netMode === 'split') {
+      splitConfig.slots[0].carId = carId;
+      refreshSplitLobbyUI();
     }
     const key = `car:${carId}`;
     if (!compiledAssetKeys.has(key)) {
@@ -746,6 +953,9 @@ async function switchCharacter(characterId) {
     playerGirl?.setState({ dt: 0.016, mode: 'outside', walkProgress: 0, steerAngle: 0 });
     if (netMode === 'multi' && socketClient.room) {
       sendLocalPlayerAppearance();
+    } else if (netMode === 'split') {
+      splitConfig.slots[0].characterId = characterId;
+      refreshSplitLobbyUI();
     }
     const key = `char:${characterId}`;
     if (!compiledAssetKeys.has(key)) {
@@ -861,25 +1071,32 @@ function setQuality(nextQuality) {
 
 function applyQuality() {
   const dpr = window.devicePixelRatio || 1;
+  const splitActive = isSplitRace && splitConfig.layout2P !== 'single' && (state === 'countdown' || state === 'racing' || state === 'finished');
   if (config.quality === 'high') {
-    renderer.setPixelRatio(Math.min(dpr, 1.5));
-    renderer.shadowMap.enabled = true;
-    renderer.shadowMap.needsUpdate = true;
-    sunLight.castShadow = true;
-    camera.far = 850;
+    renderer.setPixelRatio(Math.min(dpr, splitActive ? 1.15 : 1.45));
+    renderer.shadowMap.enabled = !splitActive;
+    renderer.shadowMap.needsUpdate = !splitActive;
+    sunLight.castShadow = !splitActive;
+    camera.far = splitActive ? 660 : 850;
   } else if (config.quality === 'balanced') {
-    renderer.setPixelRatio(Math.min(dpr, 1.25));
+    renderer.setPixelRatio(Math.min(dpr, splitActive ? 1.0 : 1.1));
     renderer.shadowMap.enabled = false;
     sunLight.castShadow = false;
-    camera.far = 680;
+    camera.far = splitActive ? 580 : 680;
   } else {
-    renderer.setPixelRatio(Math.min(dpr, 0.9));
+    renderer.setPixelRatio(Math.min(dpr, 0.85));
     renderer.shadowMap.enabled = false;
     sunLight.castShadow = false;
     camera.far = 520;
   }
   camera.updateProjectionMatrix();
-  renderer.setSize(window.innerWidth, window.innerHeight);
+  for (const extra of splitExtras) {
+    if (extra.camera) {
+      extra.camera.far = camera.far;
+      extra.camera.updateProjectionMatrix();
+    }
+  }
+  renderer.setSize(_viewW, _viewH);
 }
 
 bindSegmented('track-select', 'trackId');
@@ -955,21 +1172,154 @@ if ('ontouchstart' in window || navigator.maxTouchPoints > 0) {
   if (fireTouchEl) {
     fireTouchEl.addEventListener('touchstart', (e) => {
       e.preventDefault();
-      tryFireWeapon();
+      beginWeaponAim();
+    });
+    fireTouchEl.addEventListener('touchend', (e) => {
+      e.preventDefault();
+      releaseWeaponAimAndFire();
+    });
+    fireTouchEl.addEventListener('touchcancel', (e) => {
+      e.preventDefault();
+      resetWeaponAim();
     });
   }
 }
 
 let pendingWeaponFire = false;
-function tryFireWeapon() {
+let pendingWeaponTargetId = null;
+const pendingWeaponAimDir = new THREE.Vector3();
+let hasPendingWeaponAimDir = false;
+let aimHoldActive = false;
+let aimHoldFired = false;
+let aimPointerMoved = false;
+let aimNdcX = 0;
+let aimNdcY = 0.06;
+let aimCycleOffset = 0;
+let lastNoWeaponBannerAt = 0;
+
+function resetWeaponAim() {
+  aimHoldActive = false;
+  aimHoldFired = false;
+  aimPointerMoved = false;
+  aimCycleOffset = 0;
+  if (typeof weapons !== 'undefined') weapons?.clearAim?.(playerCar);
+  if (typeof hud !== 'undefined') hud?.setAimState?.(null);
+}
+
+function beginWeaponAim() {
+  if (isSplitRace) return;
+  if (aimHoldActive) return;
   if (state !== 'racing' || !playerCar || !playerPhysics) return;
   if (playerGirl?.isOnFoot?.()) return;
+  const eq = weapons.getLocalWeapon();
+  if (!eq || eq.ammo <= 0) {
+    const nowMs = performance.now();
+    if (nowMs - lastNoWeaponBannerAt > 1500) {
+      lastNoWeaponBannerAt = nowMs;
+      hud.showBanner('NO WEAPON — GRAB A ? BOX FIRST', 1.4);
+    }
+    return;
+  }
+  if (weapons._isRacerDowned?.(playerPhysics)) {
+    const nowMs = performance.now();
+    if (nowMs - lastNoWeaponBannerAt > 1500) {
+      lastNoWeaponBannerAt = nowMs;
+      hud.showBanner('CANNOT AIM WHILE WRECKED!', 1.2);
+    }
+    return;
+  }
+  aimHoldActive = true;
+  aimHoldFired = false;
+  aimPointerMoved = false;
+  aimNdcX = 0;
+  aimNdcY = 0.06;
+  aimCycleOffset = 0;
+}
+
+function releaseWeaponAimAndFire() {
+  if (!aimHoldActive) return;
+  const shouldFire = !aimHoldFired && state === 'racing' && !playerGirl?.isOnFoot?.();
+  aimHoldActive = false;
+  aimHoldFired = false;
+  if (shouldFire) tryFireWeapon(true);
+  weapons?.clearAim?.(playerCar);
+  hud?.setAimState?.(null);
+}
+
+function tryFireWeapon(useAim = false) {
+  if (state !== 'racing' || !playerCar || !playerPhysics) return;
+  if (playerGirl?.isOnFoot?.()) return;
+  if (useAim && weapons.aimState?.active) {
+    pendingWeaponTargetId = weapons.aimState.lockedTargetId || null;
+    if (weapons.aimState.hasAimDir) {
+      pendingWeaponAimDir.copy(weapons.aimState.aimDir);
+      hasPendingWeaponAimDir = true;
+    } else {
+      hasPendingWeaponAimDir = false;
+    }
+  } else {
+    pendingWeaponTargetId = null;
+    hasPendingWeaponAimDir = false;
+  }
   pendingWeaponFire = true;
 }
 
+window.addEventListener('pointermove', (e) => {
+  if (!aimHoldActive || state !== 'racing') return;
+  aimPointerMoved = true;
+  aimNdcX = THREE.MathUtils.clamp((e.clientX / (window.innerWidth || 1)) * 2 - 1, -0.96, 0.96);
+  aimNdcY = THREE.MathUtils.clamp(-(e.clientY / (window.innerHeight || 1)) * 2 + 1, -0.92, 0.92);
+});
+
+window.addEventListener('wheel', (e) => {
+  if (!aimHoldActive || state !== 'racing') return;
+  if (Math.abs(e.deltaY) > 2) {
+    aimPointerMoved = false;
+    aimCycleOffset++;
+  }
+}, { passive: true });
+
 canvas.addEventListener('pointerdown', (e) => {
   if (state !== 'racing') return;
-  if (e.button === 0) tryFireWeapon();
+  if (isSplitRace) {
+    if (e.button === 0 && splitSlots[0] && !splitSlots[0].finished && !splitSlots[0].girl?.isOnFoot?.()) {
+      const p1 = splitSlots[0];
+      const peers = splitSlots.slice(1).map((s) => s.asPeer).concat(aiRacers);
+      const fired = weapons.firePlayerWeapon({
+        ownerId: p1.id,
+        ownerName: p1.name,
+        playerCar: p1.car,
+        playerPhysics: p1.physics,
+        aiCars: peers,
+        lockedTargetId: p1.pendingWeaponTargetId,
+        aimDir: p1.hasPendingWeaponAimDir ? p1.pendingWeaponAimDir : null,
+        onHitBanner: (m, d) => splitHud.showBanner(p1.idx, m, d)
+      });
+      if (fired) p1.cameraRig.shake = Math.max(p1.cameraRig.shake, 0.05);
+    }
+    return;
+  }
+  if (e.button === 0) {
+    if (aimHoldActive) {
+      aimHoldFired = true;
+      tryFireWeapon(true);
+      aimHoldActive = false;
+      weapons?.clearAim?.(playerCar);
+      hud?.setAimState?.(null);
+    } else {
+      tryFireWeapon(false);
+    }
+  } else if (e.button === 2 && aimHoldActive) {
+    aimHoldFired = true;
+    resetWeaponAim();
+    hud.showBanner('AIM CANCELLED', 1.0);
+  }
+});
+
+canvas.addEventListener('contextmenu', (e) => {
+  if (state === 'racing' && aimHoldActive) {
+    e.preventDefault();
+  }
 });
 
 // Keyboard listeners
@@ -998,6 +1348,7 @@ window.addEventListener('keydown', (e) => {
       input.right = true;
       break;
     case 'Space':
+      if (state === 'racing' || state === 'countdown') e.preventDefault();
       input.handbrake = true;
       break;
     case 'ShiftLeft':
@@ -1008,6 +1359,7 @@ window.addEventListener('keydown', (e) => {
       }
       break;
     case 'KeyE':
+      if (isSplitRace) break;
       if (state === 'racing' && playerGirl?.isOnFoot?.()) {
         tryEnterCarFromFoot();
       } else if (playerPhysics && state === 'racing' && !playerGirl?.isEjected?.()) {
@@ -1018,14 +1370,22 @@ window.addEventListener('keydown', (e) => {
       if (playerPhysics && state === 'racing' && !playerGirl?.isEjected?.()) playerPhysics.shiftDown();
       break;
     case 'KeyF':
-      tryFireWeapon();
+      if (!isSplitRace) beginWeaponAim();
+      break;
+    case 'Tab':
+      if (!isSplitRace && state === 'racing' && aimHoldActive) {
+        e.preventDefault();
+        aimPointerMoved = false;
+        aimCycleOffset++;
+      }
       break;
     case 'Enter':
-      if (state === 'racing' && playerGirl?.isOnFoot?.()) {
+      if (!isSplitRace && state === 'racing' && playerGirl?.isOnFoot?.()) {
         tryEnterCarFromFoot();
       }
       break;
     case 'KeyC':
+      if (e.repeat || isSplitRace) break;
       if (state === 'racing' || state === 'countdown') {
         const modeName = cameraRig.cycleMode();
         const isCockpit = cameraRig.modeIdx === 3;
@@ -1053,8 +1413,19 @@ window.addEventListener('keydown', (e) => {
   }
 });
 
+function clearInputState() {
+  input.throttle = false;
+  input.brake = false;
+  input.left = false;
+  input.right = false;
+  input.handbrake = false;
+  input.boost = false;
+}
+
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
+    clearInputState();
+    resetWeaponAim();
     audio.setActive(false);
   } else if (state === 'racing' || state === 'countdown') {
     audio.setActive(true);
@@ -1062,6 +1433,8 @@ document.addEventListener('visibilitychange', () => {
 });
 
 window.addEventListener('blur', () => {
+  clearInputState();
+  resetWeaponAim();
   if (state !== 'racing') audio.setActive(false);
 });
 
@@ -1090,27 +1463,59 @@ window.addEventListener('keyup', (e) => {
     case 'ShiftRight':
       input.boost = false;
       break;
+    case 'KeyF':
+      releaseWeaponAimAndFire();
+      break;
   }
 });
 
-// HUD buttons
-document.getElementById('btn-cam').addEventListener('click', () => {
+// HUD buttons (always blur after click so Space drift/handbrake never re-clicks them)
+document.getElementById('btn-cam').addEventListener('click', (e) => {
+  e.currentTarget?.blur?.();
+  if (isSplitRace) {
+    if (splitConfig.layout2P === 'single') {
+      splitConfig.layout2P = 'split';
+      splitHud.showBanner(0, 'SPLIT SCREEN VIEW', 1.2);
+    } else {
+      splitConfig.layout2P = 'single';
+      _sharedCamState.initialized = false;
+      splitHud.showBanner(0, 'SINGLE WINDOW VIEW', 1.2);
+    }
+    const isSingleWin = splitConfig.layout2P === 'single';
+    const isTriple = splitConfig.playerCount >= 3;
+    hud.elHud?.classList.toggle('single-multi-active', isSingleWin);
+    hud.elHud?.classList.toggle('split-active', !isSingleWin);
+    hud.elHud?.classList.toggle('split-triple', !isSingleWin && isTriple);
+    splitHud.configureLayout(splitConfig.playerCount, splitConfig.layout2P);
+    hud.show(isSingleWin);
+    hud.elHud?.classList.remove('hidden');
+    applyQuality();
+    return;
+  }
   const modeName = cameraRig.cycleMode();
-  playerCar?.setCockpitView?.(cameraRig.modeIdx === 3 && state !== 'menu');
+  const isCockpit = cameraRig.modeIdx === 3 && state !== 'menu';
+  playerCar?.setCockpitView?.(isCockpit);
+  playerGirl?.setCockpitHidden?.(isCockpit);
   hud.showBanner(`CAMERA: ${modeName.toUpperCase()}`, 1.4);
 });
-document.getElementById('btn-mute').addEventListener('click', () => {
+document.getElementById('btn-mute').addEventListener('click', (e) => {
+  e.currentTarget?.blur?.();
   const muted = audio.toggleMute();
   hud.setMuted?.(muted);
   hud.showBanner(muted ? 'AUDIO MUTED' : 'AUDIO UNMUTED', 1.2);
 });
-elBtnMic?.addEventListener('click', handleMicToggle);
+elBtnMic?.addEventListener('click', (e) => {
+  e.currentTarget?.blur?.();
+  handleMicToggle();
+});
 elMpMicBtn?.addEventListener('click', handleMicToggle);
-elBtnSpk?.addEventListener('click', () => {
+elBtnSpk?.addEventListener('click', (e) => {
+  e.currentTarget?.blur?.();
   const muted = voiceChat.toggleSpeakerMute();
   hud.showBanner(muted ? 'VOICE CHAT MUTED' : 'VOICE CHAT UNMUTED', 1.4);
 });
-document.getElementById('btn-pause').addEventListener('click', () => {
+document.getElementById('btn-pause').addEventListener('click', (e) => {
+  e.currentTarget?.blur?.();
   if (state === 'racing' || state === 'countdown') pauseGame();
 });
 
@@ -1146,11 +1551,19 @@ document.getElementById('btn-restart').addEventListener('click', () => {
       elModalOverlay.classList.add('hidden');
       hud.setStartLights?.(0, false, false);
       hud.hide();
+      splitHud.hide();
+      hud.elHud?.classList.remove('split-active', 'split-triple', 'single-multi-active');
+      renderer.setScissorTest(false);
+      renderer.setViewport(0, 0, window.innerWidth, window.innerHeight);
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
       elMenuOverlay.classList.remove('hidden');
       isMultiplayerRace = false;
+      isSplitRace = false;
       state = 'menu';
       playerCar?.setCockpitView?.(false);
       playerGirl?.setCockpitHidden?.(false);
+      applyQuality();
       setupGridAndCars();
       updateStartButtonState();
     }
@@ -1164,6 +1577,13 @@ document.getElementById('btn-mainmenu').addEventListener('click', () => {
   clearInputs();
   clearCelebrationUI();
   elModalOverlay.classList.add('hidden');
+  renderer.setScissorTest(false);
+  renderer.setViewport(0, 0, window.innerWidth, window.innerHeight);
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  isSplitRace = false;
+  hud.elHud?.classList.remove('split-active', 'split-triple', 'single-multi-active');
+  splitHud.hide();
   hud.setStartLights?.(0, false, false);
   hud.hide();
   if (isMultiplayerRace) {
@@ -1181,6 +1601,7 @@ document.getElementById('btn-mainmenu').addEventListener('click', () => {
   state = 'menu';
   playerCar?.setCockpitView?.(false);
   playerGirl?.setCockpitHidden?.(false);
+  applyQuality();
   setupGridAndCars();
   updateStartButtonState();
 });
@@ -1376,11 +1797,6 @@ socketClient.on('room_state', async (room) => {
     promoteBotsToLocalHost();
   }
 
-  // Migrate bot AI ownership smoothly if the original Host left mid-race
-  if (isMultiplayerRace && socketClient.isHost && (state === 'countdown' || state === 'racing' || state === 'finished')) {
-    promoteBotsToLocalHost();
-  }
-
   // Sync guest map & lap count to room settings
   if (room.totalLaps && room.totalLaps !== config.totalLaps) {
     config.totalLaps = room.totalLaps;
@@ -1447,7 +1863,7 @@ socketClient.on('weapon_fire', (msg) => {
   if (msg.targetId === socketClient.playerId && playerPhysics) {
     targetPos = playerPhysics.position;
   } else if (msg.targetId) {
-    targetPos = remoteRacers.get(msg.targetId)?.position || null;
+    targetPos = remoteRacers.get(msg.targetId)?.position || aiRacers.find((a) => a.id === msg.targetId)?.position || null;
   }
   weapons.spawnRemoteShot({
     ownerId: msg.ownerId,
@@ -1475,7 +1891,7 @@ socketClient.on('weapon_hit', (msg) => {
       playerCar?.setWrecked?.(true, particles, playerPhysics.velocity, playerPhysics.position.y);
       hud.showBanner(`HIT BY ${String(msg.shooterName || 'RIVAL').toUpperCase()}!`, 2.2);
     }
-    cameraRig.shake = Math.max(cameraRig.shake, 0.55);
+    cameraRig.shake = Math.max(cameraRig.shake, 0.12);
   } else {
     const victim = remoteRacers.get(msg.targetId) || aiRacers.find((a) => a.id === msg.targetId);
     if (victim) {
@@ -1495,7 +1911,7 @@ socketClient.on('car_bump', (msg) => {
     hitSpeed: msg?.hitSpeed
   });
   const hitSpd = Number(msg?.hitSpeed) || Number(msg?.impulse) || 8;
-  if (hitSpd >= 6) {
+  if (hitSpd >= 4.0) {
     audio.playWallHit?.(Math.min(1, hitSpd / 18));
     particles.emitSparks?.(playerPhysics.position, Math.min(14, Math.round(5 + hitSpd * 0.4)), 9.5, {
       upMin: 1.8,
@@ -1507,7 +1923,7 @@ socketClient.on('car_bump', (msg) => {
       baseVelZ: playerPhysics.velocity.z * 0.25
     });
   }
-  cameraRig.shake = Math.max(cameraRig.shake, Math.min(0.45, hitSpd * 0.025));
+  cameraRig.shake = Math.max(cameraRig.shake, Math.min(0.12, hitSpd * 0.008));
 });
 
 socketClient.on('peer_finish', (msg) => {
@@ -1550,10 +1966,16 @@ function pauseGame() {
   audio.setActive(false);
   clearCelebrationUI();
   elModalTitle.textContent = 'SESSION PAUSED';
-  elModalBody.innerHTML = `
-    <div class="modal-stat"><span>Current Lap</span><strong>${lap}</strong></div>
-    <div class="modal-stat"><span>Best Lap</span><strong>${formatTime(bestLapMs)}</strong></div>
-  `;
+  if (isSplitRace && splitSlots.length) {
+    elModalBody.innerHTML = splitSlots
+      .map((s) => `<div class="modal-stat"><span>${s.name}</span><strong>Lap ${Math.min(s.lap, config.totalLaps)} / ${config.totalLaps}</strong></div>`)
+      .join('');
+  } else {
+    elModalBody.innerHTML = `
+      <div class="modal-stat"><span>Current Lap</span><strong>${lap}</strong></div>
+      <div class="modal-stat"><span>Best Lap</span><strong>${formatTime(bestLapMs)}</strong></div>
+    `;
+  }
   updateQualityControlUI(config.quality);
   elModalQualityWrap?.classList.remove('hidden');
   elBtnResume.classList.remove('hidden');
@@ -1570,9 +1992,30 @@ function finishRace() {
   state = 'finished';
   clearInputs();
   weapons.clearProjectiles();
-  weapons.equipped = null;
+  weapons.clearLocalWeapons?.();
+  weapons.clearAim(playerCar);
+  hud.setAimState?.(null);
   hud.setOnFootState?.({ isOnFoot: false, nearCarDoor: false });
   if (playerCar?.clearWeapon) playerCar.clearWeapon();
+
+  // Protect finished car from post-race damage, freeze, or leftover ejection
+  playerPhysics.damage = 0;
+  playerPhysics.damageCooldown = 999;
+  playerPhysics.damageRecoveryDelay = 0;
+  playerPhysics.frozenTimer = 0;
+  playerPhysics.ejectedTimer = 0;
+  playerPhysics.pendingEjection = null;
+  playerPhysics.justEjected = null;
+  playerPhysics.justCrashedBlast = false;
+  prevPlayerDamage = 0;
+  prevPlayerFrozen = false;
+  wasPlayerEjected = false;
+  playerRepairTimer = 0;
+  playerCar?.setFrozen?.(false);
+  playerCar?.setWrecked?.(false);
+  playerCar?.setDamage?.(0);
+  playerGirl?.resetEjection?.();
+
   finishModalShown = false;
   finishElapsed = 0;
   finishBurstTimer = 0;
@@ -1584,11 +2027,15 @@ function finishRace() {
   // Fade engine hum & play celebratory finish fanfare
   audio.playFinishFanfare(isWinner);
 
-  // Assign player a clean post-finish parking spot right past the finish line
-  const parkProg = trackProgress.isPointToPoint ? 0.985 : 0.022;
+  // Assign each player/bot a unique staggered parking slot past the finish line so cars never stack
+  const slotIdx = Number(playerSlotIndex) || 0;
+  const parkProg = trackProgress.isPointToPoint
+    ? Math.min(0.996, 0.962 + slotIdx * 0.008)
+    : 0.020 + slotIdx * 0.014;
   const { pos: parkPt, tangent } = trackProgress.sampleAtProgress(parkProg);
   const right = new THREE.Vector3(-tangent.z, 0, tangent.x);
-  playerFinishParkPos = parkPt.clone().addScaledVector(right, -3.4);
+  const sideOffset = slotIdx % 2 === 0 ? -3.4 : 3.4;
+  playerFinishParkPos = parkPt.clone().addScaledVector(right, sideOffset);
 
   // Initial celebratory 3D confetti fountain + exhaust flame bursts around the car!
   particles.launchCelebration(playerPhysics.position, 95);
@@ -1647,7 +2094,169 @@ function finishRace() {
   }, 2200);
 }
 
+function clearSplitExtraPlayers() {
+  for (const s of splitExtras) {
+    try {
+      s.girl?.destroy?.();
+      if (s.car?.root) scene.remove(s.car.root);
+    } catch {
+      // ignore teardown errors
+    }
+  }
+  splitExtras = [];
+  splitSlots = [];
+}
+
+function makeSplitPeerAdapter(slotObj) {
+  return {
+    get id() { return slotObj.id; },
+    get name() { return slotObj.name; },
+    get position() { return slotObj.physics.position; },
+    get velocity() { return slotObj.physics.velocity; },
+    get yaw() { return slotObj.physics.yaw; },
+    get car() { return slotObj.car; },
+    get physics() { return slotObj.physics; },
+    get destroyed() { return Boolean(slotObj.girl?.isEjected?.() || slotObj.physics.ejectedTimer > 0); },
+    get frozen() { return slotObj.physics.frozenTimer > 0; },
+    get finished() { return slotObj.finished; },
+    get gridSlot() { return slotObj.slotIndex; },
+    get totalProgress() { return slotObj.totalProgress; },
+    applyImpact(dirX, dirZ, strength, hitSpeed = 10) {
+      if (slotObj.finished) return;
+      const len = Math.hypot(dirX, dirZ) || 1;
+      const nx = dirX / len;
+      const nz = dirZ / len;
+      slotObj.physics.velocity.x += nx * strength;
+      slotObj.physics.velocity.z += nz * strength;
+      if (hitSpeed >= 8.0 && slotObj.physics.damageCooldown <= 0) {
+        slotObj.physics.damage = Math.min(1.0, slotObj.physics.damage + Math.min(0.28, hitSpeed / 56));
+        slotObj.physics.damageCooldown = 0.38;
+        slotObj.physics.damageRecoveryDelay = 5.0;
+      }
+      slotObj.physics.lastWallImpact = Math.max(slotObj.physics.lastWallImpact || 0, Math.min(1, hitSpeed / 18));
+    },
+    destroy(vx = 0, vz = 0, weaponId = 'rocket') {
+      if (slotObj.finished) return false;
+      slotObj.physics.applyWeaponHit?.(vx, vz, weaponId);
+      slotObj.car?.setWrecked?.(true, particles, slotObj.physics.velocity, slotObj.physics.position.y);
+      return true;
+    },
+    freeze() {
+      if (slotObj.finished) return false;
+      slotObj.physics.applyWeaponHit?.(0, 0, 'snowball');
+      slotObj.car?.setFrozen?.(true);
+      return true;
+    }
+  };
+}
+
+function createSplitSlot(slotIdx, gridSlot) {
+  const meta = SPLIT_PLAYER_META[slotIdx];
+  const cfg = splitConfig.slots[slotIdx] || splitConfig.slots[0];
+  const isPrimary = slotIdx === 0;
+
+  let car = playerCar;
+  let girl = playerGirl;
+  let phys = playerPhysics;
+  let cam = camera;
+  let rig = cameraRig;
+  let nameTag = playerNameTag;
+
+  if (!isPrimary) {
+    car = createCarInstance({ carId: cfg.carId, liveryColor: meta.color, isPlayer: false });
+    scene.add(car.root);
+    girl = createRacerGirlInstance({ carModel: car, characterId: cfg.characterId, isPlayer: true });
+    cam = new THREE.PerspectiveCamera(64, 1.0, 0.14, camera.far);
+    rig = new CameraRig(cam);
+    rig.setCockpitConfig(getCarMeta(cfg.carId).cockpit);
+    phys = new CarPhysics({
+      track,
+      trackProgress,
+      gearbox: config.gearbox,
+      carProfile: getCarMeta(cfg.carId).physics
+    });
+    phys.setCarDimensions(car.halfW, car.halfL);
+    nameTag = createCarNameTag({
+      name: meta.name,
+      slotIndex: gridSlot,
+      health: 1,
+      heightOffset: 1.84
+    });
+    car.root.add(nameTag.sprite);
+  }
+
+  const pose = trackProgress.getGridPose(gridSlot);
+  phys.gearbox = config.gearbox;
+  phys.resetToPose(pose.pos, pose.yaw);
+  car.root.position.copy(phys.position);
+  car.root.rotation.set(0, phys.yaw, 0);
+  car.setFrozen?.(false);
+  car.setWrecked?.(false);
+  car.setDamage?.(0);
+  car.setDoorOpen?.(0);
+  car.clearWeapon?.();
+  car.updateVisuals?.({ dt: 0.016, speed: 0, steerAngle: 0, pitch: 0, roll: 0, braking: false, continuousFlame: 0 });
+  girl?.resetEjection?.();
+  girl?.setCockpitHidden?.(false);
+  girl?.setState({ dt: 0.016, mode: 'outside', walkProgress: 0, steerAngle: 0 });
+
+  const proj = trackProgress.project(phys.position, -1);
+  const slotObj = {
+    idx: slotIdx,
+    id: meta.id,
+    name: meta.name,
+    colorHex: meta.colorHex,
+    slotIndex: gridSlot,
+    car,
+    girl,
+    physics: phys,
+    camera: cam,
+    cameraRig: rig,
+    nameTag,
+    lap: 1,
+    lapStartTime: 0,
+    bestLapMs: 0,
+    lastLapMs: 0,
+    totalRaceTimeMs: 0,
+    sectorMask: 0,
+    lastProgress: proj.progress,
+    hintIndex: proj.index,
+    totalProgress: proj.progress - 1,
+    crossedStartLine: Boolean(trackProgress.isPointToPoint),
+    finished: false,
+    finishParkPos: null,
+    repairTimer: 0,
+    wasEjected: false,
+    prevDamage: 0,
+    prevFrozen: false,
+    prevGear: 1,
+    prevThrottle: false,
+    prevSignedSpeed: 0,
+    aimHoldActive: false,
+    aimHoldFired: false,
+    aimCycleOffset: 0,
+    pendingWeaponFire: false,
+    pendingWeaponTargetId: null,
+    pendingWeaponAimDir: new THREE.Vector3(),
+    hasPendingWeaponAimDir: false,
+    lastNoWeaponBannerAt: 0,
+    footInput: { forward: false, back: false, left: false, right: false, sprint: false, jump: false },
+    carInput: { throttle: false, throttleAmount: 0, brake: false, brakeAmount: 0, left: false, right: false, steer: 0, handbrake: false, boost: false },
+    rearContacts: [new THREE.Vector3(), new THREE.Vector3()],
+    tireFxAccum: 0,
+    hoodWorldPos: new THREE.Vector3(),
+    lastTelem: null,
+    asPeer: null
+  };
+  slotObj.asPeer = makeSplitPeerAdapter(slotObj);
+  rig.snap(phys.position, phys.yaw);
+
+  if (!isPrimary) splitExtras.push(slotObj);
+  return slotObj;
+}
+
 function clearRivalsAndRemotes() {
+  clearSplitExtraPlayers();
   for (const ai of aiRacers) {
     if (ai.destroyInstance) {
       ai.destroyInstance();
@@ -1676,7 +2285,7 @@ function setupGridAndCars({ botsOverride = null } = {}) {
   clearRivalsAndRemotes();
 
   const useMultiGrid = Boolean(netMode === 'multi' && socketClient.room);
-  let playerSlot = config.mode === 'race' ? 3 : 0;
+  let playerSlot = netMode === 'split' ? 0 : (config.mode === 'race' ? 3 : 0);
 
   if (useMultiGrid) {
     const room = socketClient.room;
@@ -1780,6 +2389,45 @@ function setupGridAndCars({ botsOverride = null } = {}) {
         }
       }
     }
+  } else if (netMode === 'split') {
+    const nHumans = Math.min(3, Math.max(2, splitConfig.playerCount));
+    splitSlots = [];
+    for (let i = 0; i < nHumans; i++) {
+      splitSlots.push(createSplitSlot(i, i));
+    }
+    const laneScale = (trackProgress.laneSpread || 2.4) / 2.4;
+    const loadedCarList = CAR_CATALOG.filter((c) => preloadedCarIds.has(c.id)).map((c) => c.id);
+    const aiPool = loadedCarList.length ? loadedCarList : [config.carId];
+    const loadedCharList = CHARACTER_IDS.filter((id) => isRacerGirlLoaded(id));
+    const aiCharPool = loadedCharList.length ? loadedCharList : ['racer_girl'];
+    const botMeta = [
+      { id: 'bot_sp_1', name: 'Horizon #2', color: 0x2563eb, pace: 1.03 },
+      { id: 'bot_sp_2', name: 'Scuderia #7', color: 0xdc2626, pace: 0.98 },
+      { id: 'bot_sp_3', name: 'Apex #14', color: 0x059669, pace: 0.94 }
+    ];
+    if (splitConfig.aiFill) {
+      for (let slot = nHumans; slot < 4; slot++) {
+        const cfg = botMeta[(slot - nHumans) % botMeta.length];
+        const aiCarId = aiPool[(slot + 1) % aiPool.length];
+        const aiCharId = aiCharPool[(slot + 1) % aiCharPool.length];
+        const car = createCarInstance({ carId: aiCarId, liveryColor: cfg.color, isPlayer: false });
+        scene.add(car.root);
+        const ai = new AIRacer({
+          id: cfg.id,
+          name: cfg.name,
+          carId: aiCarId,
+          characterId: aiCharId,
+          carModel: car,
+          liveryColor: cfg.color,
+          track,
+          trackProgress,
+          gridSlot: slot,
+          paceFactor: cfg.pace,
+          laneOffset: ((slot % 2 === 0 ? -1 : 1) * 2.0) * laneScale
+        });
+        aiRacers.push(ai);
+      }
+    }
   } else if (config.mode === 'race') {
     const laneScale = (trackProgress.laneSpread || 2.4) / 2.4;
     const loadedCarList = CAR_CATALOG.filter((c) => preloadedCarIds.has(c.id)).map((c) => c.id);
@@ -1850,7 +2498,8 @@ function setupGridAndCars({ botsOverride = null } = {}) {
   if (weapons && track && trackProgress) {
     weapons.clearProjectiles?.();
     weapons.equipped = null;
-    weapons.resetSession(playerCar, track, trackProgress, aiRacers);
+    const extraLocalCars = splitExtras.map((s) => s.car).filter(Boolean);
+    weapons.resetSession(playerCar, track, trackProgress, aiRacers, extraLocalCars);
     if (isMultiplayerRace && socketClient.isConnected) {
       weapons.setMultiplayerCallbacks({
         enabled: true,
@@ -1953,65 +2602,133 @@ function promoteBotsToLocalHost() {
   }
 }
 
+const _mpFastRound2 = (v) => Math.round(v * 100) / 100;
+const _mpFastRound3 = (v) => Math.round(v * 1000) / 1000;
+const _mpFastRound4 = (v) => Math.round(v * 10000) / 10000;
+const _mpPlayerPkt = {
+  type: 'player_state',
+  pos: [0, 0, 0],
+  vel: [0, 0, 0],
+  yaw: 0,
+  steer: 0,
+  spd: 0,
+  pitch: 0,
+  roll: 0,
+  fPitch: 0,
+  fRoll: 0,
+  air: 0,
+  brk: false,
+  bst: false,
+  dmg: 0,
+  frz: false,
+  des: false,
+  lap: 1,
+  prog: 0,
+  tProg: 0,
+  fin: false,
+  finMs: 0,
+  foot: null
+};
+const _mpBotPacket = { type: 'bot_states', bots: [] };
+const _mpBotPool = [];
+
 function sendLocalPlayerStateSnapshot() {
   if (!isMultiplayerRace || !socketClient.isConnected || !playerPhysics) return;
   const p = playerPhysics.position;
   const v = playerPhysics.velocity;
   const foot = playerGirl?.isEjected?.() ? playerGirl.getRemoteFootState?.() : null;
-  socketClient.send('player_state', {
-    pos: [Number(p.x.toFixed(2)), Number(p.y.toFixed(2)), Number(p.z.toFixed(2))],
-    vel: [Number(v.x.toFixed(2)), Number(v.y.toFixed(2)), Number(v.z.toFixed(2))],
-    yaw: Number(playerPhysics.yaw.toFixed(3)),
-    steer: Number(playerPhysics.steerAngle.toFixed(3)),
-    spd: Number((lastTelem?.signedSpeedMs || 0).toFixed(2)),
-    pitch: Number(playerPhysics.pitch.toFixed(3)),
-    roll: Number(playerPhysics.roll.toFixed(3)),
-    fPitch: Number(playerPhysics.flipPitch.toFixed(3)),
-    fRoll: Number(playerPhysics.flipRoll.toFixed(3)),
-    air: Number(playerPhysics.airHeight.toFixed(2)),
-    brk: Boolean(!foot && (playerPhysics.braking || input.brake || input.handbrake)),
-    bst: Boolean(!foot && input.boost),
-    dmg: Number((playerPhysics.damage || 0).toFixed(2)),
-    frz: playerPhysics.frozenTimer > 0,
-    des: playerPhysics.ejectedTimer > 0 || Boolean(playerGirl?.isEjected?.()),
-    lap,
-    prog: Number(lastProgress.toFixed(4)),
-    tProg: Number(((crossedStartLine ? lap - 1 : -1) + lastProgress).toFixed(4)),
-    fin: state === 'finished',
-    finMs: state === 'finished' ? Math.round(totalRaceTimeMs) : 0,
-    foot
-  });
+  _mpPlayerPkt.pos[0] = _mpFastRound2(p.x);
+  _mpPlayerPkt.pos[1] = _mpFastRound2(p.y);
+  _mpPlayerPkt.pos[2] = _mpFastRound2(p.z);
+  _mpPlayerPkt.vel[0] = _mpFastRound2(v.x);
+  _mpPlayerPkt.vel[1] = _mpFastRound2(v.y);
+  _mpPlayerPkt.vel[2] = _mpFastRound2(v.z);
+  _mpPlayerPkt.yaw = _mpFastRound3(playerPhysics.yaw);
+  _mpPlayerPkt.steer = _mpFastRound3(playerPhysics.steerAngle);
+  _mpPlayerPkt.spd = _mpFastRound2(lastTelem?.signedSpeedMs || 0);
+  _mpPlayerPkt.pitch = _mpFastRound3(playerPhysics.pitch);
+  _mpPlayerPkt.roll = _mpFastRound3(playerPhysics.roll);
+  _mpPlayerPkt.fPitch = _mpFastRound3(playerPhysics.flipPitch);
+  _mpPlayerPkt.fRoll = _mpFastRound3(playerPhysics.flipRoll);
+  _mpPlayerPkt.air = _mpFastRound2(playerPhysics.airHeight);
+  _mpPlayerPkt.brk = Boolean(!foot && (playerPhysics.braking || _mergedCarInput.brake || _mergedCarInput.handbrake));
+  _mpPlayerPkt.bst = Boolean(!foot && _mergedCarInput.boost);
+  _mpPlayerPkt.dmg = _mpFastRound2(playerPhysics.damage || 0);
+  _mpPlayerPkt.frz = playerPhysics.frozenTimer > 0;
+  _mpPlayerPkt.des = playerPhysics.ejectedTimer > 0 || Boolean(playerGirl?.isEjected?.());
+  _mpPlayerPkt.lap = lap;
+  _mpPlayerPkt.prog = _mpFastRound4(lastProgress);
+  _mpPlayerPkt.tProg = _mpFastRound4((crossedStartLine ? lap - 1 : -1) + lastProgress);
+  _mpPlayerPkt.fin = state === 'finished';
+  _mpPlayerPkt.finMs = state === 'finished' ? Math.round(totalRaceTimeMs) : 0;
+  _mpPlayerPkt.foot = foot;
+  socketClient.sendPacket(_mpPlayerPkt);
 }
 
 function sendHostBotStatesSnapshot() {
   if (!isMultiplayerRace || !socketClient.isConnected || !socketClient.isHost) return;
-  const localBots = aiRacers.filter((ai) => !ai.isRemote);
-  if (!localBots.length) return;
-  socketClient.send('bot_states', {
-    bots: localBots.map((ai) => ({
-      id: ai.id,
-      pos: [Number(ai.position.x.toFixed(2)), Number(ai.position.y.toFixed(2)), Number(ai.position.z.toFixed(2))],
-      vel: [Number(ai.velocity.x.toFixed(2)), Number(ai.velocity.y.toFixed(2)), Number(ai.velocity.z.toFixed(2))],
-      yaw: Number(ai.yaw.toFixed(3)),
-      steer: Number(ai.steerAngle.toFixed(3)),
-      spd: Number((ai.speed || 0).toFixed(2)),
-      pitch: Number((ai.physics?.pitch || 0).toFixed(3)),
-      roll: Number((ai.physics?.roll || 0).toFixed(3)),
-      fPitch: Number((ai.flipPitch || 0).toFixed(3)),
-      fRoll: Number((ai.flipRoll || 0).toFixed(3)),
-      air: Number((ai.airHeight || 0).toFixed(2)),
-      brk: Boolean(ai.physics?.braking),
-      bst: Boolean(ai.boostTimer > 0),
-      dmg: Number((ai.damage || 0).toFixed(2)),
-      frz: Boolean(ai.frozen),
-      des: Boolean(ai.destroyed),
-      lap: ai.lap || 1,
-      prog: Number((ai.progress || 0).toFixed(4)),
-      tProg: Number((ai.totalProgress || -1).toFixed(4)),
-      fin: Boolean(ai.finished),
-      finMs: Math.round(ai.finishTimeMs || 0)
-    }))
-  });
+  const outBots = _mpBotPacket.bots;
+  outBots.length = 0;
+  for (let i = 0; i < aiRacers.length; i++) {
+    const ai = aiRacers[i];
+    if (!ai || ai.isRemote) continue;
+    const slotIdx = outBots.length;
+    let b = _mpBotPool[slotIdx];
+    if (!b) {
+      b = {
+        id: '',
+        pos: [0, 0, 0],
+        vel: [0, 0, 0],
+        yaw: 0,
+        steer: 0,
+        spd: 0,
+        pitch: 0,
+        roll: 0,
+        fPitch: 0,
+        fRoll: 0,
+        air: 0,
+        brk: false,
+        bst: false,
+        dmg: 0,
+        frz: false,
+        des: false,
+        lap: 1,
+        prog: 0,
+        tProg: -1,
+        fin: false,
+        finMs: 0
+      };
+      _mpBotPool[slotIdx] = b;
+    }
+    b.id = ai.id;
+    b.pos[0] = _mpFastRound2(ai.position.x);
+    b.pos[1] = _mpFastRound2(ai.position.y);
+    b.pos[2] = _mpFastRound2(ai.position.z);
+    b.vel[0] = _mpFastRound2(ai.velocity.x);
+    b.vel[1] = _mpFastRound2(ai.velocity.y);
+    b.vel[2] = _mpFastRound2(ai.velocity.z);
+    b.yaw = _mpFastRound3(ai.yaw);
+    b.steer = _mpFastRound3(ai.steerAngle);
+    b.spd = _mpFastRound2(ai.speed || 0);
+    b.pitch = _mpFastRound3(ai.physics?.pitch || 0);
+    b.roll = _mpFastRound3(ai.physics?.roll || 0);
+    b.fPitch = _mpFastRound3(ai.flipPitch || 0);
+    b.fRoll = _mpFastRound3(ai.flipRoll || 0);
+    b.air = _mpFastRound2(ai.airHeight || 0);
+    b.brk = Boolean(ai.physics?.braking);
+    b.bst = Boolean(ai.boostTimer > 0);
+    b.dmg = _mpFastRound2(ai.damage || 0);
+    b.frz = Boolean(ai.frozen);
+    b.des = Boolean(ai.destroyed);
+    b.lap = ai.lap || 1;
+    b.prog = _mpFastRound4(ai.progress || 0);
+    b.tProg = _mpFastRound4(ai.totalProgress || -1);
+    b.fin = Boolean(ai.finished);
+    b.finMs = Math.round(ai.finishTimeMs || 0);
+    outBots.push(b);
+  }
+  if (!outBots.length) return;
+  socketClient.sendPacket(_mpBotPacket);
 }
 
 function startSession({ syncedBots = null, syncedStartAt = 0 } = {}) {
@@ -2026,9 +2743,12 @@ function startSession({ syncedBots = null, syncedStartAt = 0 } = {}) {
   mpStateSendAccum = 0;
   mpBotSendAccum = 0;
   mpFinishSendAccum = 0;
+  _rosterAccum = 1;
   lastTelem = null;
 
   setupGridAndCars({ botsOverride: syncedBots });
+  resetWeaponAim();
+  pendingWeaponFire = false;
 
   lap = 1;
   bestLapMs = 0;
@@ -2043,12 +2763,44 @@ function startSession({ syncedBots = null, syncedStartAt = 0 } = {}) {
   finishElapsed = 0;
   finishBurstTimer = 0;
   playerFinishParkPos = null;
+  splitFinishLeadTimer = -1;
 
-  hud.show(config.mode === 'race');
+  isSplitRace = !isMultiplayerRace && netMode === 'split' && splitSlots.length >= 2;
+  _sharedCamState.initialized = false;
+  if (isSplitRace) {
+    const isSingleWin = splitConfig.layout2P === 'single';
+    const isTriple = splitConfig.playerCount >= 3;
+    hud.elHud?.classList.toggle('single-multi-active', isSingleWin);
+    hud.elHud?.classList.toggle('split-active', !isSingleWin);
+    hud.elHud?.classList.toggle('split-triple', !isSingleWin && isTriple);
+    splitHud.setTrackProgress(trackProgress, getTrackMeta(config.trackId).name);
+    splitHud.configureLayout(splitConfig.playerCount, splitConfig.layout2P);
+    splitHud.clearBanners();
+    if (isSingleWin) {
+      renderer.setScissorTest(false);
+      renderer.setViewport(0, 0, _viewW, _viewH);
+      camera.aspect = _viewW / _viewH;
+      camera.updateProjectionMatrix();
+      hud.show(true);
+    } else {
+      hud.show(false);
+      hud.elHud?.classList.remove('hidden');
+    }
+  } else {
+    hud.elHud?.classList.remove('split-active', 'split-triple', 'single-multi-active');
+    splitHud.hide();
+    renderer.setScissorTest(false);
+    renderer.setViewport(0, 0, _viewW, _viewH);
+    camera.aspect = _viewW / _viewH;
+    camera.updateProjectionMatrix();
+    hud.show(config.mode === 'race');
+  }
+  applyQuality();
+  renderer.compile(scene, camera);
   if (track && track.setGantryLights) track.setGantryLights(1, false);
   hud.setStartLights(1, false, true);
-  playerCar?.setCockpitView?.(cameraRig.modeIdx === 3);
-  playerGirl?.setCockpitHidden?.(cameraRig.modeIdx === 3);
+  playerCar?.setCockpitView?.(!isSplitRace && cameraRig.modeIdx === 3);
+  playerGirl?.setCockpitHidden?.(!isSplitRace && cameraRig.modeIdx === 3);
   updateVoiceUI();
   state = 'countdown';
 }
@@ -2148,6 +2900,7 @@ async function init() {
 
     // Generate crisp real-3D thumbnails for all maps, cars & characters from loaded models
     populateMenuThumbnails(renderer, scene.environment);
+    applyQuality();
 
     // Pre-compile WebGL shaders (including explosion/beam/ice VFX) once on boot so live racing stays stutter-free
     weapons.warmUpShaders?.(renderer, camera);
@@ -2188,9 +2941,18 @@ async function init() {
 }
 
 window.addEventListener('resize', () => {
-  camera.aspect = window.innerWidth / window.innerHeight;
+  _viewW = window.innerWidth || 1280;
+  _viewH = window.innerHeight || 720;
+  hud.setViewportSize?.(_viewW, _viewH);
+  camera.aspect = _viewW / _viewH;
   camera.updateProjectionMatrix();
-  renderer.setSize(window.innerWidth, window.innerHeight);
+  for (const extra of splitExtras) {
+    if (extra.camera) {
+      extra.camera.aspect = camera.aspect;
+      extra.camera.updateProjectionMatrix();
+    }
+  }
+  renderer.setSize(_viewW, _viewH);
 });
 
 // Main Animation Loop
@@ -2251,16 +3013,1143 @@ const _dustHazeOptions = {
   baseVelX: 0,
   baseVelZ: 0
 };
+const _gravelColors = [0x7a6544, 0x917a55, 0x5c4c33];
+const _gravelOptions = {
+  scaleMin: 0.09,
+  scaleMax: 0.17,
+  upMin: 1.4,
+  upMax: 3.1,
+  yOffset: 0.03,
+  yJitter: 0.05,
+  posJitter: 0.16,
+  groundY: 0.02,
+  baseVelX: 0,
+  baseVelZ: 0,
+  radialSpread: false
+};
+const _playerAiBlocker = {
+  id: 'player',
+  position: null,
+  velocity: null,
+  yaw: 0,
+  car: null,
+  destroyed: false,
+  frozen: false
+};
+const _splitPeerLists = [[], [], []];
+const _splitWeaponLocals = [];
+const _splitAllWeaponTargets = [];
+const _splitStandings = [];
+const _splitMapPeers = [];
+let _splitMapFrame = 0;
+const _splitBotBlocker = { id: 'player', position: null, velocity: null, yaw: 0, car: null, destroyed: false, frozen: false };
+let _splitMenuPollAccum = 0;
 let _tireFxAccum = 0;
 let _aiGirlFrame = 0;
 let _aiGirlAccumDt = 0;
 
+function mergeGamepadIntoInput(kbIn, ctrl, out) {
+  out.throttle = Boolean(kbIn.throttle || ctrl.throttle);
+  out.throttleAmount = kbIn.throttle ? 1 : (ctrl.throttleAmount || 0);
+  out.brake = Boolean(kbIn.brake || ctrl.brake);
+  out.brakeAmount = kbIn.brake ? 1 : (ctrl.brakeAmount || 0);
+  const kbSteer = (kbIn.left ? 1 : 0) - (kbIn.right ? 1 : 0);
+  out.steer = kbSteer !== 0 ? kbSteer : (ctrl.steer || 0);
+  out.left = Boolean(kbIn.left || ctrl.left);
+  out.right = Boolean(kbIn.right || ctrl.right);
+  out.handbrake = Boolean(kbIn.handbrake || ctrl.handbrake);
+  out.boost = Boolean(kbIn.boost || ctrl.boost);
+  return out;
+}
+
+function respawnPhysicsOnTrack(phys, hintIdx, rig) {
+  if (!phys || !trackProgress) return;
+  const curProj = trackProgress.project(phys.position, hintIdx);
+  const yaw = Math.atan2(curProj.tangent.x, curProj.tangent.z);
+  phys.resetToPose(curProj.pos, yaw);
+  rig?.snap?.(phys.position, phys.yaw);
+}
+
+function getSplitViewportRect(slotIdx, playerCount, layout2P, W, H) {
+  const w2 = Math.floor(W * 0.5);
+  const h2 = Math.floor(H * 0.5);
+  if (playerCount >= 3) {
+    if (slotIdx === 0) return [0, H - h2, w2, h2];
+    if (slotIdx === 1) return [w2, H - h2, W - w2, h2];
+    return [0, 0, w2, h2];
+  }
+  if (layout2P === 'top') {
+    if (slotIdx === 0) return [0, H - h2, W, h2];
+    return [0, 0, W, H - h2];
+  }
+  if (slotIdx === 0) return [0, 0, w2, H];
+  return [w2, 0, W - w2, H];
+}
+
+const _singleHudRoster = [];
+function fillSingleHudRoster(standings) {
+  _singleHudRoster.length = 0;
+  for (let i = 0; i < standings.length; i++) {
+    const r = standings[i];
+    if (!_rosterPool[i]) {
+      _rosterPool[i] = { slot: 0, name: '', hp: 1, micOn: false, speaking: false, isSelf: false, isBot: false };
+    }
+    const e = _rosterPool[i];
+    e.slot = i;
+    e.name = r.name;
+    e.hp = r.hp;
+    e.micOn = false;
+    e.speaking = false;
+    e.isSelf = r.isHuman;
+    e.isBot = !r.isHuman;
+    _singleHudRoster.push(e);
+  }
+  return _singleHudRoster;
+}
+
+function updateSharedSingleCamera(dt, applyCatchup = false) {
+  if (!splitSlots.length) return;
+  let leader = splitSlots[0];
+  for (let i = 1; i < splitSlots.length; i++) {
+    const s = splitSlots[i];
+    if (!s.finished && (leader.finished || s.totalProgress > leader.totalProgress)) {
+      leader = s;
+    }
+  }
+  const leadProj = trackProgress.project(leader.physics.position, leader.hintIndex);
+  const leaderSpd = Math.hypot(leader.physics.velocity.x, leader.physics.velocity.z);
+
+  // Automatic catch-up warp if a teammate falls >38m behind leader so everyone stays in ONE screen!
+  if (applyCatchup) {
+    for (let i = 0; i < splitSlots.length; i++) {
+      const lp = splitSlots[i];
+      if (lp === leader || lp.finished) {
+        lp._lagWarpTimer = 0;
+        continue;
+      }
+      const dLead = lp.physics.position.distanceTo(leader.physics.position);
+      if (dLead > 38.0) {
+        lp._lagWarpTimer = (lp._lagWarpTimer || 0) + dt;
+        if (lp._lagWarpTimer >= 0.85) {
+          lp._lagWarpTimer = 0;
+          const warpProg = trackProgress.isPointToPoint
+            ? Math.max(0.004, leadProj.progress - 0.015)
+            : (leadProj.progress - 0.015 + 1) % 1;
+          const wSample = trackProgress.sampleAtProgress(warpProg);
+          const wYaw = Math.atan2(wSample.tangent.x, wSample.tangent.z);
+          const wrx = -wSample.tangent.z;
+          const wrz = wSample.tangent.x;
+          const sideOff = lp.idx % 2 === 0 ? -1.8 : 1.8;
+          const wPos = wSample.pos.clone();
+          wPos.x += wrx * sideOff;
+          wPos.z += wrz * sideOff;
+          lp.girl?.resetEjection?.();
+          lp.repairTimer = 0;
+          lp.physics.frozenTimer = 0;
+          lp.physics.resetToPose(wPos, wYaw);
+          const matchSpd = Math.max(10, leaderSpd * 0.82);
+          lp.physics.velocity.set(Math.sin(wYaw) * matchSpd, 0, Math.cos(wYaw) * matchSpd);
+          lp.car?.setFrozen?.(false);
+          lp.car?.setWrecked?.(false);
+          splitHud.showBanner(lp.idx, 'WARP CATCH-UP!', 1.5);
+        }
+      } else {
+        lp._lagWarpTimer = Math.max(0, (lp._lagWarpTimer || 0) - dt * 2.5);
+      }
+    }
+  }
+
+  // Group centroid weighted toward the pack leader so upcoming corners stay clearly visible
+  let sumX = 0;
+  let sumY = 0;
+  let sumZ = 0;
+  let cnt = 0;
+  for (let i = 0; i < splitSlots.length; i++) {
+    const p = splitSlots[i].physics.position;
+    if (p.distanceTo(leader.physics.position) > 42.0) continue;
+    sumX += p.x;
+    sumY += p.y;
+    sumZ += p.z;
+    cnt++;
+  }
+  const avgX = cnt > 0 ? sumX / cnt : leader.physics.position.x;
+  const avgY = cnt > 0 ? sumY / cnt : leader.physics.position.y;
+  const avgZ = cnt > 0 ? sumZ / cnt : leader.physics.position.z;
+  const fxFocusX = avgX * 0.56 + leader.physics.position.x * 0.44;
+  const fxFocusZ = avgZ * 0.56 + leader.physics.position.z * 0.44;
+
+  let maxPairDist = 0;
+  for (let i = 0; i < splitSlots.length; i++) {
+    const pi = splitSlots[i].physics.position;
+    for (let j = i + 1; j < splitSlots.length; j++) {
+      const pj = splitSlots[j].physics.position;
+      const d = pi.distanceTo(pj);
+      if (d <= 44.0 && d > maxPairDist) maxPairDist = d;
+    }
+  }
+  _sharedCamState.spread = THREE.MathUtils.lerp(_sharedCamState.spread || 0, maxPairDist, 1 - Math.exp(-4.5 * dt));
+
+  const targetYaw = Math.atan2(leadProj.tangent.x, leadProj.tangent.z);
+  if (!_sharedCamState.initialized) {
+    _sharedCamState.yaw = targetYaw;
+    const fx0 = Math.sin(targetYaw);
+    const fz0 = Math.cos(targetYaw);
+    _sharedCamState.pos.set(fxFocusX - fx0 * 9.5, avgY + 4.4, fxFocusZ - fz0 * 9.5);
+    _sharedCamState.look.set(fxFocusX + fx0 * 7.5, avgY + 0.7, fxFocusZ + fz0 * 7.5);
+    _sharedCamState.initialized = true;
+  }
+
+  let yawDiff = targetYaw - _sharedCamState.yaw;
+  while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+  while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+  _sharedCamState.yaw += yawDiff * (1 - Math.exp(-3.4 * dt));
+
+  const camFx = Math.sin(_sharedCamState.yaw);
+  const camFz = Math.cos(_sharedCamState.yaw);
+  const spreadT = THREE.MathUtils.clamp((_sharedCamState.spread - 4.0) / 30.0, 0, 1);
+  const dist = THREE.MathUtils.lerp(8.8, 22.0, spreadT);
+  const height = THREE.MathUtils.lerp(4.2, 14.5, spreadT);
+  const lookAhead = THREE.MathUtils.lerp(8.0, 3.0, spreadT);
+
+  _sharedCamState.desiredPos.set(fxFocusX - camFx * dist, avgY + height, fxFocusZ - camFz * dist);
+  _sharedCamState.desiredLook.set(fxFocusX + camFx * lookAhead, avgY + 0.75, fxFocusZ + camFz * lookAhead);
+
+  const posAlpha = 1 - Math.exp(-6.5 * dt);
+  _sharedCamState.pos.lerp(_sharedCamState.desiredPos, posAlpha);
+  _sharedCamState.look.lerp(_sharedCamState.desiredLook, posAlpha);
+
+  const W = window.innerWidth;
+  const H = window.innerHeight;
+  const aspect = W / Math.max(1, H);
+  if (Math.abs(camera.aspect - aspect) > 0.005) camera.aspect = aspect;
+  const targetFov = THREE.MathUtils.lerp(64, 72, spreadT);
+  if (Math.abs(camera.fov - targetFov) > 0.1) {
+    camera.fov = THREE.MathUtils.lerp(camera.fov, targetFov, 1 - Math.exp(-3.5 * dt));
+    camera.updateProjectionMatrix();
+  }
+  camera.position.copy(_sharedCamState.pos);
+  camera.up.set(0, 1, 0);
+  camera.lookAt(_sharedCamState.look);
+}
+
+function renderSplitViewports() {
+  const W = _viewW;
+  const H = _viewH;
+  if (splitConfig.layout2P === 'single') {
+    renderer.setScissorTest(false);
+    renderer.setViewport(0, 0, W, H);
+    if (sunLight.castShadow && splitSlots[0]) {
+      const p = splitSlots[0].physics.position;
+      sunLight.position.set(p.x + 55, p.y + 85, p.z + 40);
+      sunLight.target.position.copy(p);
+      sunLight.target.updateMatrixWorld();
+    }
+    skyDome.position.copy(camera.position);
+    renderer.render(scene, camera);
+    return;
+  }
+  const n = splitSlots.length;
+  renderer.setScissorTest(true);
+  for (let i = 0; i < n; i++) {
+    const lp = splitSlots[i];
+    const [vx, vy, vw, vh] = getSplitViewportRect(i, n, splitConfig.layout2P, W, H);
+    const aspect = vw / Math.max(1, vh);
+    if (Math.abs(lp.camera.aspect - aspect) > 0.005) {
+      lp.camera.aspect = aspect;
+      lp.camera.updateProjectionMatrix();
+    }
+    const isCockpit = lp.cameraRig.modeIdx === 3 && state !== 'menu' && !lp.girl?.isEjected?.();
+    if (isCockpit) {
+      lp.car.setCockpitView?.(true);
+      lp.girl.setCockpitHidden?.(true);
+      lp.nameTag?.setVisible?.(false);
+    } else if (lp.nameTag) {
+      lp.nameTag.setVisible(true);
+    }
+    if (sunLight.castShadow && i === 0) {
+      const p = lp.physics.position;
+      sunLight.position.set(p.x + 55, p.y + 85, p.z + 40);
+      sunLight.target.position.copy(p);
+      sunLight.target.updateMatrixWorld();
+    }
+    skyDome.position.copy(lp.camera.position);
+    renderer.setViewport(vx, vy, vw, vh);
+    renderer.setScissor(vx, vy, vw, vh);
+    renderer.render(scene, lp.camera);
+    if (isCockpit) {
+      lp.car.setCockpitView?.(false);
+      lp.girl.setCockpitHidden?.(false);
+      lp.nameTag?.setVisible?.(true);
+    }
+  }
+  renderer.setScissorTest(false);
+}
+
+function computeSplitSortedStandings() {
+  _splitStandings.length = 0;
+  for (let i = 0; i < splitSlots.length; i++) {
+    const s = splitSlots[i];
+    const hp = s.physics.ejectedTimer > 0 ? 0 : Math.max(0, 1 - (s.physics.damage || 0));
+    _splitStandings.push({
+      id: s.id,
+      name: s.name,
+      isHuman: true,
+      slotIdx: i,
+      colorHex: s.colorHex,
+      lap: Math.min(s.lap, config.totalLaps),
+      hp,
+      kills: weapons.getLocalKills(s.id),
+      pos: s.physics.position,
+      finished: s.finished,
+      totalProgress: s.totalProgress,
+      finishTimeMs: s.totalRaceTimeMs,
+      bestLapMs: s.bestLapMs
+    });
+  }
+  for (let i = 0; i < aiRacers.length; i++) {
+    const ai = aiRacers[i];
+    const hp = ai.destroyed ? 0 : Math.max(0, 1 - (ai.damage || ai.physics?.damage || 0));
+    _splitStandings.push({
+      id: ai.id,
+      name: ai.name,
+      isHuman: false,
+      slotIdx: -1,
+      colorHex: '#' + new THREE.Color(ai.liveryColor ?? 0x94a3b8).getHexString(),
+      lap: Math.min(ai.lap || 1, config.totalLaps),
+      hp,
+      kills: 0,
+      pos: ai.position,
+      finished: Boolean(ai.finished),
+      totalProgress: ai.totalProgress || -1,
+      finishTimeMs: ai.finishTimeMs || 0,
+      bestLapMs: 0
+    });
+  }
+  _splitStandings.sort((a, b) => {
+    if (a.finished !== b.finished) return a.finished ? -1 : 1;
+    if (a.finished && b.finished && a.finishTimeMs > 0 && b.finishTimeMs > 0) {
+      return a.finishTimeMs - b.finishTimeMs;
+    }
+    return b.totalProgress - a.totalProgress;
+  });
+  return _splitStandings;
+}
+
+function finishSplitMatch() {
+  state = 'finished';
+  clearInputs();
+  weapons.clearProjectiles();
+  for (const lp of splitSlots) {
+    lp.finished = true;
+    lp.car?.clearWeapon?.();
+    lp.physics.damage = 0;
+    lp.physics.damageCooldown = 999;
+    lp.physics.frozenTimer = 0;
+    lp.physics.ejectedTimer = 0;
+    lp.girl?.resetEjection?.();
+    lp.car?.setFrozen?.(false);
+    lp.car?.setWrecked?.(false);
+    lp.car?.setDamage?.(0);
+    if (!lp.finishParkPos) {
+      const parkProg = trackProgress.isPointToPoint
+        ? Math.min(0.996, 0.962 + lp.slotIndex * 0.008)
+        : 0.020 + lp.slotIndex * 0.014;
+      const { pos: parkPt, tangent } = trackProgress.sampleAtProgress(parkProg);
+      const right = new THREE.Vector3(-tangent.z, 0, tangent.x);
+      const sideOffset = lp.slotIndex % 2 === 0 ? -3.4 : 3.4;
+      lp.finishParkPos = parkPt.clone().addScaledVector(right, sideOffset);
+    }
+    particles.launchCelebration(lp.physics.position, 55);
+  }
+  finishModalShown = false;
+  finishElapsed = 0;
+  finishBurstTimer = 0;
+
+  const standings = computeSplitSortedStandings();
+  const winner = standings[0];
+  audio.playFinishFanfare(winner?.isHuman);
+
+  setTimeout(() => {
+    if (state !== 'finished' || finishModalShown || !isSplitRace) return;
+    finishModalShown = true;
+    const rows = computeSplitSortedStandings();
+    const topHuman = rows.find((r) => r.isHuman) || rows[0];
+    const winRank = rows.indexOf(topHuman) + 1;
+    elModalVictoryBadge.textContent = `${topHuman.name} FINISHED P${winRank}!`;
+    elModalVictoryBadge.className = `victory-badge ${winRank === 1 ? 'tier-gold' : 'tier-cyan'}`;
+    elModalCard.classList.remove('win-pop', 'tier-gold');
+    void elModalCard.offsetWidth;
+    elModalCard.classList.add('win-pop');
+    if (winRank === 1) elModalCard.classList.add('tier-gold');
+    spawnModalConfetti(winRank === 1 ? 52 : 30);
+
+    elModalTitle.textContent = `${winner?.name || 'PLAYER 1'} WINS!`;
+    elModalBody.innerHTML = rows
+      .map((r, idx) => `
+        <div class="modal-stat">
+          <span>#${idx + 1} ${r.name}${r.isHuman ? ` (${r.kills} KOs)` : ''}</span>
+          <strong>${r.finishTimeMs > 0 ? formatTime(r.finishTimeMs) : `Lap ${r.lap}`}</strong>
+        </div>
+      `)
+      .join('');
+    elModalQualityWrap?.classList.add('hidden');
+    elBtnResume.classList.add('hidden');
+    elModalOverlay.classList.remove('hidden');
+  }, 2100);
+}
+
+function copyCtrlToSplitCarInput(ctrl, out) {
+  out.throttle = ctrl.throttle;
+  out.throttleAmount = ctrl.throttleAmount;
+  out.brake = ctrl.brake;
+  out.brakeAmount = ctrl.brakeAmount;
+  out.left = ctrl.left;
+  out.right = ctrl.right;
+  out.steer = ctrl.steer;
+  out.handbrake = ctrl.handbrake;
+  out.boost = ctrl.boost;
+  return out;
+}
+
+function stepSplitCountdown(dt, now) {
+  countdownTimer += dt;
+  const stage = countdownTimer < 1.5 ? 1 : 3;
+  if (countdownTimer < 3.0) {
+    if (stage !== lastBeepStage) {
+      lastBeepStage = stage;
+      audio.playBeep(stage === 1 ? 440 : 580, 0.16);
+    }
+    track?.setGantryLights?.(stage, false);
+    hud.setStartLights(stage, false, true);
+  } else {
+    audio.playBeep(880, 0.35);
+    track?.setGantryLights?.(0, true);
+    hud.setStartLights(4, true, true);
+    state = 'racing';
+    const startTs = performance.now();
+    lapStartTime = startTs;
+    raceStartTime = startTs;
+    for (const lp of splitSlots) lp.lapStartTime = startTs;
+    setTimeout(() => hud.setStartLights(0, false, false), 1000);
+  }
+
+  const walkProgress = THREE.MathUtils.clamp(countdownTimer / 2.25, 0, 1);
+  for (let i = 0; i < splitSlots.length; i++) {
+    const lp = splitSlots[i];
+    const ctrl = gamepadManager.getSlotInput(lp.idx);
+    if (ctrl.camJustPressed) {
+      const mName = lp.cameraRig.cycleMode();
+      const isCockpit = lp.cameraRig.modeIdx === 3 && state !== 'menu' && !lp.girl?.isEjected?.();
+      lp.car?.setCockpitView?.(isCockpit);
+      lp.girl?.setCockpitHidden?.(isCockpit);
+      splitHud.showBanner(lp.idx, `CAM: ${mName.toUpperCase()}`, 1.1);
+    }
+    const revRpm = ctrl.throttle || ctrl.boost ? 6200 + Math.sin(now * 0.03 + i) * 450 : 1150;
+    const gridSteer = (ctrl.steer || 0) * 0.56;
+    lp.physics.steerAngle = THREE.MathUtils.lerp(lp.physics.steerAngle, gridSteer, 1 - Math.exp(-16 * dt));
+    lp.car.updateVisuals({
+      dt,
+      speed: 0,
+      steerAngle: lp.physics.steerAngle,
+      pitch: 0,
+      roll: 0,
+      braking: ctrl.brake || ctrl.handbrake,
+      continuousFlame: ctrl.boost ? 0.9 : ctrl.throttle ? 0.45 : 0
+    });
+    lp.girl?.setState({ dt, mode: 'boarding', walkProgress, steerAngle: lp.physics.steerAngle });
+    if (splitConfig.layout2P !== 'single') {
+      lp.cameraRig.update({ dt, carPos: lp.physics.position, yaw: lp.physics.yaw, speedMs: 0, curbRumble: 0, wallImpact: 0 });
+    }
+    if (i === 0) {
+      audio.update({ rpm: revRpm, throttle: ctrl.throttle || ctrl.boost, boost: ctrl.boost, slip: 0, curbRumble: 0, wallImpact: 0 });
+    }
+    splitHud.updatePane(lp.idx, {
+      dt,
+      speedKmh: 0,
+      gear: 1,
+      throttle: ctrl.throttleAmount,
+      brake: ctrl.brakeAmount,
+      position: lp.slotIndex + 1,
+      totalCars: splitSlots.length + aiRacers.length,
+      lap: 1,
+      totalLaps: config.totalLaps,
+      isRaceMode: true,
+      damage: 0,
+      deviceLabel: ctrl.sourceLabel
+    });
+  }
+  for (const ai of aiRacers) {
+    ai.step(dt, false);
+    ai.updateGirl?.({ dt, mode: 'boarding', walkProgress });
+  }
+  const standings = computeSplitSortedStandings();
+  if (splitConfig.layout2P === 'single') {
+    updateSharedSingleCamera(dt, false);
+    const mapPeers = splitSlots.slice(1).map((s) => s.asPeer).concat(aiRacers);
+    const p0 = splitSlots[0];
+    hud.update({
+      dt,
+      speedKmh: 0,
+      gear: 1,
+      rpm: 1150,
+      throttle: 0,
+      brake: 0,
+      surface: SURFACE.ROAD,
+      lap: 1,
+      totalLaps: config.totalLaps,
+      isRaceMode: true,
+      position: 1,
+      totalCars: standings.length,
+      currentLapMs: 0,
+      bestLapMs: 0,
+      sectorMask: 0,
+      wrongWay: false,
+      playerPos: p0.physics.position,
+      aiCars: mapPeers,
+      fps: currentFps,
+      roster: fillSingleHudRoster(standings),
+      weapon: null,
+      kills: 0,
+      lootboxes: weapons.lootboxes
+    });
+  } else {
+    splitHud.updateQuadBoard(standings, weapons.lootboxes);
+    if (splitConfig.playerCount === 2) {
+      const mapPeers = splitSlots.slice(1).map((s) => s.asPeer).concat(aiRacers);
+      hud.drawMinimap(splitSlots[0].physics.position, mapPeers, weapons.lootboxes);
+    }
+  }
+  renderSplitViewports();
+}
+
+function stepSplitRacing(dt, now) {
+  const elapsedRaceMs = now - raceStartTime;
+
+  // Step AI bots passing nearest active local human blocker so bots race & overtake all players fairly
+  _aiGirlFrame = (_aiGirlFrame + 1) % 3;
+  for (let bi = 0; bi < aiRacers.length; bi++) {
+    const ai = aiRacers[bi];
+    let bestBlocker = null;
+    let bestD2 = Infinity;
+    for (let s = 0; s < splitSlots.length; s++) {
+      const lp = splitSlots[s];
+      if (lp.finished) continue;
+      const dx = lp.physics.position.x - ai.position.x;
+      const dz = lp.physics.position.z - ai.position.z;
+      const d2 = dx * dx + dz * dz;
+      if (d2 < bestD2) {
+        bestD2 = d2;
+        bestBlocker = lp;
+      }
+    }
+    if (bestBlocker) {
+      _splitBotBlocker.id = bestBlocker.id;
+      _splitBotBlocker.position = bestBlocker.physics.position;
+      _splitBotBlocker.velocity = bestBlocker.physics.velocity;
+      _splitBotBlocker.yaw = bestBlocker.physics.yaw;
+      _splitBotBlocker.car = bestBlocker.car;
+      _splitBotBlocker.destroyed = Boolean(bestBlocker.physics.ejectedTimer > 0 || (bestBlocker.physics.damage || 0) >= 0.88);
+      _splitBotBlocker.frozen = (bestBlocker.physics.frozenTimer || 0) > 0;
+    }
+    ai.step(dt, true, config.totalLaps, elapsedRaceMs, aiRacers, particles, weapons, bestBlocker ? _splitBotBlocker : null);
+    if (ai.updateGirl) {
+      ai._girlAccumDt = (ai._girlAccumDt || 0) + dt;
+      if (ai.destroyed || ai.girl?.isEjected?.() || ai.onFootState || (bi % 3) === _aiGirlFrame) {
+        const stepDt = Math.min(0.08, ai._girlAccumDt);
+        ai._girlAccumDt = 0;
+        ai.updateGirl({ dt: stepDt, mode: 'seated', walkProgress: 1 });
+      }
+    }
+  }
+
+  _splitWeaponLocals.length = 0;
+  _splitAllWeaponTargets.length = 0;
+  for (let s = 0; s < splitSlots.length; s++) {
+    const sp = splitSlots[s];
+    _splitWeaponLocals.push({
+      id: sp.id,
+      name: sp.name,
+      car: sp.car,
+      physics: sp.physics,
+      finished: sp.finished,
+      onBanner: (m, d) => splitHud.showBanner(sp.idx, m, d),
+      onHit: (m, d) => {
+        splitHud.showBanner(sp.idx, m, d);
+        sp.cameraRig.shake = Math.max(sp.cameraRig.shake, 0.09);
+      }
+    });
+    _splitAllWeaponTargets.push(sp.asPeer);
+  }
+  for (let i = 0; i < aiRacers.length; i++) _splitAllWeaponTargets.push(aiRacers[i]);
+
+  // Step each local split-screen player uniformly
+  let anyHumanFinished = false;
+  let allHumansFinished = true;
+  for (let s = 0; s < splitSlots.length; s++) {
+    const lp = splitSlots[s];
+    const ctrl = gamepadManager.getSlotInput(lp.idx);
+    const peerCars = _splitPeerLists[s];
+    peerCars.length = 0;
+    for (let j = 0; j < splitSlots.length; j++) {
+      if (j !== s) peerCars.push(splitSlots[j].asPeer);
+    }
+    for (let i = 0; i < aiRacers.length; i++) peerCars.push(aiRacers[i]);
+
+    if (ctrl.camJustPressed) {
+      const modeName = lp.cameraRig.cycleMode();
+      const isCockpit = lp.cameraRig.modeIdx === 3 && state !== 'menu' && !lp.girl?.isEjected?.();
+      lp.car?.setCockpitView?.(isCockpit);
+      lp.girl?.setCockpitHidden?.(isCockpit);
+      splitHud.showBanner(lp.idx, `CAM: ${modeName.toUpperCase()}`, 1.2);
+    }
+    lp.cameraRig.addControllerLook(ctrl.lookX, ctrl.lookY, dt);
+
+    if (!lp.finished) {
+      allHumansFinished = false;
+      if (ctrl.respawnJustPressed && !lp.girl?.isEjected?.()) {
+        respawnPhysicsOnTrack(lp.physics, lp.hintIndex, lp.cameraRig);
+        splitHud.showBanner(lp.idx, 'RESET TO TRACK', 1.2);
+      }
+      if (ctrl.interactJustPressed && lp.girl?.isOnFoot?.()) {
+        if (lp.girl.isNearCarDoor?.()) {
+          if (lp.repairTimer > 0) {
+            const pct = Math.round((1 - lp.repairTimer / PLAYER_REPAIR_DURATION) * 100);
+            splitHud.showBanner(lp.idx, `REPAIRING CAR (${pct}%) — WAIT!`, 1.3);
+          } else {
+            lp.girl.enterCarFromFoot();
+          }
+        }
+      }
+
+      const driverInCar = !lp.girl?.isEjected?.();
+      copyCtrlToSplitCarInput(ctrl, lp.carInput);
+      if (driverInCar && ctrl.boost) lp.car.triggerBackfire?.(0.18);
+      const carDriveInput = driverInCar ? lp.carInput : _idleCarInput;
+      const telem = lp.physics.step(dt, carDriveInput, peerCars);
+      lp.lastTelem = telem;
+
+      if (telem.justCrashedBlast) {
+        weapons._spawnExplosion?.(lp.physics.position, { id: 'rocket', colorHex: 0xff5a1f }, true);
+        lp.car.setWrecked?.(true, particles, lp.physics.velocity, lp.physics.position.y);
+      }
+      if (telem.justEjected) {
+        lp.girl?.triggerEjection?.({
+          worldScene: scene,
+          track,
+          trackProgress,
+          dirX: telem.justEjected.dirX,
+          dirZ: telem.justEjected.dirZ,
+          carVel: lp.physics.velocity,
+          duration: 3.1
+        });
+        lp.repairTimer = PLAYER_REPAIR_DURATION;
+        lp.physics.damage = 1.0;
+        lp.physics.damageRecoveryDelay = 999;
+        splitHud.showBanner(lp.idx, 'CAR BLASTED! RETURN AFTER REPAIR!', 2.4);
+      }
+      if (telem.justFellHazard) {
+        audio.playExplosion?.('snowball');
+        splitHud.showBanner(lp.idx, 'BACK ON TRACK', 1.6);
+        lp.cameraRig.snap(lp.physics.position, lp.physics.yaw);
+      }
+
+      const frozen = lp.physics.frozenTimer > 0;
+      if (frozen !== lp.prevFrozen) {
+        lp.prevFrozen = frozen;
+        lp.car.setFrozen?.(frozen);
+      }
+      const pDmg = telem.damage || 0;
+      if (Math.abs(pDmg - lp.prevDamage) >= 0.03 || (pDmg === 0 && lp.prevDamage !== 0)) {
+        lp.prevDamage = pDmg;
+        lp.car.setDamage?.(pDmg, particles, lp.physics.velocity, lp.physics.position.y);
+      }
+
+      if (driverInCar) {
+        if (telem.gear > lp.prevGear && lp.prevGear >= 1) lp.car.triggerBackfire(0.26);
+        else if (telem.gear < lp.prevGear && telem.rpm > 4500) lp.car.triggerBackfire(0.20);
+      }
+      lp.prevGear = telem.gear;
+      lp.prevThrottle = driverInCar && ctrl.throttle;
+
+      const redlineFlame = driverInCar && ctrl.throttle && telem.rpm > 6100 ? THREE.MathUtils.clamp((telem.rpm - 6000) / 1400, 0.25, 0.65) : 0;
+      const continuousFlame = driverInCar && ctrl.boost ? 0.98 : redlineFlame;
+      lp.car.root.position.copy(lp.physics.position);
+      lp.car.root.rotation.set(0, lp.physics.yaw, 0);
+      lp.car.updateVisuals({
+        dt,
+        speed: telem.signedSpeedMs,
+        steerAngle: lp.physics.steerAngle,
+        pitch: lp.physics.pitch,
+        roll: lp.physics.roll,
+        flipPitch: telem.flipPitch,
+        flipRoll: telem.flipRoll,
+        airHeight: telem.airHeight,
+        braking: driverInCar && (lp.physics.braking || ctrl.brake || ctrl.handbrake),
+        continuousFlame
+      });
+
+      const longAccel = THREE.MathUtils.clamp((telem.signedSpeedMs - lp.prevSignedSpeed) / Math.max(0.005, dt), -22, 22);
+      lp.prevSignedSpeed = telem.signedSpeedMs;
+      const lateralG = THREE.MathUtils.clamp(lp.physics.angularVel * telem.speedMs, -22, 22);
+      const isFoot = Boolean(lp.girl?.isOnFoot?.());
+      lp.footInput.forward = isFoot && ctrl.footForward;
+      lp.footInput.back = isFoot && ctrl.footBack;
+      lp.footInput.left = isFoot && ctrl.footLeft;
+      lp.footInput.right = isFoot && ctrl.footRight;
+      lp.footInput.sprint = isFoot && ctrl.footSprint;
+      lp.footInput.jump = isFoot && ctrl.footJump;
+
+      lp.girl?.setState({
+        dt,
+        mode: 'seated',
+        walkProgress: 1,
+        steerAngle: lp.physics.steerAngle,
+        accelLong: longAccel,
+        lateralG,
+        curbRumble: telem.curbRumble,
+        bumpShock: Math.max(telem.wallImpact || 0, Math.abs(lp.physics.landingPitchKick || 0) * 8),
+        flipRoll: lp.physics.flipRoll,
+        flipPitch: lp.physics.flipPitch,
+        airHeight: lp.physics.airHeight,
+        footInput: lp.footInput,
+        camYaw: splitConfig.layout2P === 'single' ? _sharedCamState.yaw : lp.cameraRig.getControlYaw(),
+        collideCars: peerCars
+      });
+
+      if (lp.repairTimer > 0) {
+        lp.repairTimer = Math.max(0, lp.repairTimer - dt);
+        lp.physics.damage = 1.0;
+        lp.physics.damageRecoveryDelay = 999;
+        if (lp.repairTimer <= 0) {
+          lp.physics.damage = 0;
+          lp.physics.damageRecoveryDelay = 0;
+          lp.prevDamage = 0;
+          lp.car.setWrecked?.(false);
+          lp.car.setDamage?.(0);
+          audio.playPickup?.();
+          splitHud.showBanner(lp.idx, 'CAR 100% REPAIRED! PRESS [Y/E] AT DOOR!', 2.2);
+        }
+      }
+      const nowEjected = Boolean(lp.girl?.isEjected?.());
+      if (nowEjected) {
+        lp.physics.ejectedTimer = Math.max(lp.physics.ejectedTimer, 0.25);
+        lp.wasEjected = true;
+      } else if (lp.wasEjected) {
+        lp.wasEjected = false;
+        lp.repairTimer = 0;
+        lp.physics.recoverInPlace();
+        lp.prevDamage = 0;
+        lp.car.setWrecked?.(false);
+        lp.car.setDamage?.(0);
+        splitHud.showBanner(lp.idx, 'BACK IN CAR!', 1.2);
+      }
+
+      // Per-player Tire Smoke & Offroad Dust FX
+      if (telem.airHeight < 0.15 && ((telem.surface === SURFACE.OFFTRACK && telem.speedMs > 3.5) || ((telem.slip > 0.16 || ctrl.handbrake) && telem.speedMs > 5.0))) {
+        lp.tireFxAccum += dt;
+        if (lp.tireFxAccum >= 0.036) {
+          lp.tireFxAccum = 0;
+          lp.car.getTireContactPositions?.(lp.rearContacts, true);
+          const col = telem.surface === SURFACE.OFFTRACK ? 0xd4ba84 : 0xf4f7fb;
+          for (let ti = 0; ti < lp.rearContacts.length; ti++) {
+            particles.emit(lp.rearContacts[ti], col, 1, 1.0, {
+              scaleStart: 0.24,
+              scaleEnd: 1.4,
+              upMin: 0.5,
+              upMax: 1.6,
+              maxLife: 0.55,
+              opacity: 0.55
+            });
+          }
+        }
+      }
+
+      // Weapon Aim & Fire via Controller (RB / X / F / RShift)
+      const myWeapon = weapons.getLocalWeapon(lp.id);
+      if (ctrl.weaponJustPressed) {
+        if (!isFoot && myWeapon && myWeapon.ammo > 0 && !weapons._isRacerDowned?.(lp.physics)) {
+          lp.aimHoldActive = true;
+          lp.aimHoldFired = false;
+          lp.aimCycleOffset = 0;
+        } else if (!isFoot && now - lp.lastNoWeaponBannerAt > 1400) {
+          lp.lastNoWeaponBannerAt = now;
+          splitHud.showBanner(lp.idx, 'NO WEAPON — GRAB A ? BOX', 1.2);
+        }
+      }
+      if (ctrl.aimCycleJustPressed && lp.aimHoldActive) lp.aimCycleOffset++;
+
+      let aimLockName = '';
+      let aimLockDist = 0;
+      if (lp.aimHoldActive) {
+        if (isFoot || !myWeapon || myWeapon.ammo <= 0 || weapons._isRacerDowned?.(lp.physics)) {
+          lp.aimHoldActive = false;
+          const anyOtherAiming = splitSlots.some((o) => o !== lp && o.aimHoldActive);
+          weapons.clearAim(lp.car, anyOtherAiming);
+        } else {
+          const aimRes = weapons.updateAim({
+            active: true,
+            dt,
+            ownerId: lp.id,
+            playerCar: lp.car,
+            playerPhysics: lp.physics,
+            aiCars: peerCars,
+            camera: splitConfig.layout2P === 'single' ? camera : lp.camera,
+            aimNdcX: THREE.MathUtils.clamp((ctrl.lookX || 0) * 0.65, -0.85, 0.85),
+            aimNdcY: 0.06,
+            pointerMoved: Math.abs(ctrl.lookX || 0) > 0.08,
+            cycleOffset: lp.aimCycleOffset
+          });
+          if (aimRes) {
+            lp.pendingWeaponTargetId = aimRes.lockedTargetId || null;
+            aimLockName = aimRes.lockName || '';
+            aimLockDist = aimRes.lockDist || 0;
+            if (aimRes.hasAimDir) {
+              lp.pendingWeaponAimDir.copy(aimRes.aimDir);
+              lp.hasPendingWeaponAimDir = true;
+            }
+          }
+        }
+      }
+      if (ctrl.weaponJustReleased && lp.aimHoldActive) {
+        lp.aimHoldActive = false;
+        const anyOtherAiming = splitSlots.some((o) => o !== lp && o.aimHoldActive);
+        weapons.clearAim(lp.car, anyOtherAiming);
+        if (!isFoot) {
+          const fired = weapons.firePlayerWeapon({
+            ownerId: lp.id,
+            ownerName: lp.name,
+            playerCar: lp.car,
+            playerPhysics: lp.physics,
+            aiCars: peerCars,
+            lockedTargetId: lp.pendingWeaponTargetId,
+            aimDir: lp.hasPendingWeaponAimDir ? lp.pendingWeaponAimDir : null,
+            onHitBanner: (m, d) => splitHud.showBanner(lp.idx, m, d)
+          });
+          if (fired) lp.cameraRig.shake = Math.max(lp.cameraRig.shake, 0.05);
+        }
+        lp.pendingWeaponTargetId = null;
+        lp.hasPendingWeaponAimDir = false;
+      }
+
+      // Track Progress & Lap Crossing
+      const proj = trackProgress.project(lp.physics.position, lp.hintIndex);
+      lp.hintIndex = proj.index;
+      if (trackProgress.isPointToPoint) {
+        if (proj.progress >= 0.955 && lp.lastProgress < 0.955) {
+          lp.lastLapMs = now - lp.lapStartTime;
+          lp.totalRaceTimeMs += lp.lastLapMs;
+          if (lp.bestLapMs === 0 || lp.lastLapMs < lp.bestLapMs) lp.bestLapMs = lp.lastLapMs;
+          lp.lap = config.totalLaps + 1;
+          lp.finished = true;
+        }
+      } else {
+        const deltaP = proj.progress - lp.lastProgress;
+        if (deltaP < -0.5) {
+          if (!lp.crossedStartLine) {
+            lp.crossedStartLine = true;
+            lp.lapStartTime = now;
+            lp.sectorMask = 0;
+          } else if (lp.sectorMask === 7) {
+            lp.lastLapMs = now - lp.lapStartTime;
+            lp.totalRaceTimeMs += lp.lastLapMs;
+            if (lp.bestLapMs === 0 || lp.lastLapMs < lp.bestLapMs) lp.bestLapMs = lp.lastLapMs;
+            lp.lap++;
+            lp.lapStartTime = now;
+            lp.sectorMask = 0;
+            if (lp.lap > config.totalLaps) {
+              lp.finished = true;
+            } else {
+              splitHud.showBanner(lp.idx, `LAP ${lp.lap} / ${config.totalLaps}`, 2.0);
+              weapons.refreshLootboxesForLap(track, trackProgress);
+            }
+          }
+        }
+      }
+      lp.lastProgress = proj.progress;
+      if (lp.crossedStartLine) {
+        if (proj.progress > 0.1 && proj.progress < 0.4) lp.sectorMask |= 1;
+        if (proj.progress >= 0.4 && proj.progress < 0.72) lp.sectorMask |= 2;
+        if (proj.progress >= 0.72) lp.sectorMask |= 4;
+      }
+      lp.totalProgress = (lp.crossedStartLine ? lp.lap - 1 : -1) + proj.progress;
+
+      if (lp.finished) {
+        anyHumanFinished = true;
+        lp.physics.damage = 0;
+        lp.physics.damageCooldown = 999;
+        lp.physics.frozenTimer = 0;
+        lp.car.setFrozen?.(false);
+        lp.car.setWrecked?.(false);
+        lp.car.setDamage?.(0);
+        const parkProg = trackProgress.isPointToPoint
+          ? Math.min(0.996, 0.962 + lp.slotIndex * 0.008)
+          : 0.020 + lp.slotIndex * 0.014;
+        const { pos: parkPt, tangent } = trackProgress.sampleAtProgress(parkProg);
+        const right = new THREE.Vector3(-tangent.z, 0, tangent.x);
+        const sideOffset = lp.slotIndex % 2 === 0 ? -3.4 : 3.4;
+        lp.finishParkPos = parkPt.clone().addScaledVector(right, sideOffset);
+        particles.launchCelebration(lp.physics.position, 65);
+        splitHud.showBanner(lp.idx, 'FINISHED!', 3.0);
+      }
+
+      const fx = Math.sin(lp.physics.yaw);
+      const fz = Math.cos(lp.physics.yaw);
+      const wrongWay = telem.speedMs > 5 && (fx * proj.tangent.x + fz * proj.tangent.z) < -0.35;
+
+      const audioTarget = splitSlots.find((x) => !x.finished) || splitSlots[0];
+      if (lp === audioTarget) {
+        audio.update({
+          rpm: telem.rpm,
+          throttle: driverInCar && ctrl.throttle,
+          boost: driverInCar && ctrl.boost,
+          slip: telem.slip,
+          curbRumble: telem.curbRumble,
+          wallImpact: telem.wallImpact
+        });
+      }
+
+      if (splitConfig.layout2P !== 'single') {
+        const needHumanCam = lp.cameraRig.modeIdx === 3 || Boolean(lp.girl?.isEjected?.());
+        lp.cameraRig.update({
+          dt,
+          carPos: lp.physics.position,
+          airHeight: Math.max(lp.physics.airHeight, lp.physics.ejectedTimer > 0 ? 0.45 : 0),
+          yaw: lp.physics.yaw,
+          velX: lp.physics.velocity.x,
+          velZ: lp.physics.velocity.z,
+          speedMs: telem.speedMs,
+          curbRumble: telem.curbRumble,
+          wallImpact: telem.wallImpact,
+          resolveCameraPos: track?.resolveCameraPos,
+          humanCam: needHumanCam ? lp.girl?.getHumanCameraRig?.() : null
+        });
+      }
+
+      const repairPct = lp.repairTimer > 0
+        ? Math.min(99, Math.max(0, Math.round((1 - lp.repairTimer / PLAYER_REPAIR_DURATION) * 100)))
+        : 100;
+      lp._curWrongWay = wrongWay;
+      lp._curAimLockName = aimLockName;
+      lp._curAimLockDist = aimLockDist;
+      lp._curRepairPct = repairPct;
+      lp._curDevLabel = ctrl.sourceLabel;
+    } else {
+      anyHumanFinished = true;
+      // Smoothly park already-finished split player while others finish
+      if (lp.finishParkPos) {
+        const dx = lp.finishParkPos.x - lp.physics.position.x;
+        const dz = lp.finishParkPos.z - lp.physics.position.z;
+        const dist = Math.hypot(dx, dz);
+        const speedMs = Math.hypot(lp.physics.velocity.x, lp.physics.velocity.z);
+        let curSpd = 0;
+        if (dist > 1.2) {
+          const desiredYaw = Math.atan2(dx, dz);
+          let yawDiff = desiredYaw - lp.physics.yaw;
+          while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+          while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+          lp.physics.yaw += THREE.MathUtils.clamp(yawDiff * 4.5 * dt, -2.5 * dt, 2.5 * dt);
+          lp.physics.steerAngle = THREE.MathUtils.clamp(yawDiff, -0.4, 0.4);
+          curSpd = THREE.MathUtils.lerp(speedMs, Math.min(18, dist * 1.4), 1 - Math.exp(-5 * dt));
+          lp.physics.position.x += Math.sin(lp.physics.yaw) * curSpd * dt;
+          lp.physics.position.z += Math.cos(lp.physics.yaw) * curSpd * dt;
+          lp.physics.velocity.set(Math.sin(lp.physics.yaw) * curSpd, 0, Math.cos(lp.physics.yaw) * curSpd);
+        } else {
+          lp.physics.velocity.set(0, 0, 0);
+        }
+        lp.physics.separateFromCars?.(peerCars);
+        lp.car.root.position.copy(lp.physics.position);
+        lp.car.root.rotation.set(0, lp.physics.yaw, 0);
+        lp.car.updateVisuals({ dt, speed: curSpd, steerAngle: lp.physics.steerAngle, pitch: 0, roll: 0, braking: true });
+      }
+      lp.girl?.setState({ dt, mode: 'seated', walkProgress: 1, steerAngle: lp.physics.steerAngle });
+      if (splitConfig.layout2P !== 'single') {
+        lp.cameraRig.updateVictoryOrbit(dt, lp.physics.position, lp.physics.yaw, 1.5);
+      }
+      lp._curWrongWay = false;
+      lp._curAimLockName = '';
+      lp._curAimLockDist = 0;
+      lp._curRepairPct = 100;
+      lp._curDevLabel = ctrl.sourceLabel;
+    }
+
+    lp.nameTag?.update?.({
+      name: lp.name,
+      slotIndex: lp.slotIndex,
+      health: lp.physics.ejectedTimer > 0 ? 0 : Math.max(0, 1 - (lp.physics.damage || 0))
+    });
+  }
+
+  // Shared weapons & particle simulation for all local players + AI
+  weapons.update({
+    dt,
+    localRacers: _splitWeaponLocals,
+    aiCars: _splitAllWeaponTargets,
+    track,
+    trackProgress,
+    onExplosion: (pos, strength = 1.0) => {
+      for (let s = 0; s < splitSlots.length; s++) {
+        const dist = pos.distanceTo(splitSlots[s].physics.position);
+        if (dist < 28) {
+          splitSlots[s].cameraRig.shake = Math.max(splitSlots[s].cameraRig.shake, (1 - dist / 28) * 0.14 * strength);
+        }
+      }
+    }
+  });
+  particles.update(dt);
+
+  const standings = computeSplitSortedStandings();
+  for (let s = 0; s < splitSlots.length; s++) {
+    const lp = splitSlots[s];
+    const rank = standings.findIndex((r) => r.id === lp.id) + 1;
+    splitHud.updatePane(lp.idx, {
+      dt,
+      speedKmh: lp.lastTelem ? lp.lastTelem.speedKmh : 0,
+      gear: lp.lastTelem ? lp.lastTelem.gear : 1,
+      throttle: lp.carInput.throttleAmount,
+      brake: lp.carInput.brakeAmount,
+      position: rank > 0 ? rank : 1,
+      totalCars: standings.length,
+      lap: lp.lap,
+      totalLaps: config.totalLaps,
+      isRaceMode: true,
+      damage: lp.physics.damage || 0,
+      frozen: lp.physics.frozenTimer > 0,
+      wrongWay: lp._curWrongWay,
+      isOnFoot: Boolean(lp.girl?.isOnFoot?.()),
+      nearCarDoor: Boolean(lp.girl?.isNearCarDoor?.()),
+      repairPct: lp._curRepairPct,
+      canDrive: lp.repairTimer <= 0,
+      weapon: weapons.getLocalWeapon(lp.id),
+      aimLockName: lp._curAimLockName,
+      aimLockDist: lp._curAimLockDist,
+      deviceLabel: lp._curDevLabel,
+      finished: lp.finished
+    });
+  }
+
+  if (splitConfig.layout2P === 'single') {
+    updateSharedSingleCamera(dt, true);
+    const p0 = splitSlots[0];
+    const p0Rank = standings.findIndex((r) => r.id === p0.id) + 1;
+    _splitMapPeers.length = 0;
+    for (let i = 1; i < splitSlots.length; i++) _splitMapPeers.push(splitSlots[i].asPeer);
+    for (let i = 0; i < aiRacers.length; i++) _splitMapPeers.push(aiRacers[i]);
+    hud.update({
+      dt,
+      speedKmh: p0.lastTelem ? p0.lastTelem.speedKmh : 0,
+      gear: p0.lastTelem ? p0.lastTelem.gear : 1,
+      rpm: p0.lastTelem ? p0.lastTelem.rpm : 1150,
+      throttle: p0.carInput.throttleAmount,
+      brake: p0.carInput.brakeAmount,
+      surface: p0.lastTelem ? p0.lastTelem.surface : SURFACE.ROAD,
+      lap: p0.lap,
+      totalLaps: config.totalLaps,
+      isRaceMode: true,
+      position: p0Rank > 0 ? p0Rank : 1,
+      totalCars: standings.length,
+      currentLapMs: p0.crossedStartLine ? now - p0.lapStartTime : 0,
+      bestLapMs: p0.bestLapMs,
+      sectorMask: p0.sectorMask,
+      wrongWay: false,
+      playerPos: p0.physics.position,
+      aiCars: _splitMapPeers,
+      fps: currentFps,
+      roster: fillSingleHudRoster(standings),
+      weapon: null,
+      kills: weapons.getLocalKills(p0.id),
+      lootboxes: weapons.lootboxes
+    });
+  } else {
+    splitHud.updateQuadBoard(standings, weapons.lootboxes);
+    if (splitConfig.playerCount === 2) {
+      _splitMapFrame = (_splitMapFrame + 1) & 3;
+      if (_splitMapFrame === 0) {
+        _splitMapPeers.length = 0;
+        for (let i = 1; i < splitSlots.length; i++) _splitMapPeers.push(splitSlots[i].asPeer);
+        for (let i = 0; i < aiRacers.length; i++) _splitMapPeers.push(aiRacers[i]);
+        hud.drawMinimap(splitSlots[0].physics.position, _splitMapPeers, weapons.lootboxes);
+      }
+    }
+  }
+
+  if (anyHumanFinished) {
+    if (allHumansFinished) {
+      finishSplitMatch();
+      return;
+    }
+    if (splitFinishLeadTimer < 0) {
+      splitFinishLeadTimer = 12.0;
+      for (const lp of splitSlots) {
+        if (!lp.finished) splitHud.showBanner(lp.idx, 'LEADER FINISHED — 12S TO FINISH!', 3.0);
+      }
+    } else {
+      splitFinishLeadTimer -= dt;
+      if (splitFinishLeadTimer <= 0) {
+        finishSplitMatch();
+        return;
+      }
+    }
+  }
+
+  renderSplitViewports();
+}
+
+function stepSplitFinished(dt, now) {
+  finishElapsed += dt;
+  finishBurstTimer += dt;
+  const elapsedRaceMs = now - raceStartTime;
+  for (const ai of aiRacers) {
+    ai.step(dt, true, config.totalLaps, elapsedRaceMs, aiRacers);
+    ai.updateGirl?.({ dt, mode: 'seated', walkProgress: 1 });
+  }
+  particles.update(dt);
+  for (let s = 0; s < splitSlots.length; s++) {
+    const lp = splitSlots[s];
+    if (finishElapsed < 14 && finishBurstTimer >= 0.65 && s === 0) {
+      particles.launchCelebration(lp.physics.position, 26);
+    }
+    if (lp.finishParkPos) {
+      const dx = lp.finishParkPos.x - lp.physics.position.x;
+      const dz = lp.finishParkPos.z - lp.physics.position.z;
+      const dist = Math.hypot(dx, dz);
+      let curSpd = 0;
+      if (dist > 1.2) {
+        const desiredYaw = Math.atan2(dx, dz);
+        let yawDiff = desiredYaw - lp.physics.yaw;
+        while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+        while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+        lp.physics.yaw += THREE.MathUtils.clamp(yawDiff * 4.5 * dt, -2.5 * dt, 2.5 * dt);
+        curSpd = Math.min(14, dist * 1.2);
+        lp.physics.position.x += Math.sin(lp.physics.yaw) * curSpd * dt;
+        lp.physics.position.z += Math.cos(lp.physics.yaw) * curSpd * dt;
+        lp.physics.velocity.set(Math.sin(lp.physics.yaw) * curSpd, 0, Math.cos(lp.physics.yaw) * curSpd);
+      } else {
+        lp.physics.velocity.set(0, 0, 0);
+      }
+      lp.car.root.position.copy(lp.physics.position);
+      lp.car.root.rotation.set(0, lp.physics.yaw, 0);
+      lp.car.updateVisuals({ dt, speed: curSpd, steerAngle: 0, pitch: 0, roll: 0, braking: true });
+    }
+    lp.girl?.setState({ dt, mode: 'seated', walkProgress: 1, steerAngle: 0 });
+    if (splitConfig.layout2P !== 'single') {
+      lp.cameraRig.updateVictoryOrbit(dt, lp.physics.position, lp.physics.yaw, finishElapsed);
+    }
+  }
+  if (splitConfig.layout2P === 'single' && splitSlots[0]) {
+    cameraRig.updateVictoryOrbit(dt, splitSlots[0].physics.position, splitSlots[0].physics.yaw, finishElapsed);
+  }
+  if (finishBurstTimer >= 0.65) finishBurstTimer = 0;
+  renderSplitViewports();
+}
+
 function animate(now) {
   requestAnimationFrame(animate);
-  const rawDt = Math.min(0.036, Math.max(0.002, (now - prevTime) / 1000));
+  const rawDt = Math.min(0.033, Math.max(0.002, (now - prevTime) / 1000));
   prevTime = now;
-  smoothDt = THREE.MathUtils.lerp(smoothDt, rawDt, 0.65);
-  const dt = smoothDt;
+  const dt = rawDt;
+
+  gamepadManager.pollFrame(isSplitRace ? splitConfig.playerCount : 1, !isSplitRace);
+  const menuPad = gamepadManager.getMenuActions();
 
   fpsAccum += rawDt;
   fpsFrames++;
@@ -2272,6 +4161,16 @@ function animate(now) {
 
   if (state === 'menu' && playerCar) {
     if (audio.active) audio.setActive(false);
+    if (netMode === 'split') {
+      _splitMenuPollAccum += dt;
+      if (_splitMenuPollAccum >= 0.25) {
+        _splitMenuPollAccum = 0;
+        refreshSplitLobbyUI(true);
+      }
+    }
+    if (menuPad.pause && elLoadingBox?.classList.contains('hidden') && !elBtnStart?.disabled && (!elSettingsModal || elSettingsModal.classList.contains('hidden'))) {
+      elBtnStart?.click();
+    }
     menuOrbitAngle += dt * 0.22;
     const p = playerPhysics.position;
     // Gently sway inside the open road corridor so cliffs/walls never block the car,
@@ -2290,13 +4189,66 @@ function animate(now) {
     camera.lookAt(p.x + camLeftX * 1.28, p.y + 0.62, p.z + camLeftZ * 1.28);
 
     playerGirl?.setState({ dt, mode: 'outside', walkProgress: 0, steerAngle: 0 });
+    for (const es of splitExtras) es.girl?.setState({ dt, mode: 'outside', walkProgress: 0, steerAngle: 0 });
     for (const ai of aiRacers) ai.updateGirl?.({ dt, mode: 'outside', walkProgress: 0 });
 
     sunLight.position.set(p.x + 45, p.y + 70, p.z + 35);
     sunLight.target.position.copy(p);
     skyDome.position.copy(camera.position);
+    renderer.setScissorTest(false);
     renderer.render(scene, camera);
     return;
+  }
+
+  if (menuPad.pause) {
+    if (state === 'racing' || state === 'countdown') {
+      pauseGame();
+    } else if (state === 'paused') {
+      resumeGame();
+    }
+  } else if (state === 'paused' && menuPad.confirm) {
+    resumeGame();
+  }
+
+  if (isSplitRace) {
+    if (state === 'countdown') {
+      stepSplitCountdown(dt, now);
+      return;
+    }
+    if (state === 'racing') {
+      stepSplitRacing(dt, now);
+      return;
+    }
+    if (state === 'finished') {
+      stepSplitFinished(dt, now);
+      return;
+    }
+    renderSplitViewports();
+    return;
+  }
+
+  const p0Ctrl = gamepadManager.getSlotInput(0);
+  mergeGamepadIntoInput(input, p0Ctrl, _mergedCarInput);
+  if (p0Ctrl.camJustPressed && (state === 'racing' || state === 'countdown')) {
+    const modeName = cameraRig.cycleMode();
+    const isCockpit = cameraRig.modeIdx === 3;
+    playerCar?.setCockpitView?.(isCockpit);
+    playerGirl?.setCockpitHidden?.(isCockpit);
+    hud.showBanner(`CAMERA: ${modeName.toUpperCase()}`, 1.4);
+  }
+  if (state === 'racing') {
+    if (p0Ctrl.interactJustPressed && playerGirl?.isOnFoot?.()) tryEnterCarFromFoot();
+    if (p0Ctrl.weaponJustPressed) beginWeaponAim();
+    if (p0Ctrl.weaponJustReleased) releaseWeaponAimAndFire();
+    if (p0Ctrl.aimCycleJustPressed && aimHoldActive) {
+      aimPointerMoved = false;
+      aimCycleOffset++;
+    }
+    if (p0Ctrl.respawnJustPressed && !playerGirl?.isEjected?.()) {
+      respawnPhysicsOnTrack(playerPhysics, hintIndex, cameraRig);
+      hud.showBanner('RESET TO TRACK', 1.2);
+    }
+    cameraRig.addControllerLook(p0Ctrl.lookX, p0Ctrl.lookY, dt);
   }
 
   if (state === 'countdown') {
@@ -2327,8 +4279,8 @@ function animate(now) {
     }
 
     // Rev engine & steer front wheels on the grid before lights out
-    const revRpm = input.throttle || input.boost ? 6200 + Math.sin(now * 0.03) * 450 : 1150;
-    const gridSteer = ((input.left ? 1 : 0) - (input.right ? 1 : 0)) * 0.56;
+    const revRpm = _mergedCarInput.throttle || _mergedCarInput.boost ? 6200 + Math.sin(now * 0.03) * 450 : 1150;
+    const gridSteer = (_mergedCarInput.steer || 0) * 0.56;
     playerPhysics.steerAngle = THREE.MathUtils.lerp(playerPhysics.steerAngle, gridSteer, 1 - Math.exp(-16 * dt));
     playerCar.updateVisuals({
       dt,
@@ -2336,10 +4288,10 @@ function animate(now) {
       steerAngle: playerPhysics.steerAngle,
       pitch: 0,
       roll: 0,
-      braking: input.brake || input.handbrake,
-      continuousFlame: input.boost ? 0.9 : input.throttle ? 0.45 : 0
+      braking: _mergedCarInput.brake || _mergedCarInput.handbrake,
+      continuousFlame: _mergedCarInput.boost ? 0.9 : _mergedCarInput.throttle ? 0.45 : 0
     });
-    audio.update({ rpm: revRpm, throttle: input.throttle || input.boost, boost: input.boost, slip: 0, curbRumble: 0, wallImpact: 0 });
+    audio.update({ rpm: revRpm, throttle: _mergedCarInput.throttle || _mergedCarInput.boost, boost: _mergedCarInput.boost, slip: 0, curbRumble: 0, wallImpact: 0 });
     const walkProgress = THREE.MathUtils.clamp(countdownTimer / 2.25, 0, 1);
     playerGirl?.setState({ dt, mode: 'boarding', walkProgress, steerAngle: playerPhysics.steerAngle });
     for (const ai of aiRacers) {
@@ -2347,13 +4299,21 @@ function animate(now) {
       ai.updateGirl?.({ dt, mode: 'boarding', walkProgress });
     }
 
+    _rosterAccum += dt;
+    let cdRoster = _rosterScratch;
+    if (_rosterAccum >= 0.10 || _rosterScratch.length === 0) {
+      _rosterAccum = 0;
+      cdRoster = buildRosterSnapshot();
+      updatePlayerNameTagVisual();
+    }
+
     hud.update({
       dt,
       speedKmh: 0,
       gear: 1,
       rpm: revRpm,
-      throttle: input.throttle,
-      brake: input.brake,
+      throttle: _mergedCarInput.throttleAmount || _mergedCarInput.throttle,
+      brake: _mergedCarInput.brakeAmount || _mergedCarInput.brake,
       surface: SURFACE.ROAD,
       lap: 1,
       totalLaps: config.totalLaps,
@@ -2368,23 +4328,28 @@ function animate(now) {
       aiCars: aiRacers,
       fps: currentFps,
       pingMs: isMultiplayerRace ? socketClient.rttMs : null,
-      roster: buildRosterSnapshot(),
-      weapon: weapons.equipped,
-      kills: weapons.kills,
+      roster: config.mode === 'race' || isMultiplayerRace ? cdRoster : null,
+      weapon: weapons.getLocalWeapon(),
+      kills: weapons.getLocalKills(),
       lootboxes: weapons.lootboxes
     });
-    updatePlayerNameTagVisual();
     cameraRig.update({ dt, carPos: playerPhysics.position, yaw: playerPhysics.yaw, speedMs: 0, curbRumble: 0, wallImpact: 0 });
   } else if (state === 'racing') {
-    // Step AI / Remote Racers
+    // Step AI / Remote Racers (pass player car state so bots actively steer around & overtake blocked player!)
     const elapsedRaceMs = now - raceStartTime;
+    _playerAiBlocker.position = playerPhysics.position;
+    _playerAiBlocker.velocity = playerPhysics.velocity;
+    _playerAiBlocker.yaw = playerPhysics.yaw;
+    _playerAiBlocker.car = playerCar;
+    _playerAiBlocker.destroyed = Boolean(playerPhysics.ejectedTimer > 0 || (playerPhysics.damage || 0) >= 0.88);
+    _playerAiBlocker.frozen = (playerPhysics.frozenTimer || 0) > 0;
     for (const ai of aiRacers) {
-      ai.step(dt, true, config.totalLaps, elapsedRaceMs, aiRacers, particles, weapons);
+      ai.step(dt, true, config.totalLaps, elapsedRaceMs, aiRacers, particles, weapons, _playerAiBlocker);
     }
 
     // Step Player (isolate car controls from on-foot sprinting/jumping/walking)
     const driverInCar = !playerGirl?.isEjected?.();
-    const carDriveInput = driverInCar ? input : _idleCarInput;
+    const carDriveInput = driverInCar ? _mergedCarInput : _idleCarInput;
     const telem = playerPhysics.step(dt, carDriveInput, aiRacers);
     lastTelem = telem;
     if (telem.justCrashedBlast) {
@@ -2535,17 +4500,17 @@ function animate(now) {
       } else if (telem.gear < prevGear && telem.rpm > 4500) {
         playerCar.triggerBackfire(0.22);
         audio.playExhaustPop(0.8);
-      } else if (prevThrottle && !input.throttle && telem.rpm > 5200) {
+      } else if (prevThrottle && !_mergedCarInput.throttle && telem.rpm > 5200) {
         playerCar.triggerBackfire(0.24);
         audio.playExhaustPop(0.75);
         audio.playTurboBlowOff();
       }
     }
     prevGear = telem.gear;
-    prevThrottle = driverInCar && input.throttle;
+    prevThrottle = driverInCar && _mergedCarInput.throttle;
 
-    const redlineFlame = driverInCar && input.throttle && telem.rpm > 6100 ? THREE.MathUtils.clamp((telem.rpm - 6000) / 1400, 0.25, 0.65) : 0;
-    const continuousFlame = driverInCar && input.boost ? 0.98 : redlineFlame;
+    const redlineFlame = driverInCar && _mergedCarInput.throttle && telem.rpm > 6100 ? THREE.MathUtils.clamp((telem.rpm - 6000) / 1400, 0.25, 0.65) : 0;
+    const continuousFlame = driverInCar && _mergedCarInput.boost ? 0.98 : redlineFlame;
 
     playerCar.root.position.copy(playerPhysics.position);
     playerCar.root.rotation.set(0, playerPhysics.yaw, 0);
@@ -2558,7 +4523,7 @@ function animate(now) {
       flipPitch: telem.flipPitch,
       flipRoll: telem.flipRoll,
       airHeight: telem.airHeight,
-      braking: driverInCar && (playerPhysics.braking || input.brake || input.handbrake),
+      braking: driverInCar && (playerPhysics.braking || _mergedCarInput.brake || _mergedCarInput.handbrake),
       continuousFlame
     });
     const longAccel = THREE.MathUtils.clamp((telem.signedSpeedMs - prevSignedSpeed) / Math.max(0.005, dt), -22, 22);
@@ -2566,12 +4531,12 @@ function animate(now) {
     const lateralG = THREE.MathUtils.clamp(playerPhysics.angularVel * telem.speedMs, -22, 22);
 
     const isFoot = Boolean(playerGirl?.isOnFoot?.());
-    _footInput.forward = isFoot && input.throttle;
-    _footInput.back = isFoot && input.brake;
-    _footInput.left = isFoot && input.left;
-    _footInput.right = isFoot && input.right;
-    _footInput.sprint = isFoot && input.boost;
-    _footInput.jump = isFoot && input.handbrake;
+    _footInput.forward = isFoot && (input.throttle || p0Ctrl.footForward);
+    _footInput.back = isFoot && (input.brake || p0Ctrl.footBack);
+    _footInput.left = isFoot && (input.left || p0Ctrl.footLeft);
+    _footInput.right = isFoot && (input.right || p0Ctrl.footRight);
+    _footInput.sprint = isFoot && (input.boost || p0Ctrl.footSprint);
+    _footInput.jump = isFoot && (input.handbrake || p0Ctrl.footJump);
 
     playerGirl?.setState({
       dt,
@@ -2640,18 +4605,16 @@ function animate(now) {
       playerCar.setDamage?.(0);
       hud.showBanner('BACK IN CAR! DRIVE ON!', 1.4);
     }
+    // Stagger seated AI driver rig updates across frames (one per frame) so CPU frame pacing stays uniform
     _aiGirlFrame = (_aiGirlFrame + 1) % 3;
-    _aiGirlAccumDt += dt;
-    const stepSeatedAiGirls = _aiGirlFrame === 0;
-    const seatedAiDt = _aiGirlAccumDt;
-    if (stepSeatedAiGirls) _aiGirlAccumDt = 0;
     for (let i = 0; i < aiRacers.length; i++) {
       const ai = aiRacers[i];
       if (!ai.updateGirl) continue;
-      if (ai.destroyed || ai.girl?.isEjected?.() || ai.onFootState) {
-        ai.updateGirl({ dt, mode: 'seated', walkProgress: 1 });
-      } else if (stepSeatedAiGirls) {
-        ai.updateGirl({ dt: seatedAiDt, mode: 'seated', walkProgress: 1 });
+      ai._girlAccumDt = (ai._girlAccumDt || 0) + dt;
+      if (ai.destroyed || ai.girl?.isEjected?.() || ai.onFootState || (i % 3) === _aiGirlFrame) {
+        const stepDt = Math.min(0.08, ai._girlAccumDt);
+        ai._girlAccumDt = 0;
+        ai.updateGirl({ dt: stepDt, mode: 'seated', walkProgress: 1 });
       }
     }
 
@@ -2668,7 +4631,7 @@ function animate(now) {
       });
     } else if (telem.airHeight < 0.15) {
       const wantDust = telem.surface === SURFACE.OFFTRACK && telem.speedMs > 3.5;
-      const wantDriftSmoke = (telem.slip > 0.16 || input.handbrake) && telem.speedMs > 5.0;
+      const wantDriftSmoke = (telem.slip > 0.16 || _mergedCarInput.handbrake) && telem.speedMs > 5.0;
       if (wantDust || wantDriftSmoke) {
         playerCar.getTireContactPositions(_rearTireContacts, true);
         _tireFxAccum += dt;
@@ -2711,19 +4674,11 @@ function animate(now) {
 
               // Fine pebble grit kicked strictly backward behind the tire (no hovering blocks)
               if (telem.speedMs > 9.0 && Math.random() < 0.22 + spdFrac * 0.24) {
-                particles.spawnDebris?.(contact, 1, 1.45, [0x7a6544, 0x917a55, 0x5c4c33], {
-                  scaleMin: 0.09,
-                  scaleMax: 0.17,
-                  upMin: 1.4,
-                  upMax: 3.1 + spdFrac * 1.4,
-                  yOffset: 0.03,
-                  yJitter: 0.05,
-                  posJitter: 0.16,
-                  groundY: contact.y + 0.02,
-                  baseVelX: fx * (kickBack * 1.15) + rx * (sideSpray * 0.35),
-                  baseVelZ: fz * (kickBack * 1.15) + rz * (sideSpray * 0.35),
-                  radialSpread: false
-                });
+                _gravelOptions.upMax = 3.1 + spdFrac * 1.4;
+                _gravelOptions.groundY = contact.y + 0.02;
+                _gravelOptions.baseVelX = fx * (kickBack * 1.15) + rx * (sideSpray * 0.35);
+                _gravelOptions.baseVelZ = fz * (kickBack * 1.15) + rz * (sideSpray * 0.35);
+                particles.spawnDebris?.(contact, 1, 1.45, _gravelColors, _gravelOptions);
               }
             }
           } else {
@@ -2748,16 +4703,40 @@ function animate(now) {
     } else {
       particles.breakSkidStroke();
     }
+    if (aimHoldActive) {
+      const curWeapon = weapons.getLocalWeapon();
+      if (playerGirl?.isOnFoot?.() || !curWeapon || curWeapon.ammo <= 0 || weapons._isRacerDowned?.(playerPhysics)) {
+        resetWeaponAim();
+      } else {
+        const aimResult = weapons.updateAim({
+          active: true,
+          dt,
+          playerCar,
+          playerPhysics,
+          aiCars: aiRacers,
+          camera,
+          aimNdcX,
+          aimNdcY,
+          pointerMoved: aimPointerMoved,
+          cycleOffset: aimCycleOffset
+        });
+        hud.setAimState?.(aimResult);
+      }
+    }
     if (pendingWeaponFire) {
       pendingWeaponFire = false;
       const fired = weapons.firePlayerWeapon({
         playerCar,
         playerPhysics,
         aiCars: aiRacers,
+        lockedTargetId: pendingWeaponTargetId,
+        aimDir: hasPendingWeaponAimDir ? pendingWeaponAimDir : null,
         onHitBanner: (msg, dur) => hud.showBanner(msg, dur)
       });
+      pendingWeaponTargetId = null;
+      hasPendingWeaponAimDir = false;
       if (fired) {
-        cameraRig.shake = Math.max(cameraRig.shake, 0.22);
+        cameraRig.shake = Math.max(cameraRig.shake, 0.05);
       }
     }
     weapons.update({
@@ -2767,16 +4746,17 @@ function animate(now) {
       aiCars: aiRacers,
       track,
       trackProgress,
+      playerFinished: false,
       onPickupBanner: (msg, dur) => hud.showBanner(msg, dur),
       onHitBanner: (msg, dur) => {
         hud.showBanner(msg, dur);
-        cameraRig.shake = Math.max(cameraRig.shake, 0.42);
+        cameraRig.shake = Math.max(cameraRig.shake, 0.09);
       },
       onExplosion: (pos, strength = 1.0) => {
         const dist = pos.distanceTo(playerPhysics.position);
         if (dist < 28) {
           const prox = 1 - dist / 28;
-          cameraRig.shake = Math.max(cameraRig.shake, prox * 0.58 * strength);
+          cameraRig.shake = Math.max(cameraRig.shake, prox * 0.14 * strength);
         }
       }
     });
@@ -2849,13 +4829,14 @@ function animate(now) {
 
     audio.update({
       rpm: telem.rpm,
-      throttle: driverInCar && input.throttle,
-      boost: driverInCar && input.boost,
+      throttle: driverInCar && _mergedCarInput.throttle,
+      boost: driverInCar && _mergedCarInput.boost,
       slip: telem.slip,
       curbRumble: telem.curbRumble,
       wallImpact: telem.wallImpact
     });
 
+    const needHumanCam = cameraRig.modeIdx === 3 || Boolean(playerGirl?.isEjected?.());
     cameraRig.update({
       dt,
       carPos: playerPhysics.position,
@@ -2867,16 +4848,24 @@ function animate(now) {
       curbRumble: telem.curbRumble,
       wallImpact: telem.wallImpact,
       resolveCameraPos: track?.resolveCameraPos,
-      humanCam: playerGirl?.getHumanCameraRig?.()
+      humanCam: needHumanCam ? playerGirl?.getHumanCameraRig?.() : null
     });
+
+    _rosterAccum += dt;
+    let liveRoster = _rosterScratch;
+    if (_rosterAccum >= 0.10 || _rosterScratch.length === 0) {
+      _rosterAccum = 0;
+      liveRoster = buildRosterSnapshot();
+      updatePlayerNameTagVisual();
+    }
 
     hud.update({
       dt,
       speedKmh: telem.speedKmh,
       gear: telem.gear,
       rpm: telem.rpm,
-      throttle: driverInCar && input.throttle,
-      brake: driverInCar && input.brake,
+      throttle: driverInCar ? (_mergedCarInput.throttleAmount || _mergedCarInput.throttle) : 0,
+      brake: driverInCar ? (_mergedCarInput.brakeAmount || _mergedCarInput.brake) : 0,
       surface: telem.surface,
       lap,
       totalLaps: config.totalLaps,
@@ -2891,22 +4880,23 @@ function animate(now) {
       aiCars: aiRacers,
       fps: currentFps,
       pingMs: isMultiplayerRace ? socketClient.rttMs : null,
-      roster: buildRosterSnapshot(),
-      weapon: weapons.equipped,
-      kills: weapons.kills,
+      roster: config.mode === 'race' || isMultiplayerRace ? liveRoster : null,
+      weapon: weapons.getLocalWeapon(),
+      kills: weapons.getLocalKills(),
       lootboxes: weapons.lootboxes
     });
-    updatePlayerNameTagVisual();
 
     if (isMultiplayerRace && socketClient.isConnected) {
       mpStateSendAccum += dt;
-      if (mpStateSendAccum >= 0.04) {
+      const isIdle = !isFoot && telem.speedMs < 0.25 && !_mergedCarInput.throttle && !_mergedCarInput.brake && !_mergedCarInput.boost;
+      const sendInterval = isIdle ? 0.16 : 0.045;
+      if (mpStateSendAccum >= sendInterval) {
         mpStateSendAccum = 0;
         sendLocalPlayerStateSnapshot();
       }
       if (socketClient.isHost) {
         mpBotSendAccum += dt;
-        if (mpBotSendAccum >= 0.05) {
+        if (mpBotSendAccum >= 0.055) {
           mpBotSendAccum = 0;
           sendHostBotStatesSnapshot();
         }
@@ -2931,22 +4921,28 @@ function animate(now) {
       aiCars: aiRacers,
       track,
       trackProgress,
+      playerFinished: true,
       onPickupBanner: (msg, dur) => hud.showBanner(msg, dur),
       onHitBanner: (msg, dur) => {
         hud.showBanner(msg, dur);
-        cameraRig.shake = Math.max(cameraRig.shake, 0.42);
+        cameraRig.shake = Math.max(cameraRig.shake, 0.08);
       },
       onExplosion: (pos, strength = 1.0) => {
         const dist = pos.distanceTo(playerPhysics.position);
         if (dist < 28) {
           const prox = 1 - dist / 28;
-          cameraRig.shake = Math.max(cameraRig.shake, prox * 0.58 * strength);
+          cameraRig.shake = Math.max(cameraRig.shake, prox * 0.12 * strength);
         }
       }
     });
     particles.update(dt);
 
-    // Continue parking AI & player cleanly past the finish line without running extra laps
+    // Keep finished car completely immune to damage or freeze post-finish
+    playerPhysics.damage = 0;
+    playerPhysics.damageCooldown = 999;
+    playerPhysics.frozenTimer = 0;
+
+    // Continue parking AI & player cleanly past the finish line without stacking or running extra laps
     const elapsedRaceMs = now - raceStartTime;
     for (const ai of aiRacers) {
       ai.step(dt, true, config.totalLaps, elapsedRaceMs, aiRacers);
@@ -2958,6 +4954,7 @@ function animate(now) {
       const dz = playerFinishParkPos.z - playerPhysics.position.z;
       const dist = Math.hypot(dx, dz);
       const speedMs = Math.hypot(playerPhysics.velocity.x, playerPhysics.velocity.z);
+      let curSpd = 0;
       if (dist > 1.2) {
         const desiredYaw = Math.atan2(dx, dz);
         let yawDiff = desiredYaw - playerPhysics.yaw;
@@ -2966,20 +4963,22 @@ function animate(now) {
         playerPhysics.yaw += THREE.MathUtils.clamp(yawDiff * 4.5 * dt, -2.5 * dt, 2.5 * dt);
         playerPhysics.steerAngle = THREE.MathUtils.clamp(yawDiff, -0.4, 0.4);
         const parkSpd = Math.min(18, dist * 1.4);
-        const curSpd = THREE.MathUtils.lerp(speedMs, parkSpd, 1 - Math.exp(-5 * dt));
+        curSpd = THREE.MathUtils.lerp(speedMs, parkSpd, 1 - Math.exp(-5 * dt));
         playerPhysics.position.x += Math.sin(playerPhysics.yaw) * curSpd * dt;
         playerPhysics.position.z += Math.cos(playerPhysics.yaw) * curSpd * dt;
         playerPhysics.velocity.set(Math.sin(playerPhysics.yaw) * curSpd, 0, Math.cos(playerPhysics.yaw) * curSpd);
         const pProj = trackProgress.project(playerPhysics.position, hintIndex);
         const g = track.sampleGround(playerPhysics.position.x, pProj.roadRefY + 3, playerPhysics.position.z);
         if (g && g.y >= pProj.roadRefY - 3) playerPhysics.position.y = g.y;
-        playerCar.root.position.copy(playerPhysics.position);
-        playerCar.root.rotation.set(0, playerPhysics.yaw, 0);
-        playerCar.updateVisuals({ dt, speed: curSpd, steerAngle: playerPhysics.steerAngle, pitch: 0, roll: 0, braking: true });
       } else {
         playerPhysics.velocity.set(0, 0, 0);
-        playerCar.updateVisuals({ dt, speed: 0, steerAngle: 0, pitch: 0, roll: 0, braking: true });
+        playerPhysics.steerAngle = 0;
       }
+      // Always keep solid OBB car-to-car separation against remote players and AI bots after finish
+      playerPhysics.separateFromCars?.(aiRacers);
+      playerCar.root.position.copy(playerPhysics.position);
+      playerCar.root.rotation.set(0, playerPhysics.yaw, 0);
+      playerCar.updateVisuals({ dt, speed: curSpd, steerAngle: playerPhysics.steerAngle, pitch: 0, roll: 0, braking: true });
 
       if (finishElapsed > 0.9) {
         cameraRig.updateVictoryOrbit(dt, playerPhysics.position, playerPhysics.yaw, finishElapsed - 0.9);
@@ -2998,6 +4997,13 @@ function animate(now) {
         });
       }
       const spdMs = Math.hypot(playerPhysics.velocity.x, playerPhysics.velocity.z);
+      _rosterAccum += dt;
+      let finRoster = _rosterScratch;
+      if (_rosterAccum >= 0.12 || _rosterScratch.length === 0) {
+        _rosterAccum = 0;
+        finRoster = buildRosterSnapshot();
+        updatePlayerNameTagVisual();
+      }
       hud.update({
         dt,
         speedKmh: Math.round(spdMs * 3.6),
@@ -3019,12 +5025,11 @@ function animate(now) {
         aiCars: aiRacers,
         fps: currentFps,
         pingMs: isMultiplayerRace ? socketClient.rttMs : null,
-        roster: buildRosterSnapshot(),
+        roster: finRoster,
         weapon: null,
-        kills: weapons.kills,
+        kills: weapons.getLocalKills(),
         lootboxes: []
       });
-      updatePlayerNameTagVisual();
     }
 
     if (isMultiplayerRace && socketClient.isConnected) {
@@ -3038,7 +5043,7 @@ function animate(now) {
   }
 
   // Keep sun shadow frustum & sky dome centered on player
-  if (playerPhysics) {
+  if (playerPhysics && sunLight.castShadow) {
     const p = playerPhysics.position;
     sunLight.position.set(p.x + 55, p.y + 85, p.z + 40);
     sunLight.target.position.copy(p);

@@ -231,7 +231,7 @@ export const CAR_CATALOG = [
     },
     paintMat: null,
     glassMats: [],
-    cockpit: { x: 0.16, y: 0.98, z: -0.32, lookHeight: 0.91 },
+    cockpit: { x: 0.0, y: 1.12, z: 0.58, lookHeight: 1.03 },
     seat: { x: 0.35, y: 1.16, z: -0.32 },
     hideAlwaysMats: [],
     hideAiMats: [],

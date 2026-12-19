@@ -102,7 +102,7 @@ export const CITY_SPEEDWAY_MAP = createStandardMapConfig({
   points: rotateLoopPoints(EXTRACTED_TRACK_PATHS.map_slsg.pts, 12),
   hasGantryLights: false,
   autoBoundaryWalls: true,
-  boundarySourceMats: ['slsg_06', 'slsg_04', 'slsg_toutie', 'slsg_03', 'slsg_02', 'slsg_07', 'road_slsg_03'],
+  boundarySourceMats: ['slsg_06', 'slsg_04', 'slsg_toutie', 'slsg_02'],
   buildBoundaryWalls(boundaryEntries, trackProgress) {
     const fenceEntries = boundaryEntries.filter(
       (e) => e.matName && (e.matName.includes('slsg_06') || e.matName.includes('slsg_04') || e.matName.includes('slsg_toutie'))
@@ -113,9 +113,9 @@ export const CITY_SPEEDWAY_MAP = createStandardMapConfig({
     const fenceGeo = buildSolidFenceWalls(fenceEntries, trackProgress);
     return buildCombinedBarrierWalls(terrainEntries, trackProgress, {
       ribbonGeo: fenceGeo,
-      minDy: 0.35,
-      maxNormalY: 0.45,
-      minCenterDist: 5.2,
+      minDy: 0.65,
+      maxNormalY: 0.35,
+      minCenterDist: 6.5,
       maxYDiff: 4.0
     });
   },

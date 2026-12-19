@@ -74,6 +74,10 @@ export class TrackProgress {
       tangent: new THREE.Vector3(),
       index: 0
     }));
+    this._cornerResult = { nearTurn: 0, peakTurn: 0, turnSign: 0 };
+    this._cTan0 = new THREE.Vector3();
+    this._cTanA = new THREE.Vector3();
+    this._cTanB = new THREE.Vector3();
   }
 
   /**
@@ -229,5 +233,42 @@ export class TrackProgress {
       if (this.curvatures[idx] > maxCurv) maxCurv = this.curvatures[idx];
     }
     return maxCurv;
+  }
+
+  /**
+   * True distance-normalized sample ahead by meters along track centerline (zero heap alloc).
+   */
+  sampleAhead(progress, metersAhead = 10) {
+    const stepS = metersAhead / Math.max(1, this.totalLength);
+    return this.sampleAtProgress(progress + stepS);
+  }
+
+  /**
+   * Measures upcoming corner angle in physical meters so tight turns & hairpins work uniformly across all tracks.
+   */
+  getCornerMetrics(progress) {
+    const invLen = 1 / Math.max(1, this.totalLength);
+    const s0 = this.sampleAtProgress(progress);
+    this._cTan0.copy(s0.tangent);
+
+    const s7 = this.sampleAtProgress(progress + 7 * invLen);
+    this._cTanA.copy(s7.tangent);
+    const s16 = this.sampleAtProgress(progress + 16 * invLen);
+    this._cTanB.copy(s16.tangent);
+    const nearTurn = Math.acos(THREE.MathUtils.clamp(this._cTan0.dot(this._cTanB), -1, 1));
+    const chord1 = Math.acos(THREE.MathUtils.clamp(this._cTanA.dot(this._cTanB), -1, 1));
+
+    const s26 = this.sampleAtProgress(progress + 26 * invLen);
+    const chord2 = Math.acos(THREE.MathUtils.clamp(this._cTanB.dot(s26.tangent), -1, 1));
+    const s36 = this.sampleAtProgress(progress + 36 * invLen);
+    const chord3 = Math.acos(THREE.MathUtils.clamp(s26.tangent.dot(s36.tangent), -1, 1));
+
+    // Positive cross Y => turning toward +X (left of +Z); negative => turning toward -X
+    const crossY = this._cTan0.z * this._cTanB.x - this._cTan0.x * this._cTanB.z;
+    const out = this._cornerResult;
+    out.nearTurn = Math.max(nearTurn, chord1 * 1.15);
+    out.peakTurn = Math.max(nearTurn, chord1 * 1.25, chord2 * 1.20, chord3 * 0.95);
+    out.turnSign = Math.abs(crossY) > 0.04 ? (crossY > 0 ? 1 : -1) : 0;
+    return out;
   }
 }

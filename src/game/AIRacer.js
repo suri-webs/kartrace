@@ -39,11 +39,19 @@ export class AIRacer {
       trackProgress,
       gearbox: 'auto',
       paceScale: paceFactor,
-      carProfile: getCarMeta(carId).physics
+      carProfile: getCarMeta(carId).physics,
+      isAI: true
     });
     this.physics.setCarDimensions(this.car.halfW, this.car.halfL);
     this._right = new THREE.Vector3();
+    this._blkRight = new THREE.Vector3();
     this._peerList = [];
+    this._whiskerOrigin = new THREE.Vector3();
+    this._whiskerDir = new THREE.Vector3();
+    this._recPos = new THREE.Vector3();
+    this._whiskerTick = Number(gridSlot) || 0;
+    this._cachedDistWL = Infinity;
+    this._cachedDistWR = Infinity;
 
     this.lap = 1;
     this.crossedStartLine = false;
@@ -57,6 +65,12 @@ export class AIRacer {
     this.finishTimeMs = 0;
     this.stuckTimer = 0;
     this.smoothAiSteer = 0;
+    this.avoidLatTarget = null;
+    this.avoidSide = 1;
+    this.avoidHoldTimer = 0;
+    this.reverseAvoidTimer = 0;
+    this.reverseAvoidCooldown = 0;
+    this.reverseAvoidSide = 1;
     this.prevSignedSpeed = 0;
     this.prevGear = 1;
     this.prevDamage = 0;
@@ -165,6 +179,12 @@ export class AIRacer {
     this.finishTimeMs = 0;
     this.stuckTimer = 0;
     this.smoothAiSteer = 0;
+    this.avoidLatTarget = null;
+    this.avoidSide = 1;
+    this.avoidHoldTimer = 0;
+    this.reverseAvoidTimer = 0;
+    this.reverseAvoidCooldown = 0;
+    this.reverseAvoidSide = 1;
     this.prevSignedSpeed = 0;
     this.prevGear = 1;
     this.prevDamage = 0;
@@ -276,7 +296,7 @@ export class AIRacer {
     return this._peerList;
   }
 
-  step(dt, raceStarted, totalLaps = 3, raceTimeMs = 0, allBots = null, particles = null, weapons = null) {
+  step(dt, raceStarted, totalLaps = 3, raceTimeMs = 0, allBots = null, particles = null, weapons = null, playerBlocker = null) {
     this._lastStepParticles = particles;
     this._lastStepWeapons = weapons;
     if (!raceStarted) {
@@ -459,13 +479,24 @@ export class AIRacer {
       return;
     }
 
-    // Finished all laps: drive using full CarPhysics to dedicated parking spot & stop cleanly
+    // Finished all laps: drive using full CarPhysics to dedicated parking spot & stop cleanly (damage-free)
     if (this.finished) {
+      this.frozen = false;
+      this.destroyed = false;
+      this.physics.damage = 0;
+      this.physics.damageCooldown = 999;
+      this.physics.frozenTimer = 0;
+      this.physics.ejectedTimer = 0;
+      if (this.prevDamage !== 0) {
+        this.prevDamage = 0;
+        this.car?.setWrecked?.(false);
+        this.car?.setDamage?.(0);
+      }
       if (!this.parked) {
         const slotIdx = Number(this.gridSlot) || 0;
         const parkProg = this.trackProgress.isPointToPoint
-          ? Math.min(0.995, 0.97 + slotIdx * 0.006)
-          : 0.025 + slotIdx * 0.011;
+          ? Math.min(0.996, 0.962 + slotIdx * 0.008)
+          : 0.020 + slotIdx * 0.014;
         const { pos: parkPt, tangent } = this.trackProgress.sampleAtProgress(parkProg);
         this._right.set(-tangent.z, 0, tangent.x);
         const sideOffset = slotIdx % 2 === 0 ? -3.4 : 3.4;
@@ -481,6 +512,7 @@ export class AIRacer {
           this.physics.angularVel = 0;
           this.physics.steerAngle = 0;
           this.parked = true;
+          this.physics.separateFromCars?.(peerBots);
           this.syncVisual(dt, true);
           return;
         }
@@ -498,6 +530,11 @@ export class AIRacer {
           brakeAmount: fwdSpd > targetSpd + 1.5 ? 0.8 : 0
         };
         this.physics.step(dt, input, peerBots);
+        this.physics.damage = 0;
+        this.physics.frozenTimer = 0;
+        this.physics.ejectedTimer = 0;
+      } else {
+        this.physics.separateFromCars?.(peerBots);
       }
       this.syncVisual(dt, !this.parked || this.physics.braking);
       return;
@@ -546,64 +583,275 @@ export class AIRacer {
     }
 
     const fwdSpd = this.speed;
+    const moveSpd = Math.hypot(this.physics.velocity.x, this.physics.velocity.z);
     const mapCfg = this.trackProgress?.mapConfig;
     const mapSpeedScale = mapCfg?.speedScale ?? 1.0;
-    const curv = this.trackProgress.getLookaheadCurvature(proj.index, 10);
 
-    const lookFloat = THREE.MathUtils.clamp(2.5 + Math.max(0, fwdSpd) * 0.16, 2.5, 11.5);
-    const lookBase = Math.floor(lookFloat);
-    const lookFrac = lookFloat - lookBase;
-    const count = this.trackProgress.count;
-    const idxA = this.trackProgress.isPointToPoint
-      ? Math.min(count - 1, proj.index + lookBase)
-      : (proj.index + lookBase) % count;
-    const idxB = this.trackProgress.isPointToPoint
-      ? Math.min(count - 1, idxA + 1)
-      : (idxA + 1) % count;
-    const ptA = this.trackProgress.points[idxA];
-    const ptB = this.trackProgress.points[idxB];
-    const tanA = this.trackProgress.tangents[idxA];
-    const tanB = this.trackProgress.tangents[idxB];
-    const targetX = ptA.x + (ptB.x - ptA.x) * lookFrac;
-    const targetZ = ptA.z + (ptB.z - ptA.z) * lookFrac;
-    const tx = tanA.x + (tanB.x - tanA.x) * lookFrac;
-    const tz = tanA.z + (tanB.z - tanA.z) * lookFrac;
+    // 1. Physical distance-based corner scan + dynamic lookahead (works cleanly on tight S-curves & hairpins)
+    const cMetrics = this.trackProgress.getCornerMetrics(proj.progress);
+    const nearTurn = cMetrics.nearTurn;
+    const peakTurn = cMetrics.peakTurn;
+    const effTurn = Math.max(nearTurn * 1.15, peakTurn * 0.96);
+
+    const lookDist = THREE.MathUtils.clamp(6.8 + Math.max(0, fwdSpd) * 0.40 - peakTurn * 4.6, 4.6, 18.5);
+    const aimSample = this.trackProgress.sampleAhead(proj.progress, lookDist);
+    const targetX = aimSample.pos.x;
+    const targetZ = aimSample.pos.z;
+    const tx = aimSample.tangent.x;
+    const tz = aimSample.tangent.z;
     const tLen = Math.hypot(tx, tz) || 1;
     this._right.set(-(tz / tLen), 0, tx / tLen);
 
-    const lanePull = this.laneOffset * (1 - Math.min(0.65, curv * 1.1));
-    const aimX = targetX + this._right.x * lanePull;
-    const aimZ = targetZ + this._right.z * lanePull;
+    const rawCorridor =
+      typeof mapCfg?.getMaxCorridorWidth === 'function'
+        ? mapCfg.getMaxCorridorWidth(proj.index, proj)
+        : (mapCfg?.maxCorridorWidth ?? 16);
+    const safeHalf = THREE.MathUtils.clamp(rawCorridor * 0.56, 3.8, 7.2);
+
+    // Subtle inside-apex corner hug on sharp turns while staying strictly clear of walls
+    const apexBias = peakTurn > 0.32 ? -cMetrics.turnSign * Math.min(1.55, (peakTurn - 0.28) * 1.30) : 0;
+    const baseLanePull = THREE.MathUtils.clamp(
+      this.laneOffset * (1 - Math.min(0.75, peakTurn * 1.1)) + apexBias,
+      -safeHalf,
+      safeHalf
+    );
+
+    const cornerDrop = effTurn > 0.14
+      ? Math.pow(THREE.MathUtils.clamp((effTurn - 0.14) / 1.30, 0, 1), 0.78) * 36.5
+      : 0;
+    const cornerSpeed = THREE.MathUtils.clamp(52 - cornerDrop, 12.0, 52) * this.paceFactor * mapSpeedScale;
+
+    // 2. Smart Overtake & Wall-Aware Bypass Brain (works on straightaways AND 180-degree hairpins!)
+    if (this.avoidHoldTimer > 0) this.avoidHoldTimer = Math.max(0, this.avoidHoldTimer - dt);
+    if (this.reverseAvoidCooldown > 0) this.reverseAvoidCooldown = Math.max(0, this.reverseAvoidCooldown - dt);
+
+    const fx = Math.sin(this.physics.yaw);
+    const fz = Math.cos(this.physics.yaw);
+    const rx = -fz;
+    const rz = fx;
+    const prx = -proj.tangent.z;
+    const prz = proj.tangent.x;
+    const selfCenterLat = (this.position.x - proj.point.x) * prx + (this.position.z - proj.point.z) * prz;
+    const selfHalfW = this.car?.halfW ?? 0.96;
+
+    let closestBlkD = Infinity;
+    let closestBlkLatRel = 0;
+    let closestBlk = null;
+    let closestBlkHalfSpan = 1.6;
+    const scanBlocker = (other) => {
+      if (!other || other === this || !other.position) return;
+      if (Math.abs(this.position.y - other.position.y) > 2.4) return;
+      const dx = other.position.x - this.position.x;
+      const dz = other.position.z - this.position.z;
+      const fwdD = dx * fx + dz * fz;
+      const trkD = dx * proj.tangent.x + dz * proj.tangent.z;
+      const aheadD = Math.max(fwdD, trkD);
+      if (aheadD <= 0.15 || aheadD >= 26.0) return;
+
+      // Account for rotated/sideways parked blockers (e.g. cars blocking diagonally across a corner)
+      const oYaw = other.yaw ?? other.physics?.yaw ?? 0;
+      const oW = other.car?.halfW ?? 0.96;
+      const oL = other.car?.halfL ?? 2.15;
+      const oFx = Math.sin(oYaw);
+      const oFz = Math.cos(oYaw);
+      const halfSpanRight = Math.abs(oFx * rx + oFz * rz) * oL + Math.abs(oFz * rx - oFx * rz) * oW;
+
+      const latRel = dx * rx + dz * rz;
+      if (Math.abs(latRel) >= halfSpanRight + selfHalfW + 1.35) return;
+
+      const otherSpd = other.velocity
+        ? Math.max(0, other.velocity.x * proj.tangent.x + other.velocity.z * proj.tangent.z)
+        : 0;
+      const isStoppedOrSlow = other.destroyed || other.frozen || otherSpd < cornerSpeed - 1.2 || otherSpd < 5.5 || aheadD < 11.0;
+      if (isStoppedOrSlow && aheadD < closestBlkD) {
+        closestBlkD = aheadD;
+        closestBlkLatRel = latRel;
+        closestBlk = other;
+        closestBlkHalfSpan = Math.max(1.25, halfSpanRight);
+      }
+    };
+
+    if (playerBlocker) scanBlocker(playerBlocker);
+    if (allBots) {
+      for (let i = 0; i < allBots.length; i++) scanBlocker(allBots[i]);
+    }
+
+    let aimX = targetX + this._right.x * baseLanePull;
+    let aimZ = targetZ + this._right.z * baseLanePull;
+    let bypassWorldX = aimX;
+    let bypassWorldZ = aimZ;
+    let hasBypassTarget = false;
+
+    if (closestBlk) {
+      // Project blocker onto track centerline AT the blocker's bend so hairpin turns resolve true road edges
+      const blkProj = this.trackProgress.project(closestBlk.position, this.hintIndex);
+      const brx = -blkProj.tangent.z;
+      const brz = blkProj.tangent.x;
+      this._blkRight.set(brx, 0, brz);
+
+      const blkLat = (closestBlk.position.x - blkProj.point.x) * brx + (closestBlk.position.z - blkProj.point.z) * brz;
+      const bYaw = closestBlk.yaw ?? closestBlk.physics?.yaw ?? 0;
+      const bW = closestBlk.car?.halfW ?? 0.96;
+      const bL = closestBlk.car?.halfL ?? 2.15;
+      const blkSpanTrack = Math.abs(Math.sin(bYaw) * brx + Math.cos(bYaw) * brz) * bL
+        + Math.abs(Math.cos(bYaw) * brx - Math.sin(bYaw) * brz) * bW;
+
+      let wallR = safeHalf + 1.4;
+      let wallL = safeHalf + 1.4;
+      if (this.track?.probeWall) {
+        this._whiskerOrigin.set(blkProj.point.x, blkProj.point.y + 0.55, blkProj.point.z);
+        this._whiskerDir.set(brx, 0, brz);
+        const hR = this.track.probeWall(this._whiskerOrigin, this._whiskerDir, 10.5);
+        if (hR) wallR = Math.max(2.2, hR.distance);
+        this._whiskerDir.set(-brx, 0, -brz);
+        const hL = this.track.probeWall(this._whiskerOrigin, this._whiskerDir, 10.5);
+        if (hL) wallL = Math.max(2.2, hL.distance);
+      }
+
+      const margin = selfHalfW + 0.95;
+      const gapR = (wallR - margin) - (blkLat + blkSpanTrack);
+      const gapL = (blkLat - blkSpanTrack) - (-wallL + margin);
+
+      // Keep previous passing side sticky while still clearable so bot commits cleanly around obstacles
+      let side = this.avoidHoldTimer > 0 ? this.avoidSide : (gapR >= gapL ? 1 : -1);
+      if (side > 0 && gapR < 0.7 && gapL > gapR + 0.5) side = -1;
+      else if (side < 0 && gapL < 0.7 && gapR > gapL + 0.5) side = 1;
+
+      const passClear = Math.max(2.9, blkSpanTrack + selfHalfW + 1.05);
+      const chosenLat = side > 0
+        ? Math.min(wallR - margin, blkLat + passClear)
+        : Math.max(-wallL + margin, blkLat - passClear);
+
+      this.avoidSide = side;
+      this.avoidLatTarget = chosenLat;
+      this.avoidHoldTimer = 1.35;
+
+      // World-space bypass waypoint beside & just past the parked car (prevents hairpin apex-cutting through blocker!)
+      const forwardLead = closestBlkD < 5.5 ? 2.4 : 4.0;
+      bypassWorldX = blkProj.point.x + brx * chosenLat + blkProj.tangent.x * forwardLead;
+      bypassWorldZ = blkProj.point.z + brz * chosenLat + blkProj.tangent.z * forwardLead;
+      hasBypassTarget = true;
+
+      const bypassWeight = closestBlkD < 11.5 ? 1.0 : THREE.MathUtils.clamp((23.0 - closestBlkD) / 11.5, 0.35, 1.0);
+      aimX = THREE.MathUtils.lerp(aimX, bypassWorldX, bypassWeight);
+      aimZ = THREE.MathUtils.lerp(aimZ, bypassWorldZ, bypassWeight);
+
+      // Only trigger 3-point reverse if genuinely pinned right against the blocker at near-zero speed
+      const blockedDirectly = closestBlkD < 3.4 && Math.abs(closestBlkLatRel) < closestBlkHalfSpan + selfHalfW + 0.35;
+      if (blockedDirectly && fwdSpd < 1.8 && this.reverseAvoidCooldown <= 0) {
+        const gapToRightOfCar = (bypassWorldX - this.position.x) * rx + (bypassWorldZ - this.position.z) * rz;
+        this.reverseAvoidSide = gapToRightOfCar >= 0 ? 1 : -1;
+        this.reverseAvoidTimer = 0.82;
+        this.reverseAvoidCooldown = 1.65;
+      }
+    } else if (this.avoidHoldTimer > 0 && this.avoidLatTarget !== null) {
+      const fade = Math.min(1, this.avoidHoldTimer / 0.35);
+      const holdLane = THREE.MathUtils.lerp(baseLanePull, this.avoidLatTarget, fade);
+      aimX = targetX + this._right.x * holdLane;
+      aimZ = targetZ + this._right.z * holdLane;
+    } else {
+      this.avoidLatTarget = null;
+    }
 
     const desiredYaw = Math.atan2(aimX - this.position.x, aimZ - this.position.z);
     let yawDiff = desiredYaw - this.physics.yaw;
     while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
     while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
 
-    // Continuous smooth proportional steering + yaw damping prevents AI snaking left/right
-    const rawSteer = THREE.MathUtils.clamp((yawDiff - this.physics.angularVel * 0.20) / 0.56, -1, 1);
-    this.smoothAiSteer = THREE.MathUtils.lerp(this.smoothAiSteer || 0, rawSteer, 1 - Math.exp(-8.5 * dt));
-    const steer = this.smoothAiSteer;
+    // 3. Always-active 5-ray front wall-whisker shield keeps bots off barriers at any speed
+    let wallAvoidSteer = 0;
+    let centerWallClose = false;
+    if (this.track?.probeWall && fwdSpd >= -0.5) {
+      const probeLen = 5.2 + Math.min(5.4, Math.max(0, fwdSpd) * 0.22);
+      const wideLen = 3.6;
+      const centerLen = 4.2 + Math.min(3.0, Math.max(0, fwdSpd) * 0.14);
+      this._whiskerOrigin.set(this.position.x, this.position.y + 0.52, this.position.z);
 
-    // Calibrated corner speed matching player CarPhysics top speed (53.6 * speedScale * paceScale)
-    const cornerSpeed = THREE.MathUtils.clamp(51 - curv * 24, 18, 52) * this.paceFactor * mapSpeedScale;
-    const overspeed = fwdSpd - cornerSpeed;
+      const angL = this.physics.yaw + 0.38;
+      this._whiskerDir.set(Math.sin(angL), 0, Math.cos(angL));
+      const hitL = this.track.probeWall(this._whiskerOrigin, this._whiskerDir, probeLen);
 
+      const angR = this.physics.yaw - 0.38;
+      this._whiskerDir.set(Math.sin(angR), 0, Math.cos(angR));
+      const hitR = this.track.probeWall(this._whiskerOrigin, this._whiskerDir, probeLen);
+
+      this._whiskerTick = (this._whiskerTick + 1) & 1;
+      if (this._whiskerTick === 0) {
+        const angWL = this.physics.yaw + 0.88;
+        this._whiskerDir.set(Math.sin(angWL), 0, Math.cos(angWL));
+        const hitWL = this.track.probeWall(this._whiskerOrigin, this._whiskerDir, wideLen);
+        this._cachedDistWL = hitWL ? hitWL.distance : Infinity;
+
+        const angWR = this.physics.yaw - 0.88;
+        this._whiskerDir.set(Math.sin(angWR), 0, Math.cos(angWR));
+        const hitWR = this.track.probeWall(this._whiskerOrigin, this._whiskerDir, wideLen);
+        this._cachedDistWR = hitWR ? hitWR.distance : Infinity;
+      }
+
+      this._whiskerDir.set(fx, 0, fz);
+      const hitC = this.track.probeWall(this._whiskerOrigin, this._whiskerDir, centerLen);
+
+      if (hitL && hitL.distance < probeLen) wallAvoidSteer -= (1 - hitL.distance / probeLen) * 0.82;
+      if (hitR && hitR.distance < probeLen) wallAvoidSteer += (1 - hitR.distance / probeLen) * 0.82;
+      if (this._cachedDistWL < wideLen) wallAvoidSteer -= (1 - this._cachedDistWL / wideLen) * 0.55;
+      if (this._cachedDistWR < wideLen) wallAvoidSteer += (1 - this._cachedDistWR / wideLen) * 0.55;
+
+      if (hitC && hitC.distance < 3.4) {
+        centerWallClose = true;
+        const dLeftOpen = hitL ? hitL.distance : probeLen;
+        const dRightOpen = hitR ? hitR.distance : probeLen;
+        const awayDir = dLeftOpen >= dRightOpen ? 1 : -1; // +1 = steer Left, -1 = steer Right
+        wallAvoidSteer += awayDir * (1 - hitC.distance / 3.4) * 0.95;
+        if (hitC.distance < 2.35 && fwdSpd < 2.4 && this.reverseAvoidCooldown <= 0 && this.reverseAvoidTimer <= 0) {
+          this.reverseAvoidSide = awayDir >= 0 ? -1 : 1; // positive = want nose right, negative = want nose left
+          this.reverseAvoidTimer = 0.72;
+          this.reverseAvoidCooldown = 1.4;
+        }
+      }
+    }
+
+    const rawSteer = THREE.MathUtils.clamp((yawDiff - this.physics.angularVel * 0.14) / 0.38 + wallAvoidSteer, -1, 1);
+    const steerRate = Math.abs(yawDiff) > 0.25 || this.avoidHoldTimer > 0 || centerWallClose ? 16.5 : 10.5;
+    this.smoothAiSteer = THREE.MathUtils.lerp(this.smoothAiSteer || 0, rawSteer, 1 - Math.exp(-steerRate * dt));
+    let steer = this.smoothAiSteer;
+
+    const inBlockerCone = hasBypassTarget && closestBlkD < 5.0 && Math.abs(closestBlkLatRel) < closestBlkHalfSpan + selfHalfW + 0.35;
+    const targetCruiseSpd = inBlockerCone
+      ? Math.min(cornerSpeed, Math.max(16.5 * this.paceFactor * mapSpeedScale, cornerSpeed * 0.85))
+      : cornerSpeed;
+    const overspeed = fwdSpd - targetCruiseSpd;
     let throttleAmount = 0;
     let brakeAmount = 0;
-    let handbrake = false;
+    const handbrake = false;
 
-    if (Math.abs(yawDiff) > 2.15 && fwdSpd < 4.0) {
-      // Back out gently if spun around against a barrier
+    if (this.reverseAvoidTimer > 0) {
+      this.reverseAvoidTimer = Math.max(0, this.reverseAvoidTimer - dt);
+      if (this.reverseAvoidTimer > 0.36) {
+        // Reverse briefly with real-car steering to swing nose toward open passing lane
+        brakeAmount = 1.0;
+        throttleAmount = 0;
+        steer = this.reverseAvoidSide * 0.96;
+      } else {
+        // Drive briskly out into the clear lane around the blocker
+        throttleAmount = 1.0;
+        steer = THREE.MathUtils.clamp(yawDiff / 0.28, -1, 1);
+      }
+    } else if (Math.abs(yawDiff) > 1.85 && fwdSpd < 4.5) {
+      // Back out cleanly while pivoting hood toward target track heading
+      const wantNoseRight = yawDiff < 0 ? 1 : -1;
       brakeAmount = 1.0;
       throttleAmount = 0;
-    } else if (overspeed > 2.2) {
-      brakeAmount = THREE.MathUtils.clamp((overspeed - 2.2) / 7.5, 0.25, 1.0);
-      if (overspeed > 10 && curv > 0.72) handbrake = true;
-    } else if (fwdSpd < cornerSpeed) {
-      throttleAmount = THREE.MathUtils.clamp((cornerSpeed - fwdSpd) / 4.0 + 0.55, 0.4, 1.0);
-    } else {
+      steer = wantNoseRight * 0.92;
+    } else if (overspeed > 1.0 && !hasBypassTarget) {
+      brakeAmount = THREE.MathUtils.clamp((overspeed - 1.0) / 4.8, 0.24, 1.0);
+    } else if (overspeed > 3.5 && inBlockerCone) {
+      // Lift off slightly while steering around instead of slamming full brakes behind player
       throttleAmount = 0.25;
+      brakeAmount = 0.22;
+    } else if (fwdSpd < targetCruiseSpd) {
+      throttleAmount = THREE.MathUtils.clamp((targetCruiseSpd - fwdSpd) / 3.0 + 0.65, 0.55, 1.0);
+    } else {
+      throttleAmount = hasBypassTarget ? 0.82 : 0.28;
     }
 
     const telem = this.physics.step(
@@ -620,15 +868,29 @@ export class AIRacer {
 
     handleCommonTelem(telem);
 
-    // Recovery rescue only if pinned motionless against a barrier for > 2.0s
-    const moveSpd = Math.hypot(this.physics.velocity.x, this.physics.velocity.z);
-    if (moveSpd < 1.6 && Math.abs(this.physics.flipRoll) < 0.8) {
+    // Try reversing briefly if pinned before advancing laterally around roadblock
+    if (moveSpd < 1.5 && Math.abs(this.physics.flipRoll) < 0.8) {
       this.stuckTimer += dt;
-      if (this.stuckTimer > 2.0) {
+      if (this.stuckTimer > 0.95 && this.stuckTimer < 1.25 && this.reverseAvoidTimer <= 0) {
+        this.reverseAvoidSide = this.avoidLatTarget !== null
+          ? (this.avoidLatTarget >= selfCenterLat ? 1 : -1)
+          : (selfCenterLat >= 0 ? -1 : 1);
+        this.reverseAvoidTimer = 0.78;
+      } else if (this.stuckTimer > 2.55) {
         this.stuckTimer = 0;
+        this.reverseAvoidTimer = 0;
         const rProj = this.trackProgress.project(this.position, this.hintIndex);
         const recYaw = Math.atan2(rProj.tangent.x, rProj.tangent.z);
-        this.physics.resetToPose(rProj.point, recYaw);
+        const rRx = -rProj.tangent.z;
+        const rRz = rProj.tangent.x;
+        const escapeSide = this.avoidLatTarget !== null
+          ? (this.avoidLatTarget >= selfCenterLat ? 1 : -1)
+          : (selfCenterLat >= 0 ? -1 : 1);
+        const escapeLat = THREE.MathUtils.clamp(escapeSide * 3.4, -safeHalf + 0.8, safeHalf - 0.8);
+        const recPos = this._recPos.copy(rProj.point);
+        recPos.x += rRx * escapeLat + rProj.tangent.x * 2.5;
+        recPos.z += rRz * escapeLat + rProj.tangent.z * 2.5;
+        this.physics.resetToPose(recPos, recYaw);
         this.physics.velocity.set(Math.sin(recYaw) * 8, 0, Math.cos(recYaw) * 8);
       }
     } else {

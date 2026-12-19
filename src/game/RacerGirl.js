@@ -130,6 +130,76 @@ function getRecoloredGirlMaterial(carColorHex) {
   return mat;
 }
 
+function recolorHinataAtlas(tex) {
+  if (!tex?.image || typeof document === 'undefined') return tex;
+  const img = tex.image;
+  const w = img.width || 512;
+  const h = img.height || 512;
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext('2d');
+  if (!ctx) return tex;
+
+  ctx.drawImage(img, 0, 0, w, h);
+  const imgData = ctx.getImageData(0, 0, w, h);
+  const d = imgData.data;
+
+  const skinSrcR = 242;
+  const skinSrcG = 220;
+  const skinSrcB = 209;
+  const skinTgtR = 246;
+  const skinTgtG = 202;
+  const skinTgtB = 178;
+
+  for (let y = 0; y < h; y++) {
+    const inBikiniY = y >= Math.floor(h * 0.72) && y <= Math.floor(h * 0.82);
+    const inMouthY = y >= Math.floor(h * 0.72) && y <= Math.floor(h * 0.82);
+    for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4;
+      const r = d[i];
+      const g = d[i + 1];
+      const b = d[i + 2];
+
+      // 1) Bikini fabric swatch region (Object_0 top + Object_1 bottom -> U: 0.60..1.0, V: 0.72..0.82) -> Rich Red
+      if (inBikiniY && x >= Math.floor(w * 0.60) && b > g && (r + g + b) > 150) {
+        const lum = THREE.MathUtils.clamp((r * 0.30 + g * 0.45 + b * 0.25) / 168, 0.35, 1.15);
+        d[i] = Math.min(255, Math.round(218 * lum));
+        d[i + 1] = Math.min(255, Math.round(22 * lum));
+        d[i + 2] = Math.min(255, Math.round(34 * lum));
+        continue;
+      }
+
+      // Preserve crisp teeth/lip/tongue palette swatches cleanly
+      if (inMouthY && x >= Math.floor(w * 0.49) && x <= Math.floor(w * 0.59)) {
+        continue;
+      }
+
+      // 2) Chalky pale skin pixels (#f2dcd1 & anti-aliased skin edges) -> Warm living anime peach skin
+      if (r > 120 && r >= g + 5 && g >= b + 2) {
+        const warmth = (r - b) / Math.max(1, r);
+        const wBlend = THREE.MathUtils.clamp((warmth - 0.03) / 0.08, 0, 1);
+        const tr = (r / skinSrcR) * skinTgtR;
+        const tg = (g / skinSrcG) * skinTgtG;
+        const tb = (b / skinSrcB) * skinTgtB;
+        d[i] = Math.min(255, Math.round(r + (tr - r) * wBlend));
+        d[i + 1] = Math.min(255, Math.round(g + (tg - g) * wBlend));
+        d[i + 2] = Math.min(255, Math.round(b + (tb - b) * wBlend));
+      }
+    }
+  }
+
+  ctx.putImageData(imgData, 0, 0);
+  const out = new THREE.CanvasTexture(c);
+  out.colorSpace = THREE.SRGBColorSpace;
+  out.flipY = tex.flipY;
+  out.wrapS = tex.wrapS;
+  out.wrapT = tex.wrapT;
+  out.needsUpdate = true;
+  tex.dispose?.();
+  return out;
+}
+
 function optimizeCharacterGlbBuffer(arrayBuffer, stripUnusedPbr = false) {
   if (!arrayBuffer || arrayBuffer.byteLength < 28) return arrayBuffer;
   const view = new DataView(arrayBuffer);
@@ -221,6 +291,7 @@ export async function preloadRacerGirl(characterId = 'racer_girl') {
     let wrapT = THREE.RepeatWrapping;
     let baseSuitImageData = null;
 
+    const processedMats = new Set();
     gltf.scene.traverse((obj) => {
       if (!obj.isMesh || !obj.material) return;
       obj.frustumCulled = false;
@@ -228,7 +299,8 @@ export async function preloadRacerGirl(characterId = 'racer_girl') {
       obj.receiveShadow = false;
       const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
       for (const m of mats) {
-        if (!m) continue;
+        if (!m || processedMats.has(m)) continue;
+        processedMats.add(m);
         if (spec.tintWithLivery) {
           if (m.map && !baseMap) {
             flipY = m.map.flipY;
@@ -270,17 +342,32 @@ export async function preloadRacerGirl(characterId = 'racer_girl') {
           }
           if (id === 'hinata_bikini') {
             const matName = (m.name || '').toLowerCase();
-            if (matName.includes('hair')) {
+            if (matName.includes('panty') && m.map) {
+              m.map = recolorHinataAtlas(m.map);
+              m.map.anisotropy = 8;
+              m.map.minFilter = THREE.LinearMipmapLinearFilter;
+              m.map.magFilter = THREE.LinearFilter;
+              m.map.needsUpdate = true;
+              // Satin skin/cloth response without blue-sky reflection washing out skin tone
+              m.roughness = 0.64;
+              m.metalness = 0.0;
+              if (m.envMapIntensity !== undefined) m.envMapIntensity = 0.18;
+              m.color?.setHex(0xffffff);
+            } else if (matName.includes('hair')) {
               m.roughness = 0.28;
               m.metalness = 0.14;
               if (m.envMapIntensity !== undefined) m.envMapIntensity = 1.05;
               m.color?.setHex(0xeef2ff);
+            } else if (matName === 'material') {
+              m.roughness = 0.60;
+              m.metalness = 0.0;
+              if (m.envMapIntensity !== undefined) m.envMapIntensity = 0.18;
+              m.color?.setRGB(0.96, 0.85, 0.78);
             } else {
-              // Calibrated IBL + soft satin skin/fabric roughness so facial features, eyes & contours render in crisp Full-HD depth
               m.roughness = 0.46;
               m.metalness = 0.02;
-              if (m.envMapIntensity !== undefined) m.envMapIntensity = 0.58;
-              m.color?.setRGB(0.95, 0.91, 0.89);
+              if (m.envMapIntensity !== undefined) m.envMapIntensity = 0.45;
+              m.color?.setHex(0xffffff);
             }
           }
           m.side = THREE.DoubleSide;
@@ -365,14 +452,21 @@ const _qParent = new THREE.Quaternion();
 const _wAxis = new THREE.Vector3();
 const _lAxis = new THREE.Vector3();
 const _deltaQ = new THREE.Quaternion();
+let _lastBendRoot = null;
+let _lastBendParent = null;
 
 function bendBoneInCharSpace(girlRoot, bone, charAxis, angleRad, updateChain = true) {
   if (!bone || !bone.parent || Math.abs(angleRad) < 0.0005) return;
-  if (updateChain) updateChainToRoot(girlRoot, bone.parent);
-  girlRoot.getWorldQuaternion(_qRoot);
-  bone.parent.getWorldQuaternion(_qParent);
+  if (updateChain || _lastBendRoot !== girlRoot || _lastBendParent !== bone.parent) {
+    updateChainToRoot(girlRoot, bone.parent);
+    girlRoot.getWorldQuaternion(_qRoot);
+    bone.parent.getWorldQuaternion(_qParent);
+    _qParent.invert();
+    _lastBendRoot = girlRoot;
+    _lastBendParent = bone.parent;
+  }
   _wAxis.copy(charAxis).applyQuaternion(_qRoot).normalize();
-  _lAxis.copy(_wAxis).applyQuaternion(_qParent.invert()).normalize();
+  _lAxis.copy(_wAxis).applyQuaternion(_qParent).normalize();
   _deltaQ.setFromAxisAngle(_lAxis, angleRad);
   bone.quaternion.premultiply(_deltaQ);
 }
@@ -1040,8 +1134,8 @@ export function createRacerGirlInstance({ carModel, characterId = 'racer_girl', 
     const cDt = Math.min(0.04, dt);
     // Acceleration pushes driver back into seat (-pitch); braking surges chest forward (+pitch)
     const targetPitch = THREE.MathUtils.clamp(-accelLong * 0.011, -0.18, 0.24);
-    // Centrifugal lateral G leans torso slightly outward while neck counter-levels toward apex
-    const targetRoll = THREE.MathUtils.clamp(-lateralG * 0.014, -0.22, 0.22);
+    // Centrifugal lateral G leans torso naturally outward while neck counter-levels toward apex
+    const targetRoll = THREE.MathUtils.clamp(-lateralG * 0.018, -0.26, 0.26);
 
     const kSpring = 46.0;
     const damp = 8.4;
@@ -1056,9 +1150,9 @@ export function createRacerGirlInstance({ carModel, characterId = 'racer_girl', 
     headBobVel += ((targetBob - headBobY) * 85.0 - headBobVel * 11.0) * cDt;
     headBobY += headBobVel * cDt;
 
-    // Calm forward road gaze: head does NOT snap left/right on quick handle taps
-    const gentleApexGaze = THREE.MathUtils.clamp(lateralG * 0.008, -0.09, 0.09);
-    smoothHeadYaw = THREE.MathUtils.lerp(smoothHeadYaw, gentleApexGaze, 1 - Math.exp(-3.2 * cDt));
+    // Natural apex look-in toward cornering direction without jerky handle snapping
+    const gentleApexGaze = THREE.MathUtils.clamp(lateralG * 0.013, -0.14, 0.14);
+    smoothHeadYaw = THREE.MathUtils.lerp(smoothHeadYaw, gentleApexGaze, 1 - Math.exp(-3.8 * cDt));
   };
 
   const applySeatedLimbs = (f, steerRot) => {
@@ -1069,7 +1163,7 @@ export function createRacerGirlInstance({ carModel, characterId = 'racer_girl', 
     }
 
     // Subtle alive torso breathing + real-life G-force torso/neck spring reaction inside cabin
-    const breathPitch = Math.sin(idleBreathAge * 2.4) * 0.020;
+    const breathPitch = Math.sin(idleBreathAge * (2.3 + Math.min(1.6, Math.abs(gPitch) * 6))) * 0.022;
 
     // Fold thighs forward-up and extend calves forward into footwell (never hanging down under car underbody!)
     const legF = Math.min(1, f * 1.55);
@@ -1370,8 +1464,16 @@ export function createRacerGirlInstance({ carModel, characterId = 'racer_girl', 
         _camResult.isEjectedHuman = false;
         return _camResult;
       }
-      standParent.updateMatrixWorld(true);
+      seatParent.updateWorldMatrix(true, false);
+      bones.head.updateWorldMatrix(true, false);
       bones.head.getWorldPosition(_eyeWPos);
+      // Guard against un-rigged or offset bone transforms pulling FPP outside the cabin
+      _tmpWPos.setFromMatrixPosition(seatParent.matrixWorld);
+      if (_eyeWPos.distanceToSquared(_tmpWPos) > 4.0) {
+        _camResult.hasRig = false;
+        _camResult.isEjectedHuman = false;
+        return _camResult;
+      }
       _headFwd.set(0, 0, 1).transformDirection(seatParent.matrixWorld);
       _headUp.set(0, 1, 0).transformDirection(seatParent.matrixWorld);
 
@@ -1409,7 +1511,7 @@ export function createRacerGirlInstance({ carModel, characterId = 'racer_girl', 
       if (!worldScene || ejectState) return;
       anchor.getWorldPosition(_tmpWPos);
       // Throw outward away from driver door
-      standParent.updateMatrixWorld(true);
+      standParent.updateWorldMatrix(true, false);
       _tmpDoorPos.set(doorSide, 0, 0).transformDirection(standParent.matrixWorld);
       const len = Math.hypot(dirX, dirZ) || 1;
       const vx = _tmpDoorPos.x * 6.5 + (dirX / len) * 2.8 + (carVel?.x || 0) * 0.30;
@@ -1599,25 +1701,65 @@ export function createRacerGirlInstance({ carModel, characterId = 'racer_girl', 
         if (ej.phase === 'onfoot') {
           setParentTo('world');
           applyScale(standScale);
-          standParent.updateMatrixWorld(true);
+          standParent.updateWorldMatrix(true, false);
           _tmpDoorPos.set(doorSide * 1.18, 0, seatZ).applyMatrix4(standParent.matrixWorld);
           if (ej.wallJumpCooldown > 0) ej.wallJumpCooldown = Math.max(0, ej.wallJumpCooldown - dt);
+          if (ej.wasBackHeld === undefined) {
+            ej.wasBackHeld = false;
+            ej.turnBackTargetYaw = null;
+          }
 
           const mFwd = (footInput?.forward ? 1 : 0) - (footInput?.back ? 1 : 0);
           const mSide = (footInput?.right ? 1 : 0) - (footInput?.left ? 1 : 0);
-          // Steer player yaw calmly with inertia so camera never whips around rapidly
-          const targetTurnVel = !ej.wallJump && mSide !== 0
-            ? -mSide * (footInput?.sprint ? 1.35 : 1.55)
-            : 0;
-          ej.turnVel = THREE.MathUtils.lerp(ej.turnVel || 0, targetTurnVel, 1 - Math.exp(-8.5 * dt));
-          if (Math.abs(ej.turnVel) > 0.002) {
-            ej.yaw += ej.turnVel * dt;
-            while (ej.yaw > Math.PI) ej.yaw -= Math.PI * 2;
-            while (ej.yaw < -Math.PI) ej.yaw += Math.PI * 2;
+
+          // Pressing Back ('S') locks a 180-degree world turnaround target once so player faces & walks backward naturally
+          let turnBackDiff = 0;
+          if (!ej.wallJump) {
+            if (mFwd > 0 || mSide !== 0) {
+              ej.turnBackTargetYaw = null;
+            } else if (mFwd < 0 && !ej.wasBackHeld) {
+              let tgt = ej.yaw + Math.PI;
+              while (tgt > Math.PI) tgt -= Math.PI * 2;
+              while (tgt < -Math.PI) tgt += Math.PI * 2;
+              ej.turnBackTargetYaw = tgt;
+            } else if (mFwd >= 0) {
+              ej.turnBackTargetYaw = null;
+            }
+            ej.wasBackHeld = mFwd < 0;
           }
-          const dirSign = mFwd < 0 ? -1 : 1;
-          const moveX = Math.sin(ej.yaw) * dirSign;
-          const moveZ = Math.cos(ej.yaw) * dirSign;
+
+          const isTurningBack = !ej.wallJump && mFwd < 0 && mSide === 0 && ej.turnBackTargetYaw !== null;
+          if (isTurningBack) {
+            turnBackDiff = ej.turnBackTargetYaw - ej.yaw;
+            while (turnBackDiff > Math.PI) turnBackDiff -= Math.PI * 2;
+            while (turnBackDiff < -Math.PI) turnBackDiff += Math.PI * 2;
+            const absDiff = Math.abs(turnBackDiff);
+            if (absDiff > 0.015) {
+              const pivotRate = footInput?.sprint ? 8.2 : 6.8;
+              const stepAng = Math.sign(turnBackDiff) * Math.min(absDiff, pivotRate * dt);
+              ej.yaw += stepAng;
+              while (ej.yaw > Math.PI) ej.yaw -= Math.PI * 2;
+              while (ej.yaw < -Math.PI) ej.yaw += Math.PI * 2;
+              ej.turnVel = THREE.MathUtils.lerp(ej.turnVel || 0, Math.sign(turnBackDiff) * 1.4, 1 - Math.exp(-10 * dt));
+            } else {
+              ej.yaw = ej.turnBackTargetYaw;
+              ej.turnVel = 0;
+            }
+          } else {
+            // Steer player yaw calmly with inertia so camera never whips around rapidly
+            const targetTurnVel = !ej.wallJump && mSide !== 0
+              ? -mSide * (footInput?.sprint ? 1.35 : 1.55)
+              : 0;
+            ej.turnVel = THREE.MathUtils.lerp(ej.turnVel || 0, targetTurnVel, 1 - Math.exp(-8.5 * dt));
+            if (Math.abs(ej.turnVel) > 0.002) {
+              ej.yaw += ej.turnVel * dt;
+              while (ej.yaw > Math.PI) ej.yaw -= Math.PI * 2;
+              while (ej.yaw < -Math.PI) ej.yaw += Math.PI * 2;
+            }
+          }
+
+          const moveX = Math.sin(ej.yaw);
+          const moveZ = Math.cos(ej.yaw);
           const mLen = (mFwd !== 0 || mSide !== 0) ? 1 : 0;
 
           const floorStandY = groundY + standGroundY;
@@ -1697,12 +1839,12 @@ export function createRacerGirlInstance({ carModel, characterId = 'racer_girl', 
               ej.wasOnGround = false;
             }
 
-            if (mFwd > 0) {
-              walkSpd = footInput?.sprint ? 5.8 : 3.4;
+            const pivotTurnMul = Math.abs(turnBackDiff) > 0.65
+              ? 0.22
+              : THREE.MathUtils.clamp(1 - Math.abs(turnBackDiff) / 0.65, 0.25, 1.0);
+            if (mFwd !== 0) {
+              walkSpd = (footInput?.sprint ? 5.8 : 3.4) * (mFwd < 0 ? pivotTurnMul : 1.0);
               clipSpeed = footInput?.sprint ? 1.55 : 1.05;
-            } else if (mFwd < 0) {
-              walkSpd = footInput?.sprint ? 3.2 : 2.2;
-              clipSpeed = footInput?.sprint ? -1.15 : -0.88;
             } else if (mSide !== 0) {
               walkSpd = footInput?.sprint ? 2.4 : 1.6;
               clipSpeed = 0.85;
@@ -1784,7 +1926,7 @@ export function createRacerGirlInstance({ carModel, characterId = 'racer_girl', 
             ej.curInAir = inAirHop;
             ej.tiltX = 0;
             ej.tiltZ = 0;
-            const isFastFwd = mFwd > 0 && footInput?.sprint;
+            const isFastFwd = mLen > 0 && footInput?.sprint;
             animModeFoot = inAirHop ? 'air' : walkSpd > 0.1 ? (isFastFwd ? 'run' : 'walk') : 'idle';
             footPhase = ej.phaseAge * (isFastFwd ? 12.8 : 8.8);
           }
@@ -1839,11 +1981,10 @@ export function createRacerGirlInstance({ carModel, characterId = 'racer_girl', 
               bendBoneInCharSpace(girlRoot, bones.lForearm, _charRight, -0.85);
               bendBoneInCharSpace(girlRoot, bones.rForearm, _charRight, -0.85);
             } else if (walkSpd > 0.1) {
-              // Athletic running forward lean & symmetrical arm pump (upright poise when stepping backward)
-              const sprintBias = mFwd > 0 && footInput?.sprint ? 1.0 : 0.45;
-              const stepSign = mFwd < 0 ? -1 : 1;
-              const swing = Math.sin(ej.phaseAge * (mFwd > 0 && footInput?.sprint ? 14.5 : 10.5) * stepSign);
-              bendBoneInCharSpace(girlRoot, bones.spine2, _charRight, mFwd < 0 ? 0.04 : 0.12 + 0.14 * sprintBias);
+              // Athletic running forward lean & symmetrical arm pump
+              const sprintBias = footInput?.sprint ? 1.0 : 0.45;
+              const swing = Math.sin(ej.phaseAge * (footInput?.sprint ? 14.5 : 10.5));
+              bendBoneInCharSpace(girlRoot, bones.spine2, _charRight, 0.12 + 0.14 * sprintBias);
               bendBoneInCharSpace(girlRoot, bones.lUpperArm, _charRight, -0.35 + swing * (0.45 + 0.35 * sprintBias));
               bendBoneInCharSpace(girlRoot, bones.rUpperArm, _charRight, -0.35 - swing * (0.45 + 0.35 * sprintBias));
               bendBoneInCharSpace(girlRoot, bones.lForearm, _charRight, -1.05);
@@ -1883,7 +2024,7 @@ export function createRacerGirlInstance({ carModel, characterId = 'racer_girl', 
           stepAnimClipOrProcedural(dt, 'walk', ej.phaseAge * 8.2, { clipSpeed: 1.0 });
           setParentTo('world');
           applyScale(standScale);
-          standParent.updateMatrixWorld(true);
+          standParent.updateWorldMatrix(true, false);
           _tmpDoorPos.set(doorSide * 1.12, 0, seatZ).applyMatrix4(standParent.matrixWorld);
           if (!ej.walkDur) {
             const distToCar = Math.hypot(_tmpDoorPos.x - ej.walkStartPos.x, _tmpDoorPos.z - ej.walkStartPos.z);
@@ -1920,7 +2061,7 @@ export function createRacerGirlInstance({ carModel, characterId = 'racer_girl', 
           stepAnimClipOrProcedural(dt, 'idle', ej.age);
           setParentTo('world');
           applyScale(standScale);
-          standParent.updateMatrixWorld(true);
+          standParent.updateWorldMatrix(true, false);
           _tmpDoorPos.set(doorSide * 1.12, 0, seatZ).applyMatrix4(standParent.matrixWorld);
           ej.pos.set(_tmpDoorPos.x, groundY + standGroundY, _tmpDoorPos.z);
           ej.yaw = standParent.rotation.y + (-doorSide * Math.PI * 0.5);
@@ -1972,12 +2113,24 @@ export function createRacerGirlInstance({ carModel, characterId = 'racer_girl', 
           softBank.step(dt, { isSeated: true, speed: 4, roadBump: 0.2 });
           applySoftBodyOverlay();
         }
-        anchor.updateMatrixWorld(true);
+        anchor.updateWorldMatrix(true, false);
         anchor.getWorldPosition(ej.pos);
         if (cT >= 1) {
           carModel.setDoorOpen?.(0);
           ejectState = null;
         }
+        return;
+      }
+
+      // When hidden inside Cockpit/FPP view, skip skeletal animation & soft-body physics on invisible mesh
+      if (mode === 'seated' && hideInCockpit) {
+        carModel.setDoorOpen?.(0);
+        setParentTo('seat');
+        anchor.visible = false;
+        seatedFactor = 1;
+        anchor.position.set(seatX, seatY + headBobY * 0.45, seatZ - gPitch * 0.06);
+        anchor.rotation.set(0, 0, 0);
+        applyScale(seatScale);
         return;
       }
 

@@ -294,6 +294,8 @@ function buildMergedVisualGroup(renderBuckets) {
     mesh.receiveShadow = receiveShadow;
     mesh.castShadow = false;
     mesh.frustumCulled = true;
+    mesh.matrixAutoUpdate = false;
+    mesh.updateMatrix();
     group.add(mesh);
   }
 
@@ -378,231 +380,231 @@ export async function loadRaceTrack(scene, renderer, trackIdOrMeta = 'gp', onPro
       );
     });
 
-  const root = gltf.scene;
-  root.scale.setScalar(meta.scale);
-  root.updateMatrixWorld(true);
+    const root = gltf.scene;
+    root.scale.setScalar(meta.scale);
+    root.updateMatrixWorld(true);
 
-  const maxAniso = Math.min(4, renderer.capabilities.getMaxAnisotropy());
-  const surfaceEntries = [];
-  const wallEntries = [];
-  const boundaryEntries = [];
-  const renderBuckets = new Map();
-  const gantryLights = { red: null, yellow: null, green: null };
+    const maxAniso = Math.min(4, renderer.capabilities.getMaxAnisotropy());
+    const surfaceEntries = [];
+    const wallEntries = [];
+    const boundaryEntries = [];
+    const renderBuckets = new Map();
+    const gantryLights = { red: null, yellow: null, green: null };
 
-  root.traverse((obj) => {
-    if (shouldHideNodeTree(obj, meta.hideNodeCleanPrefixes)) {
-      obj.visible = false;
-      return;
-    }
-    if (!obj.isMesh || !obj.visible) return;
-
-    const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-    const mat = mats[0];
-    if (!mat) return;
-
-    const matName = mat.name || '';
-    const lowerName = matName.toLowerCase();
-
-    if (matchesAny(lowerName, meta.hideMatPatterns)) {
-      obj.visible = false;
-      return;
-    }
-
-    const kind = classifyTrackObject(obj.name || '', matName, meta);
-
-    if (kind === 'road') {
-      surfaceEntries.push({ geometry: obj.geometry, matrixWorld: obj.matrixWorld, surfaceTag: SURFACE.ROAD });
-    } else if (kind === 'curb') {
-      surfaceEntries.push({ geometry: obj.geometry, matrixWorld: obj.matrixWorld, surfaceTag: SURFACE.CURB });
-    } else if (kind === 'offtrack') {
-      surfaceEntries.push({ geometry: obj.geometry, matrixWorld: obj.matrixWorld, surfaceTag: SURFACE.OFFTRACK });
-    } else if (kind === 'wall') {
-      wallEntries.push({ geometry: obj.geometry, matrixWorld: obj.matrixWorld, surfaceTag: 0 });
-    }
-
-    // Check if this mesh participates in auto-extruded track boundary guardrails
-    if (meta.autoBoundaryWalls) {
-      const matchMat = meta.boundarySourceMats && matchesAny(lowerName, meta.boundarySourceMats);
-      const matchNode = meta.boundarySourceNodes && meta.boundarySourceNodes.includes(obj.name);
-      if (matchMat || matchNode) {
-        boundaryEntries.push({
-          geometry: obj.geometry,
-          matrixWorld: obj.matrixWorld,
-          matName: lowerName,
-          objName: (obj.name || '').toLowerCase()
-        });
+    root.traverse((obj) => {
+      if (shouldHideNodeTree(obj, meta.hideNodeCleanPrefixes)) {
+        obj.visible = false;
+        return;
       }
-    }
+      if (!obj.isMesh || !obj.visible) return;
 
-    // Collision-only meshes (e.g. invisible road ribbons) do NOT get rendered visually
-    if (matchesAny(lowerName, meta.collisionOnlyMats)) {
-      return;
-    }
-    if (mat.transparent && mat.opacity <= 0.01 && !mat.map) {
-      return;
-    }
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      const mat = mats[0];
+      if (!mat) return;
 
-    let renderMat = mat;
-    if (mat.map) {
-      mat.map.anisotropy = (kind === 'road' || kind === 'curb') ? maxAniso : 1;
-      mat.map.colorSpace = THREE.SRGBColorSpace;
-    }
+      const matName = mat.name || '';
+      const lowerName = matName.toLowerCase();
 
-    if (meta.hasGantryLights && (lowerName === 'red_light' || lowerName === 'yellow_light' || lowerName === 'green_light')) {
-      if (!mat._gantryLightMat) {
-        mat._gantryLightMat = new THREE.MeshBasicMaterial({ color: 0x1e2024, toneMapped: false });
+      if (matchesAny(lowerName, meta.hideMatPatterns)) {
+        obj.visible = false;
+        return;
       }
-      renderMat = mat._gantryLightMat;
-      if (lowerName === 'red_light') gantryLights.red = renderMat;
-      if (lowerName === 'yellow_light') gantryLights.yellow = renderMat;
-      if (lowerName === 'green_light') gantryLights.green = renderMat;
-    } else if (lowerName.includes('light') || lowerName.includes('emissive')) {
-      mat.emissiveIntensity = 1.4;
-      if (mat.envMapIntensity !== undefined) mat.envMapIntensity = 0.1;
-    } else {
-      // Fast MeshLambertMaterial across static track geometry avoids slow per-pixel PBR/IBL cubemaps!
-      if (!mat._lambertCached) {
-        const isGlassOrWater = lowerName.includes('glass') || lowerName.includes('water') || lowerName.includes('hd_04');
-        const useAlphaCutout = mat.transparent && Boolean(mat.map) && !isGlassOrWater && (mat.opacity ?? 1) >= 0.92;
 
-        const col = mat.color ? mat.color.clone() : new THREE.Color(0xffffff);
-        if (lowerName.includes('asfalto')) col.setHex(0x2b2f36);
+      const kind = classifyTrackObject(obj.name || '', matName, meta);
 
-        mat._lambertCached = new THREE.MeshLambertMaterial({
-          map: mat.map || null,
-          color: col,
-          transparent: useAlphaCutout ? false : Boolean(mat.transparent && mat.opacity < 0.99),
-          alphaTest: useAlphaCutout ? 0.35 : 0,
-          opacity: mat.opacity > 0.02 ? mat.opacity : 1,
-          side: useAlphaCutout ? THREE.DoubleSide : mat.side,
-          polygonOffset: lowerName.includes('linee') || lowerName.includes('decal'),
-          polygonOffsetFactor: -1,
-          polygonOffsetUnits: -1
-        });
+      if (kind === 'road') {
+        surfaceEntries.push({ geometry: obj.geometry, matrixWorld: obj.matrixWorld, surfaceTag: SURFACE.ROAD });
+      } else if (kind === 'curb') {
+        surfaceEntries.push({ geometry: obj.geometry, matrixWorld: obj.matrixWorld, surfaceTag: SURFACE.CURB });
+      } else if (kind === 'offtrack') {
+        surfaceEntries.push({ geometry: obj.geometry, matrixWorld: obj.matrixWorld, surfaceTag: SURFACE.OFFTRACK });
+      } else if (kind === 'wall') {
+        wallEntries.push({ geometry: obj.geometry, matrixWorld: obj.matrixWorld, surfaceTag: 0 });
       }
-      renderMat = mat._lambertCached;
-    }
 
-    // Spatial bucket by (material + map bucketCellSize) for low draw calls + crisp frustum culling
-    const cellSize = meta.bucketCellSize ?? 85;
-    obj.geometry.computeBoundingSphere?.();
-    const center = obj.geometry.boundingSphere ? obj.geometry.boundingSphere.center.clone() : new THREE.Vector3();
-    center.applyMatrix4(obj.matrixWorld);
-    const cellX = Math.floor(center.x / cellSize);
-    const cellZ = Math.floor(center.z / cellSize);
-    const bucketKey = `${renderMat.uuid}_${cellX}_${cellZ}`;
-    let bucket = renderBuckets.get(bucketKey);
-    if (!bucket) {
-      const isDenseProp =
-        lowerName.includes('sbarre') ||
-        lowerName.includes('travetti') ||
-        lowerName.includes('cerchione') ||
-        lowerName.includes('tree');
-      bucket = {
-        material: renderMat,
-        receiveShadow: kind === 'road' || kind === 'curb' || kind === 'offtrack',
-        decimateCellWorld: isDenseProp ? 0.25 : 0,
-        entries: []
-      };
-      renderBuckets.set(bucketKey, bucket);
-    }
-    bucket.entries.push({ geometry: obj.geometry, matrixWorld: obj.matrixWorld });
-  });
+      // Check if this mesh participates in auto-extruded track boundary guardrails
+      if (meta.autoBoundaryWalls) {
+        const matchMat = meta.boundarySourceMats && matchesAny(lowerName, meta.boundarySourceMats);
+        const matchNode = meta.boundarySourceNodes && meta.boundarySourceNodes.includes(obj.name);
+        if (matchMat || matchNode) {
+          boundaryEntries.push({
+            geometry: obj.geometry,
+            matrixWorld: obj.matrixWorld,
+            matName: lowerName,
+            objName: (obj.name || '').toLowerCase()
+          });
+        }
+      }
 
-  const optimizedTrack = buildMergedVisualGroup(renderBuckets, meta.scale);
-  if (attachToScene) scene.add(optimizedTrack);
+      // Collision-only meshes (e.g. invisible road ribbons) do NOT get rendered visually
+      if (matchesAny(lowerName, meta.collisionOnlyMats)) {
+        return;
+      }
+      if (mat.transparent && mat.opacity <= 0.01 && !mat.map) {
+        return;
+      }
 
-  const trackProgress = new TrackProgress(meta.points, {
-    laneSpread: meta.laneSpread,
-    isPointToPoint: Boolean(meta.isPointToPoint),
-    mapConfig: meta
-  });
+      let renderMat = mat;
+      if (mat.map) {
+        mat.map.anisotropy = (kind === 'road' || kind === 'curb') ? maxAniso : 1;
+        mat.map.colorSpace = THREE.SRGBColorSpace;
+      }
 
-  // Build tangent-filtered invisible boundary guardrails via each map's own config/builder
-  let extraWallGeo = null;
-  if (typeof meta.buildBoundaryWalls === 'function') {
-    extraWallGeo = meta.buildBoundaryWalls(boundaryEntries, trackProgress);
-  } else if (meta.autoBoundaryWalls && boundaryEntries.length) {
-    extraWallGeo = buildTangentFilteredBoundaryWalls(boundaryEntries, trackProgress, {
-      skipEdge: meta.skipBoundaryEdge || null
+      if (meta.hasGantryLights && (lowerName === 'red_light' || lowerName === 'yellow_light' || lowerName === 'green_light')) {
+        if (!mat._gantryLightMat) {
+          mat._gantryLightMat = new THREE.MeshBasicMaterial({ color: 0x1e2024, toneMapped: false });
+        }
+        renderMat = mat._gantryLightMat;
+        if (lowerName === 'red_light') gantryLights.red = renderMat;
+        if (lowerName === 'yellow_light') gantryLights.yellow = renderMat;
+        if (lowerName === 'green_light') gantryLights.green = renderMat;
+      } else if (lowerName.includes('light') || lowerName.includes('emissive')) {
+        mat.emissiveIntensity = 1.4;
+        if (mat.envMapIntensity !== undefined) mat.envMapIntensity = 0.1;
+      } else {
+        // Fast MeshLambertMaterial across static track geometry avoids slow per-pixel PBR/IBL cubemaps!
+        if (!mat._lambertCached) {
+          const isGlassOrWater = lowerName.includes('glass') || lowerName.includes('water') || lowerName.includes('hd_04');
+          const useAlphaCutout = mat.transparent && Boolean(mat.map) && !isGlassOrWater && (mat.opacity ?? 1) >= 0.92;
+
+          const col = mat.color ? mat.color.clone() : new THREE.Color(0xffffff);
+          if (lowerName.includes('asfalto')) col.setHex(0x2b2f36);
+
+          mat._lambertCached = new THREE.MeshLambertMaterial({
+            map: mat.map || null,
+            color: col,
+            transparent: useAlphaCutout ? false : Boolean(mat.transparent && mat.opacity < 0.99),
+            alphaTest: useAlphaCutout ? 0.35 : 0,
+            opacity: mat.opacity > 0.02 ? mat.opacity : 1,
+            side: useAlphaCutout ? THREE.DoubleSide : mat.side,
+            polygonOffset: lowerName.includes('linee') || lowerName.includes('decal'),
+            polygonOffsetFactor: -1,
+            polygonOffsetUnits: -1
+          });
+        }
+        renderMat = mat._lambertCached;
+      }
+
+      // Spatial bucket by (material + map bucketCellSize) for low draw calls + crisp frustum culling
+      const cellSize = meta.bucketCellSize ?? 85;
+      obj.geometry.computeBoundingSphere?.();
+      const center = obj.geometry.boundingSphere ? obj.geometry.boundingSphere.center.clone() : new THREE.Vector3();
+      center.applyMatrix4(obj.matrixWorld);
+      const cellX = Math.floor(center.x / cellSize);
+      const cellZ = Math.floor(center.z / cellSize);
+      const bucketKey = `${renderMat.uuid}_${cellX}_${cellZ}`;
+      let bucket = renderBuckets.get(bucketKey);
+      if (!bucket) {
+        const isDenseProp =
+          lowerName.includes('sbarre') ||
+          lowerName.includes('travetti') ||
+          lowerName.includes('cerchione') ||
+          lowerName.includes('tree');
+        bucket = {
+          material: renderMat,
+          receiveShadow: kind === 'road' || kind === 'curb' || kind === 'offtrack',
+          decimateCellWorld: isDenseProp ? 0.25 : 0,
+          entries: []
+        };
+        renderBuckets.set(bucketKey, bucket);
+      }
+      bucket.entries.push({ geometry: obj.geometry, matrixWorld: obj.matrixWorld });
     });
-  }
 
-  const surfaceData = mergeGeometriesForBVH(surfaceEntries);
-  const wallData = mergeGeometriesForBVH(wallEntries, extraWallGeo ? [extraWallGeo] : []);
+    const optimizedTrack = buildMergedVisualGroup(renderBuckets, meta.scale);
+    if (attachToScene) scene.add(optimizedTrack);
 
-  const raycaster = new THREE.Raycaster();
-  raycaster.firstHitOnly = true;
-  const downVec = new THREE.Vector3(0, -1, 0);
-  const rayOrigin = new THREE.Vector3();
+    const trackProgress = new TrackProgress(meta.points, {
+      laneSpread: meta.laneSpread,
+      isPointToPoint: Boolean(meta.isPointToPoint),
+      mapConfig: meta
+    });
 
-  function sampleGround(x, yAbove, z) {
-    rayOrigin.set(x, yAbove, z);
-    raycaster.set(rayOrigin, downVec);
-    raycaster.near = 0;
-    raycaster.far = 30;
-    const hits = raycaster.intersectObject(surfaceData.mesh, false);
-    if (!hits.length) return null;
-    const h = hits[0];
-    const tag = surfaceData.surfaceTags[h.faceIndex] ?? SURFACE.ROAD;
-    return { y: h.point.y, normal: h.face.normal, surface: tag };
-  }
-
-  function probeWall(origin, dir, maxDist) {
-    raycaster.set(origin, dir);
-    raycaster.near = 0;
-    raycaster.far = maxDist;
-    const hits = raycaster.intersectObject(wallData.mesh, false);
-    if (!hits.length) return null;
-    return hits[0];
-  }
-
-  const camRaycaster = new THREE.Raycaster();
-  camRaycaster.firstHitOnly = true;
-  const _camOrigin = new THREE.Vector3();
-  const _camVec = new THREE.Vector3();
-  const _camMeshes = [wallData.mesh, surfaceData.mesh];
-
-  function resolveCameraPos(carPos, desiredPos) {
-    _camOrigin.set(carPos.x, carPos.y + 0.92, carPos.z);
-    _camVec.subVectors(desiredPos, _camOrigin);
-    const fullDist = _camVec.length();
-    if (fullDist < 1.2) return desiredPos;
-    _camVec.divideScalar(fullDist);
-
-    camRaycaster.set(_camOrigin, _camVec);
-    camRaycaster.near = 0.6;
-    camRaycaster.far = fullDist;
-    const hits = camRaycaster.intersectObjects(_camMeshes, false);
-    if (hits.length && hits[0].distance < fullDist - 0.15) {
-      const safeDist = Math.max(1.15, hits[0].distance - 0.38);
-      desiredPos.copy(_camOrigin).addScaledVector(_camVec, safeDist);
+    // Build tangent-filtered invisible boundary guardrails via each map's own config/builder
+    let extraWallGeo = null;
+    if (typeof meta.buildBoundaryWalls === 'function') {
+      extraWallGeo = meta.buildBoundaryWalls(boundaryEntries, trackProgress);
+    } else if (meta.autoBoundaryWalls && boundaryEntries.length) {
+      extraWallGeo = buildTangentFilteredBoundaryWalls(boundaryEntries, trackProgress, {
+        skipEdge: meta.skipBoundaryEdge || null
+      });
     }
-    return desiredPos;
-  }
 
-  function setGantryLights(stage, go = false) {
-    if (!meta.hasGantryLights) return;
-    const offColor = 0x1c1e24;
-    if (gantryLights.red) gantryLights.red.color.setHex(!go && stage >= 1 && stage <= 2 ? 0xff1e1e : offColor);
-    if (gantryLights.yellow) gantryLights.yellow.color.setHex(!go && stage >= 3 ? 0xffc400 : offColor);
-    if (gantryLights.green) gantryLights.green.color.setHex(go ? 0x18f048 : offColor);
-  }
+    const surfaceData = mergeGeometriesForBVH(surfaceEntries);
+    const wallData = mergeGeometriesForBVH(wallEntries, extraWallGeo ? [extraWallGeo] : []);
 
-  setGantryLights(0, true);
+    const raycaster = new THREE.Raycaster();
+    raycaster.firstHitOnly = true;
+    const downVec = new THREE.Vector3(0, -1, 0);
+    const rayOrigin = new THREE.Vector3();
 
-  const trackObj = {
-    id: meta.id,
-    meta,
-    progress: trackProgress,
-    root: optimizedTrack,
-    sampleGround,
-    probeWall,
-    resolveCameraPos,
-    setGantryLights
-  };
-  loadedTracksCache.set(meta.id, trackObj);
-  return trackObj;
+    function sampleGround(x, yAbove, z) {
+      rayOrigin.set(x, yAbove, z);
+      raycaster.set(rayOrigin, downVec);
+      raycaster.near = 0;
+      raycaster.far = 30;
+      const hits = raycaster.intersectObject(surfaceData.mesh, false);
+      if (!hits.length) return null;
+      const h = hits[0];
+      const tag = surfaceData.surfaceTags[h.faceIndex] ?? SURFACE.ROAD;
+      return { y: h.point.y, normal: h.face.normal, surface: tag };
+    }
+
+    function probeWall(origin, dir, maxDist) {
+      raycaster.set(origin, dir);
+      raycaster.near = 0;
+      raycaster.far = maxDist;
+      const hits = raycaster.intersectObject(wallData.mesh, false);
+      if (!hits.length) return null;
+      return hits[0];
+    }
+
+    const camRaycaster = new THREE.Raycaster();
+    camRaycaster.firstHitOnly = true;
+    const _camOrigin = new THREE.Vector3();
+    const _camVec = new THREE.Vector3();
+    const _camMeshes = [wallData.mesh, surfaceData.mesh];
+
+    function resolveCameraPos(carPos, desiredPos) {
+      _camOrigin.set(carPos.x, carPos.y + 0.92, carPos.z);
+      _camVec.subVectors(desiredPos, _camOrigin);
+      const fullDist = _camVec.length();
+      if (fullDist < 1.2) return desiredPos;
+      _camVec.divideScalar(fullDist);
+
+      camRaycaster.set(_camOrigin, _camVec);
+      camRaycaster.near = 0.6;
+      camRaycaster.far = fullDist;
+      const hits = camRaycaster.intersectObjects(_camMeshes, false);
+      if (hits.length && hits[0].distance < fullDist - 0.15) {
+        const safeDist = Math.max(1.15, hits[0].distance - 0.38);
+        desiredPos.copy(_camOrigin).addScaledVector(_camVec, safeDist);
+      }
+      return desiredPos;
+    }
+
+    function setGantryLights(stage, go = false) {
+      if (!meta.hasGantryLights) return;
+      const offColor = 0x1c1e24;
+      if (gantryLights.red) gantryLights.red.color.setHex(!go && stage >= 1 && stage <= 2 ? 0xff1e1e : offColor);
+      if (gantryLights.yellow) gantryLights.yellow.color.setHex(!go && stage >= 3 ? 0xffc400 : offColor);
+      if (gantryLights.green) gantryLights.green.color.setHex(go ? 0x18f048 : offColor);
+    }
+
+    setGantryLights(0, true);
+
+    const trackObj = {
+      id: meta.id,
+      meta,
+      progress: trackProgress,
+      root: optimizedTrack,
+      sampleGround,
+      probeWall,
+      resolveCameraPos,
+      setGantryLights
+    };
+    loadedTracksCache.set(meta.id, trackObj);
+    return trackObj;
   })();
 
   pendingTracksCache.set(meta.id, buildPromise);

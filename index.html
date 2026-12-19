@@ -358,18 +358,21 @@
     <div class="menu-card arcade-panel">
       <div class="menu-top-bar">
         <div class="badge-row">
-          <span class="badge accent"><img class="badge-flag-img" src="/ui-flag-icon.png" alt="" /> GRAND PRIX CIRCUIT</span>
+          <span class="badge accent"><img class="badge-flag-img" src="/ui-flag-icon.png" alt="" /> GRAND PRIX
+            CIRCUIT</span>
           <span class="badge">CARTOON GP</span>
         </div>
         <div class="net-mode-switch" id="net-mode-switch">
           <button type="button" data-val="solo" class="active">SOLO</button>
+          <button type="button" data-val="split">LOCAL MATCH</button>
           <button type="button" data-val="multi">MULTIPLAYER</button>
         </div>
       </div>
 
       <div class="menu-hero-row">
         <div class="menu-hero-copy">
-          <h1 class="game-title">CARTOON GP <span class="title-year">3D</span> <img class="title-flag-img" src="/ui-flag-icon.png" alt="" /></h1>
+          <h1 class="game-title">CARTOON GP <span class="title-year">3D</span> <img class="title-flag-img"
+              src="/ui-flag-icon.png" alt="" /></h1>
           <p class="game-subtitle">
             Stylized Cartoon Racer with Drifting, AI Rivals &amp; Lap Timing
           </p>
@@ -394,100 +397,282 @@
       <!-- Race Setup Options (Map, Car, Driver only — Settings in top-right popup) -->
       <div id="setup-panel" class="setup-panel hidden">
         <div class="setup-group setup-wide">
-          <label><span class="lbl-ico"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2a7 7 0 0 0-7 7c0 5.25 7 13 7 13s7-7.75 7-13a7 7 0 0 0-7-7zm0 9.5A2.5 2.5 0 1 1 12 6a2.5 2.5 0 0 1 0 5.5z"/></svg></span> Select Map / Track</label>
+          <label><span class="lbl-ico"><svg viewBox="0 0 24 24" fill="currentColor">
+                <path
+                  d="M12 2a7 7 0 0 0-7 7c0 5.25 7 13 7 13s7-7.75 7-13a7 7 0 0 0-7-7zm0 9.5A2.5 2.5 0 1 1 12 6a2.5 2.5 0 0 1 0 5.5z" />
+              </svg></span> Select Map / Track</label>
           <div class="carousel-wrap">
-            <button type="button" class="carousel-arrow" id="track-prev" aria-label="Previous Maps"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg></button>
+            <button type="button" class="carousel-arrow" id="track-prev" aria-label="Previous Maps"><svg
+                viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"
+                stroke-linejoin="round">
+                <polyline points="15 18 9 12 15 6" />
+              </svg></button>
             <div class="card-carousel map-carousel" id="track-select">
               <button data-val="gp" class="thumb-card map-card active">
-                <span class="check-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>
+                <span class="check-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5"
+                    stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="20 6 9 17 4 12" />
+                  </svg></span>
                 <img class="map-thumb" src="/ui-map-gp.jpg" alt="Grand Prix" />
                 <span class="card-caption">Grand Prix</span>
               </button>
               <button data-val="city" class="thumb-card map-card">
-                <span class="check-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>
+                <span class="check-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5"
+                    stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="20 6 9 17 4 12" />
+                  </svg></span>
                 <img class="map-thumb" src="/ui-map-city.jpg" alt="Lotus Valley" />
                 <span class="card-caption">Lotus Valley</span>
               </button>
               <button data-val="lowpoly" class="thumb-card map-card">
-                <span class="check-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>
+                <span class="check-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5"
+                    stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="20 6 9 17 4 12" />
+                  </svg></span>
                 <img class="map-thumb" src="/ui-map-lowpoly.jpg" alt="Oasis Circuit" />
                 <span class="card-caption">Oasis Circuit</span>
               </button>
               <button data-val="hd" class="thumb-card map-card">
-                <span class="check-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>
+                <span class="check-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5"
+                    stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="20 6 9 17 4 12" />
+                  </svg></span>
                 <img class="map-thumb" src="/ui-map-hd.jpg" alt="Coastal HD" />
                 <span class="card-caption">Coastal HD</span>
               </button>
               <button data-val="njxz" class="thumb-card map-card">
-                <span class="check-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>
+                <span class="check-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5"
+                    stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="20 6 9 17 4 12" />
+                  </svg></span>
                 <img class="map-thumb" src="/ui-map-njxz.jpg" alt="Sakura GP" />
                 <span class="card-caption">Sakura GP</span>
               </button>
+              <button data-val="xszy" class="thumb-card map-card">
+                <span class="check-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5"
+                    stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="20 6 9 17 4 12" />
+                  </svg></span>
+                <img class="map-thumb" src="/ui-map-xszy.jpg" alt="Sunny Plaza" />
+                <span class="card-caption">Sunny Plaza</span>
+              </button>
             </div>
-            <button type="button" class="carousel-arrow" id="track-next" aria-label="Next Maps"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg></button>
+            <button type="button" class="carousel-arrow" id="track-next" aria-label="Next Maps"><svg viewBox="0 0 24 24"
+                fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="9 18 15 12 9 6" />
+              </svg></button>
           </div>
         </div>
 
         <div class="setup-group setup-wide">
-          <label><span class="lbl-ico"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M5 11l1.5-4.5A2 2 0 0 1 8.4 5h7.2a2 2 0 0 1 1.9 1.5L19 11h1a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1h-1v1a1 1 0 0 1-2 0v-1H7v1a1 1 0 0 1-2 0v-1H4a1 1 0 0 1-1-1v-5a1 1 0 0 1 1-1h1zm2.2-4L6.1 10.5h11.8L16.8 7H7.2zM7 14.5A1.5 1.5 0 1 0 7 11.5a1.5 1.5 0 0 0 0 3zm10 0a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3z"/></svg></span> Select Car</label>
+          <label><span class="lbl-ico"><svg viewBox="0 0 24 24" fill="currentColor">
+                <path
+                  d="M5 11l1.5-4.5A2 2 0 0 1 8.4 5h7.2a2 2 0 0 1 1.9 1.5L19 11h1a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1h-1v1a1 1 0 0 1-2 0v-1H7v1a1 1 0 0 1-2 0v-1H4a1 1 0 0 1-1-1v-5a1 1 0 0 1 1-1h1zm2.2-4L6.1 10.5h11.8L16.8 7H7.2zM7 14.5A1.5 1.5 0 1 0 7 11.5a1.5 1.5 0 0 0 0 3zm10 0a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3z" />
+              </svg></span> Select Car</label>
           <div class="carousel-wrap">
-            <button type="button" class="carousel-arrow" id="car-prev" aria-label="Previous Cars"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg></button>
+            <button type="button" class="carousel-arrow" id="car-prev" aria-label="Previous Cars"><svg
+                viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"
+                stroke-linejoin="round">
+                <polyline points="15 18 9 12 15 6" />
+              </svg></button>
             <div class="card-carousel car-carousel" id="car-select">
               <button data-val="cartoon_sports" class="thumb-card car-card active">
-                <span class="check-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>
+                <span class="check-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5"
+                    stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="20 6 9 17 4 12" />
+                  </svg></span>
                 <img class="car-thumb" src="/ui-car-ae86.png" alt="AE86 Levin GT" />
                 <span class="card-caption">AE86 Levin GT</span>
               </button>
               <button data-val="awesome_jdm" class="thumb-card car-card">
-                <span class="check-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>
+                <span class="check-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5"
+                    stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="20 6 9 17 4 12" />
+                  </svg></span>
                 <img class="car-thumb" src="/ui-car-180sx.png" alt="Nissan 180SX" />
                 <span class="card-caption">Nissan 180SX</span>
               </button>
               <button data-val="fennec" class="thumb-card car-card">
-                <span class="check-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>
+                <span class="check-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5"
+                    stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="20 6 9 17 4 12" />
+                  </svg></span>
                 <img class="car-thumb" src="/ui-car-fennec.png" alt="Fennec GT" />
                 <span class="card-caption">Fennec GT</span>
               </button>
               <button data-val="cyberpunk" class="thumb-card car-card">
-                <span class="check-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>
+                <span class="check-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5"
+                    stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="20 6 9 17 4 12" />
+                  </svg></span>
                 <img class="car-thumb" src="/ui-car-quadra.png" alt="Quadra Turbo-R" />
                 <span class="card-caption">Quadra Turbo-R</span>
               </button>
               <button data-val="modern_sports" class="thumb-card car-card">
-                <span class="check-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>
+                <span class="check-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5"
+                    stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="20 6 9 17 4 12" />
+                  </svg></span>
                 <img class="car-thumb" src="/ui-car-ferrari.png" alt="Ferrari 488 GTB" />
                 <span class="card-caption">Ferrari 488 GTB</span>
               </button>
               <button data-val="cartoon_racer" class="thumb-card car-card">
-                <span class="check-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>
+                <span class="check-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5"
+                    stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="20 6 9 17 4 12" />
+                  </svg></span>
                 <img class="car-thumb" src="/ui-car-abarth.png" alt="Abarth 595 Corsa" />
                 <span class="card-caption">Abarth 595 Corsa</span>
               </button>
             </div>
-            <button type="button" class="carousel-arrow" id="car-next" aria-label="Next Cars"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg></button>
+            <button type="button" class="carousel-arrow" id="car-next" aria-label="Next Cars"><svg viewBox="0 0 24 24"
+                fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="9 18 15 12 9 6" />
+              </svg></button>
           </div>
         </div>
 
         <div class="setup-group setup-wide">
-          <label><span class="lbl-ico"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 12a4.5 4.5 0 1 0-4.5-4.5A4.5 4.5 0 0 0 12 12zm0 2c-4.4 0-8 2.2-8 5v1h16v-1c0-2.8-3.6-5-8-5z"/></svg></span> Select Driver</label>
+          <label><span class="lbl-ico"><svg viewBox="0 0 24 24" fill="currentColor">
+                <path
+                  d="M12 12a4.5 4.5 0 1 0-4.5-4.5A4.5 4.5 0 0 0 12 12zm0 2c-4.4 0-8 2.2-8 5v1h16v-1c0-2.8-3.6-5-8-5z" />
+              </svg></span> Select Driver</label>
           <div class="driver-row" id="character-select">
             <button data-val="racer_girl" class="driver-pill active">
               <img class="driver-thumb" src="/ui-driver-pro.png" alt="Pro Suit" />
               <span class="driver-name">Pro Suit</span>
-              <span class="check-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>
+              <span class="check-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5"
+                  stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="20 6 9 17 4 12" />
+                </svg></span>
             </button>
             <button data-val="hinata_bikini" class="driver-pill">
               <img class="driver-thumb" src="/ui-driver-hinata.png" alt="Hinata" />
               <span class="driver-name">Hinata</span>
-              <span class="check-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>
+              <span class="check-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5"
+                  stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="20 6 9 17 4 12" />
+                </svg></span>
             </button>
             <button data-val="race_driver" class="driver-pill">
               <img class="driver-thumb" src="/ui-driver-moto.png" alt="Moto Driver" />
               <span class="driver-name">Moto Driver</span>
-              <span class="check-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>
+              <span class="check-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5"
+                  stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="20 6 9 17 4 12" />
+                </svg></span>
             </button>
           </div>
         </div>
+      </div>
+    </div>
+
+    <!-- Floating Right Local Split-Screen Match Card (2P / 3P + Game Controllers) -->
+    <div id="split-lobby-card" class="mp-lobby-card split-lobby-card arcade-panel hidden">
+      <div class="mp-header">
+        <div class="mp-title-wrap">
+          <span id="split-pad-dot" class="mp-dot"></span>
+          <span class="mp-title">LOCAL CONTROLLER MATCH</span>
+        </div>
+        <span id="split-pad-badge" class="mp-status-pill">0 PADS</span>
+      </div>
+
+      <div class="split-top-controls">
+        <div class="split-seg" id="split-count-switch">
+          <button type="button" data-val="2" class="active">2 PLAYERS</button>
+          <button type="button" data-val="3">3 PLAYERS</button>
+        </div>
+        <label class="mp-checkbox-label" title="Add AI Cars to fill 4-car grid">
+          <input id="split-aifill-chk" type="checkbox" checked />
+          <span>AI Bots</span>
+        </label>
+      </div>
+
+      <div id="split-layout-row" class="split-layout-row">
+        <span class="split-mini-lbl">VIEW</span>
+        <div class="split-seg" id="split-layout-switch">
+          <button type="button" data-val="single" class="active">SINGLE WINDOW</button>
+          <button type="button" data-val="split">SPLIT SCREEN</button>
+        </div>
+      </div>
+
+      <div id="split-pads-bar" class="split-pads-bar">
+        <span class="pad-chip" id="pad-chip-0"><i class="pad-led"></i>PAD 1</span>
+        <span class="pad-chip" id="pad-chip-1"><i class="pad-led"></i>PAD 2</span>
+        <span class="pad-chip" id="pad-chip-2"><i class="pad-led"></i>PAD 3</span>
+      </div>
+
+      <div id="split-players-list" class="split-players-list">
+        <div class="split-player-row" data-slot="0">
+          <div class="split-row-head">
+            <span class="split-p-tag" style="--pcol:#a6ff24">P1</span>
+            <span class="split-p-label">PLAYER 1</span>
+            <button type="button" class="split-src-btn" data-slot="0" title="Click to switch controller or keyboard">AUTO</button>
+          </div>
+          <div class="split-pickers">
+            <div class="split-picker">
+              <button type="button" class="sp-arr sp-car-prev" data-slot="0">&lt;</button>
+              <span class="sp-val sp-car-val">AE86 Levin GT</span>
+              <button type="button" class="sp-arr sp-car-next" data-slot="0">&gt;</button>
+            </div>
+            <div class="split-picker">
+              <button type="button" class="sp-arr sp-drv-prev" data-slot="0">&lt;</button>
+              <span class="sp-val sp-drv-val">Pro Suit</span>
+              <button type="button" class="sp-arr sp-drv-next" data-slot="0">&gt;</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="split-player-row" data-slot="1">
+          <div class="split-row-head">
+            <span class="split-p-tag" style="--pcol:#38bdf8">P2</span>
+            <span class="split-p-label">PLAYER 2</span>
+            <button type="button" class="split-src-btn" data-slot="1" title="Click to switch controller or keyboard">AUTO</button>
+          </div>
+          <div class="split-pickers">
+            <div class="split-picker">
+              <button type="button" class="sp-arr sp-car-prev" data-slot="1">&lt;</button>
+              <span class="sp-val sp-car-val">Nissan 180SX</span>
+              <button type="button" class="sp-arr sp-car-next" data-slot="1">&gt;</button>
+            </div>
+            <div class="split-picker">
+              <button type="button" class="sp-arr sp-drv-prev" data-slot="1">&lt;</button>
+              <span class="sp-val sp-drv-val">Hinata</span>
+              <button type="button" class="sp-arr sp-drv-next" data-slot="1">&gt;</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="split-player-row hidden" data-slot="2">
+          <div class="split-row-head">
+            <span class="split-p-tag" style="--pcol:#fb923c">P3</span>
+            <span class="split-p-label">PLAYER 3</span>
+            <button type="button" class="split-src-btn" data-slot="2" title="Click to switch controller or keyboard">AUTO</button>
+          </div>
+          <div class="split-pickers">
+            <div class="split-picker">
+              <button type="button" class="sp-arr sp-car-prev" data-slot="2">&lt;</button>
+              <span class="sp-val sp-car-val">Fennec GT</span>
+              <button type="button" class="sp-arr sp-car-next" data-slot="2">&gt;</button>
+            </div>
+            <div class="split-picker">
+              <button type="button" class="sp-arr sp-drv-prev" data-slot="2">&lt;</button>
+              <span class="sp-val sp-drv-val">Moto Driver</span>
+              <button type="button" class="sp-arr sp-drv-next" data-slot="2">&gt;</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="split-ctrl-legend">
+        <span><b>RT / A</b> Gas &amp; Jump</span>
+        <span><b>LT</b> Brake / Rev</span>
+        <span><b>LS</b> Steer &amp; Walk</span>
+        <span><b>B</b> Drift</span>
+        <span><b>LB</b> Boost / Sprint</span>
+        <span><b>RB / X</b> Aim &amp; Fire</span>
+        <span><b>Y</b> Drive Car</span>
+        <span><b>RS</b> Look</span>
       </div>
     </div>
 
@@ -528,9 +713,9 @@
 
       <div id="mp-in-room" class="hidden">
         <div class="mp-room-banner">
-          <div>
-            <div class="mp-room-label">ROOM CODE</div>
-            <div id="mp-room-code" class="mp-room-code">----</div>
+          <div class="mp-room-code-wrap">
+            <span class="mp-room-label">ROOM CODE</span>
+            <span id="mp-room-code" class="mp-room-code">----</span>
           </div>
           <div class="mp-room-actions">
             <button id="mp-mic-btn" class="mp-mini-btn mp-mic-btn" type="button" title="Toggle Voice Mic">MIC OFF</button>
@@ -565,7 +750,9 @@
     <!-- Bottom-Center Window Start Session Button -->
     <button id="btn-start" class="btn-primary arcade-start-btn start-dock hidden">
       <img class="start-flag-img" src="/ui-flag-icon.png" alt="" />
-      <span class="start-play-ico"><svg viewBox="0 0 24 24" fill="currentColor"><polygon points="6,3 20,12 6,21"/></svg></span>
+      <span class="start-play-ico"><svg viewBox="0 0 24 24" fill="currentColor">
+          <polygon points="6,3 20,12 6,21" />
+        </svg></span>
       <span class="start-text">START SESSION</span>
       <img class="start-flag-img" src="/ui-flag-icon.png" alt="" />
     </button>
@@ -579,20 +766,28 @@
             <span>RACE SETTINGS &amp; CONTROLS</span>
           </div>
           <button id="settings-close-btn" class="settings-close-btn" type="button" aria-label="Close Settings">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round">
+              <line x1="18" y1="6" x2="6" y2="18" />
+              <line x1="6" y1="6" x2="18" y2="18" />
+            </svg>
           </button>
         </div>
 
         <div class="setup-grid">
           <div class="setup-group">
-            <label><span class="lbl-ico"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 7h12a4 4 0 0 1 3.9 4.9l-.8 3.6A2.5 2.5 0 0 1 16.5 16l-1.5-1.5H9L7.5 16a2.5 2.5 0 0 1-4.6-.5l-.8-3.6A4 4 0 0 1 6 7zm1 2.5v1.5H5.5v1.5H7V14h1.5v-1.5H10V11H8.5V9.5H7zm9.2 1.2a1 1 0 1 0 0 2 1 1 0 0 0 0-2zm2.3 1.8a1 1 0 1 0 0 2 1 1 0 0 0 0-2z"/></svg></span> Mode</label>
+            <label><span class="lbl-ico"><svg viewBox="0 0 24 24" fill="currentColor">
+                  <path
+                    d="M6 7h12a4 4 0 0 1 3.9 4.9l-.8 3.6A2.5 2.5 0 0 1 16.5 16l-1.5-1.5H9L7.5 16a2.5 2.5 0 0 1-4.6-.5l-.8-3.6A4 4 0 0 1 6 7zm1 2.5v1.5H5.5v1.5H7V14h1.5v-1.5H10V11H8.5V9.5H7zm9.2 1.2a1 1 0 1 0 0 2 1 1 0 0 0 0-2zm2.3 1.8a1 1 0 1 0 0 2 1 1 0 0 0 0-2z" />
+                </svg></span> Mode</label>
             <div class="segmented" id="mode-select">
               <button data-val="race" class="active">GP Race (3 AI)</button>
               <button data-val="timeattack">Time Attack</button>
             </div>
           </div>
           <div class="setup-group" id="laps-group">
-            <label><span class="lbl-ico"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M5 3v18h2v-7h5l1 2h6V5h-5l-1-2H5z"/></svg></span> Race Distance</label>
+            <label><span class="lbl-ico"><svg viewBox="0 0 24 24" fill="currentColor">
+                  <path d="M5 3v18h2v-7h5l1 2h6V5h-5l-1-2H5z" />
+                </svg></span> Race Distance</label>
             <div class="segmented" id="laps-select">
               <button data-val="1">1 Lap</button>
               <button data-val="3" class="active">3 Laps</button>
@@ -600,14 +795,20 @@
             </div>
           </div>
           <div class="setup-group">
-            <label><span class="lbl-ico"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M19.14 12.94a7.9 7.9 0 0 0 .06-.94 7.9 7.9 0 0 0-.06-.94l2.03-1.58a.5.5 0 0 0 .12-.64l-1.92-3.32a.5.5 0 0 0-.6-.22l-2.39.96a7.2 7.2 0 0 0-1.62-.94l-.36-2.54a.48.48 0 0 0-.48-.42h-3.84a.48.48 0 0 0-.48.42l-.36 2.54c-.57.23-1.12.54-1.62.94l-2.39-.96a.5.5 0 0 0-.6.22L2.7 8.84a.5.5 0 0 0 .12.64l2.03 1.58a7.9 7.9 0 0 0-.06.94c0 .32.02.63.06.94l-2.03 1.58a.5.5 0 0 0-.12.64l1.92 3.32c.13.22.39.3.6.22l2.39-.96c.5.4 1.05.71 1.62.94l.36 2.54c.05.24.24.42.48.42h3.84c.24 0 .44-.18.48-.42l.36-2.54c.57-.23 1.12-.54 1.62-.94l2.39.96c.22.08.47 0 .6-.22l1.92-3.32a.5.5 0 0 0-.12-.64l-2.01-1.58zM12 15.5A3.5 3.5 0 1 1 12 8.5a3.5 3.5 0 0 1 0 7z"/></svg></span> Transmission</label>
+            <label><span class="lbl-ico"><svg viewBox="0 0 24 24" fill="currentColor">
+                  <path
+                    d="M19.14 12.94a7.9 7.9 0 0 0 .06-.94 7.9 7.9 0 0 0-.06-.94l2.03-1.58a.5.5 0 0 0 .12-.64l-1.92-3.32a.5.5 0 0 0-.6-.22l-2.39.96a7.2 7.2 0 0 0-1.62-.94l-.36-2.54a.48.48 0 0 0-.48-.42h-3.84a.48.48 0 0 0-.48.42l-.36 2.54c-.57.23-1.12.54-1.62.94l-2.39-.96a.5.5 0 0 0-.6.22L2.7 8.84a.5.5 0 0 0 .12.64l2.03 1.58a7.9 7.9 0 0 0-.06.94c0 .32.02.63.06.94l-2.03 1.58a.5.5 0 0 0-.12.64l1.92 3.32c.13.22.39.3.6.22l2.39-.96c.5.4 1.05.71 1.62.94l.36 2.54c.05.24.24.42.48.42h3.84c.24 0 .44-.18.48-.42l.36-2.54c.57-.23 1.12-.54 1.62-.94l2.39.96c.22.08.47 0 .6-.22l1.92-3.32a.5.5 0 0 0-.12-.64l-2.01-1.58zM12 15.5A3.5 3.5 0 1 1 12 8.5a3.5 3.5 0 0 1 0 7z" />
+                </svg></span> Transmission</label>
             <div class="segmented" id="gearbox-select">
               <button data-val="auto" class="active">Automatic</button>
               <button data-val="manual">Manual (Q/E)</button>
             </div>
           </div>
           <div class="setup-group">
-            <label><span class="lbl-ico"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M3 4h18a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1h-7v2h3v2H7v-2h3v-2H3a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zm1 2v10h16V6H4z"/></svg></span> Graphics Quality</label>
+            <label><span class="lbl-ico"><svg viewBox="0 0 24 24" fill="currentColor">
+                  <path
+                    d="M3 4h18a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1h-7v2h3v2H7v-2h3v-2H3a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zm1 2v10h16V6H4z" />
+                </svg></span> Graphics Quality</label>
             <div class="segmented" id="quality-select">
               <button data-val="high">High</button>
               <button data-val="balanced" class="active">Balanced</button>
@@ -617,15 +818,21 @@
         </div>
 
         <div class="controls-card">
-          <div class="controls-card-title"><span class="lbl-ico"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M3 5h18a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2zm2 4v2h2V9H5zm3 0v2h2V9H8zm3 0v2h2V9h-2zm3 0v2h2V9h-2zm3 0v2h2V9h-2zM7 13v2h10v-2H7z"/></svg></span> Controls</div>
+          <div class="controls-card-title"><span class="lbl-ico"><svg viewBox="0 0 24 24" fill="currentColor">
+                <path
+                  d="M3 5h18a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2zm2 4v2h2V9H5zm3 0v2h2V9H8zm3 0v2h2V9h-2zm3 0v2h2V9h-2zm3 0v2h2V9h-2zM7 13v2h10v-2H7z" />
+              </svg></span> Controls</div>
           <div class="controls-key-grid">
-            <div class="ctrl-item"><span class="keys-row"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></span><span>Steer</span></div>
-            <div class="ctrl-item"><span class="keys-row"><kbd>UP</kbd><kbd>DN</kbd></span><span>Throttle / Brake</span></div>
+            <div class="ctrl-item"><span
+                class="keys-row"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></span><span>Steer</span></div>
+            <div class="ctrl-item"><span class="keys-row"><kbd>UP</kbd><kbd>DN</kbd></span><span>Throttle / Brake</span>
+            </div>
             <div class="ctrl-item"><span class="keys-row"><kbd>Space</kbd></span><span>Handbrake</span></div>
             <div class="ctrl-item"><span class="keys-row"><kbd>Shift</kbd></span><span>Nitro</span></div>
             <div class="ctrl-item"><span class="keys-row"><kbd>F</kbd></span><span>Fire</span></div>
             <div class="ctrl-item"><span class="keys-row"><kbd>C</kbd></span><span>Camera</span></div>
             <div class="ctrl-item"><span class="keys-row"><kbd>M</kbd></span><span>Audio</span></div>
+            <div class="ctrl-item"><span class="keys-row"><kbd>PAD</kbd></span><span>Controller</span></div>
           </div>
         </div>
 
@@ -643,15 +850,17 @@
     <div class="hud-top-left">
       <div class="hud-panel timing-panel">
         <div class="panel-blur-layer timing-blur" aria-hidden="true"></div>
-        <svg class="panel-chrome-svg timing-chrome-svg" viewBox="0 0 310 218" preserveAspectRatio="none" aria-hidden="true">
+        <svg class="panel-chrome-svg timing-chrome-svg" viewBox="0 0 310 218" preserveAspectRatio="none"
+          aria-hidden="true">
           <defs>
             <clipPath id="timing-bg-clip" clipPathUnits="objectBoundingBox">
-              <path d="M 0.0581 0.0092 L 0.9387 0.0092 Q 0.9935 0.0092, 0.9835 0.0858 L 0.8752 0.9097 Q 0.8645 0.9908, 0.8065 0.9908 L 0.0581 0.9908 Q 0.0065 0.9908, 0.0065 0.9174 L 0.0065 0.0826 Q 0.0065 0.0092, 0.0581 0.0092 Z" />
+              <path
+                d="M 0.0581 0.0092 L 0.9387 0.0092 Q 0.9935 0.0092, 0.9835 0.0858 L 0.8752 0.9097 Q 0.8645 0.9908, 0.8065 0.9908 L 0.0581 0.9908 Q 0.0065 0.9908, 0.0065 0.9174 L 0.0065 0.0826 Q 0.0065 0.0092, 0.0581 0.0092 Z" />
             </clipPath>
             <linearGradient id="timing-fill-grad" x1="0" y1="0" x2="1" y2="1">
-              <stop offset="0%" stop-color="#1e2f38" stop-opacity="0.86" />
-              <stop offset="52%" stop-color="#121e26" stop-opacity="0.88" />
-              <stop offset="100%" stop-color="#0d171c" stop-opacity="0.92" />
+              <stop offset="0%" stop-color="#1e2f38" stop-opacity="0.91" />
+              <stop offset="52%" stop-color="#121e26" stop-opacity="0.93" />
+              <stop offset="100%" stop-color="#0d171c" stop-opacity="0.95" />
             </linearGradient>
             <radialGradient id="timing-lime-bl" cx="0.10" cy="0.88" r="0.52">
               <stop offset="0%" stop-color="#8cff1a" stop-opacity="0.22" />
@@ -682,20 +891,34 @@
               <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
             </linearGradient>
           </defs>
-          <path d="M 18 2 L 291 2 Q 308 2, 304.88 18.71 L 271.31 198.31 Q 268 216, 250 216 L 18 216 Q 2 216, 2 200 L 2 18 Q 2 2, 18 2 Z" fill="url(#timing-fill-grad)" />
-          <path d="M 18 2 L 291 2 Q 308 2, 304.88 18.71 L 271.31 198.31 Q 268 216, 250 216 L 18 216 Q 2 216, 2 200 L 2 18 Q 2 2, 18 2 Z" fill="url(#timing-lime-bl)" />
-          <path d="M 18 2 L 291 2 Q 308 2, 304.88 18.71 L 271.31 198.31 Q 268 216, 250 216 L 18 216 Q 2 216, 2 200 L 2 18 Q 2 2, 18 2 Z" fill="url(#timing-lime-tr)" />
+          <path
+            d="M 18 2 L 291 2 Q 308 2, 304.88 18.71 L 271.31 198.31 Q 268 216, 250 216 L 18 216 Q 2 216, 2 200 L 2 18 Q 2 2, 18 2 Z"
+            fill="url(#timing-fill-grad)" />
+          <path
+            d="M 18 2 L 291 2 Q 308 2, 304.88 18.71 L 271.31 198.31 Q 268 216, 250 216 L 18 216 Q 2 216, 2 200 L 2 18 Q 2 2, 18 2 Z"
+            fill="url(#timing-lime-bl)" />
+          <path
+            d="M 18 2 L 291 2 Q 308 2, 304.88 18.71 L 271.31 198.31 Q 268 216, 250 216 L 18 216 Q 2 216, 2 200 L 2 18 Q 2 2, 18 2 Z"
+            fill="url(#timing-lime-tr)" />
           <!-- Top frosted glass pocket -->
-          <path d="M 18 2 L 291 2 Q 308 2, 304.88 18.71 L 293.8 78 Q 160 80, 18 82 Q 2 83, 2 96 L 2 18 Q 2 2, 18 2 Z" fill="url(#timing-sheen)" />
+          <path d="M 18 2 L 291 2 Q 308 2, 304.88 18.71 L 293.8 78 Q 160 80, 18 82 Q 2 83, 2 96 L 2 18 Q 2 2, 18 2 Z"
+            fill="url(#timing-sheen)" />
           <!-- Seamless continuous hairline neon-lime outer rim -->
-          <path d="M 18 2 L 291 2 Q 308 2, 304.88 18.71 L 271.31 198.31 Q 268 216, 250 216 L 18 216 Q 2 216, 2 200 L 2 18 Q 2 2, 18 2 Z" fill="none" stroke="url(#timing-stroke-grad)" stroke-width="1.4" vector-effect="non-scaling-stroke" />
+          <path
+            d="M 18 2 L 291 2 Q 308 2, 304.88 18.71 L 271.31 198.31 Q 268 216, 250 216 L 18 216 Q 2 216, 2 200 L 2 18 Q 2 2, 18 2 Z"
+            fill="none" stroke="url(#timing-stroke-grad)" stroke-width="1.4" vector-effect="non-scaling-stroke" />
         </svg>
 
         <div class="timing-content">
           <div class="timing-header">
             <div class="timing-track-row">
               <div class="track-title-badge">
-                <svg class="track-flag-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 21V4"/><path d="M4 4h11l-1.5 4L16 12H4" fill="currentColor" opacity="0.9"/><path d="M8 4v4h3V4M11 8v4h3V8" fill="#0d171c" stroke="none"/></svg>
+                <svg class="track-flag-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                  stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M4 21V4" />
+                  <path d="M4 4h11l-1.5 4L16 12H4" fill="currentColor" opacity="0.9" />
+                  <path d="M8 4v4h3V4M11 8v4h3V8" fill="#0d171c" stroke="none" />
+                </svg>
                 <span id="hud-track-name" class="track-title-text">Grand Prix</span>
               </div>
               <div class="lap-box">
@@ -718,35 +941,56 @@
           <div class="timing-rows">
             <div class="time-row">
               <span class="t-label">
-                <svg class="t-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>
+                <svg class="t-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                  stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="12" cy="12" r="9" />
+                  <polyline points="12 7 12 12 15.5 14" />
+                </svg>
                 <span>Current</span>
               </span>
               <span class="t-val" id="hud-cur-lap">0:00.000</span>
             </div>
             <div class="time-row">
               <span class="t-label">
-                <svg class="t-ico" viewBox="0 0 24 24" fill="currentColor"><polygon points="12 2.5 14.9 8.6 21.6 9.5 16.7 14.2 17.9 20.9 12 17.7 6.1 20.9 7.3 14.2 2.4 9.5 9.1 8.6"/></svg>
+                <svg class="t-ico" viewBox="0 0 24 24" fill="currentColor">
+                  <polygon
+                    points="12 2.5 14.9 8.6 21.6 9.5 16.7 14.2 17.9 20.9 12 17.7 6.1 20.9 7.3 14.2 2.4 9.5 9.1 8.6" />
+                </svg>
                 <span>Best Lap</span>
               </span>
               <span class="t-val best" id="hud-best-lap">--:--.---</span>
             </div>
             <div class="time-row small">
               <span class="t-label">
-                <svg class="t-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M5 20L9.5 4M19 20L14.5 4"/><path d="M12 6v2.5M12 11.5v2.5M12 17v2"/></svg>
+                <svg class="t-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"
+                  stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M5 20L9.5 4M19 20L14.5 4" />
+                  <path d="M12 6v2.5M12 11.5v2.5M12 17v2" />
+                </svg>
                 <span>Surface</span>
               </span>
               <span class="t-val surface" id="hud-surface">Tarmac</span>
             </div>
             <div class="time-row small">
               <span class="t-label">
-                <svg class="t-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 14l4-4"/><path d="M3.34 17a10 10 0 1 1 17.32 0"/><circle cx="12" cy="14" r="1.4" fill="currentColor"/></svg>
+                <svg class="t-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"
+                  stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 14l4-4" />
+                  <path d="M3.34 17a10 10 0 1 1 17.32 0" />
+                  <circle cx="12" cy="14" r="1.4" fill="currentColor" />
+                </svg>
                 <span>FPS</span>
               </span>
               <span class="t-val" id="hud-fps">60</span>
             </div>
             <div class="time-row small hidden" id="hud-ping-row">
               <span class="t-label">
-                <svg class="t-ico" viewBox="0 0 24 24" fill="currentColor"><rect x="3" y="16" width="3" height="5" rx="1"/><rect x="8.5" y="12.5" width="3" height="8.5" rx="1"/><rect x="14" y="8.5" width="3" height="12.5" rx="1"/><rect x="19.5" y="4.5" width="3" height="16.5" rx="1"/></svg>
+                <svg class="t-ico" viewBox="0 0 24 24" fill="currentColor">
+                  <rect x="3" y="16" width="3" height="5" rx="1" />
+                  <rect x="8.5" y="12.5" width="3" height="8.5" rx="1" />
+                  <rect x="14" y="8.5" width="3" height="12.5" rx="1" />
+                  <rect x="19.5" y="4.5" width="3" height="16.5" rx="1" />
+                </svg>
                 <span>Ping</span>
               </span>
               <span class="t-val" id="hud-ping">0 ms</span>
@@ -762,35 +1006,51 @@
     <div class="hud-top-right">
       <div class="hud-actions">
         <button class="hud-btn hud-icon-btn" id="btn-pause" title="Settings / Menu (Esc)" aria-label="Menu">
-          <svg viewBox="0 0 24 24" fill="currentColor"><path d="M19.14 12.94a7.43 7.43 0 0 0 .05-.94 7.43 7.43 0 0 0-.05-.94l2.03-1.58a.5.5 0 0 0 .12-.64l-1.92-3.32a.5.5 0 0 0-.6-.22l-2.39.96a7.14 7.14 0 0 0-1.63-.94l-.36-2.54a.49.49 0 0 0-.49-.42h-3.84a.49.49 0 0 0-.49.42l-.36 2.54c-.58.23-1.13.55-1.63.94l-2.39-.96a.5.5 0 0 0-.6.22L2.71 8.84a.5.5 0 0 0 .12.64l2.03 1.58a7.43 7.43 0 0 0-.05.94 7.43 7.43 0 0 0 .05.94L2.83 14.52a.5.5 0 0 0-.12.64l1.92 3.32a.5.5 0 0 0 .6.22l2.39-.96c.5.39 1.05.71 1.63.94l.36 2.54a.49.49 0 0 0 .49.42h3.84a.49.49 0 0 0 .49-.42l.36-2.54c.58-.23 1.13-.55 1.63-.94l2.39.96a.5.5 0 0 0 .6-.22l1.92-3.32a.5.5 0 0 0-.12-.64l-2.03-1.58zM12 15.5A3.5 3.5 0 1 1 15.5 12 3.5 3.5 0 0 1 12 15.5z"/></svg>
+          <svg viewBox="0 0 24 24" fill="currentColor">
+            <path
+              d="M19.14 12.94a7.43 7.43 0 0 0 .05-.94 7.43 7.43 0 0 0-.05-.94l2.03-1.58a.5.5 0 0 0 .12-.64l-1.92-3.32a.5.5 0 0 0-.6-.22l-2.39.96a7.14 7.14 0 0 0-1.63-.94l-.36-2.54a.49.49 0 0 0-.49-.42h-3.84a.49.49 0 0 0-.49.42l-.36 2.54c-.58.23-1.13.55-1.63.94l-2.39-.96a.5.5 0 0 0-.6.22L2.71 8.84a.5.5 0 0 0 .12.64l2.03 1.58a7.43 7.43 0 0 0-.05.94 7.43 7.43 0 0 0 .05.94L2.83 14.52a.5.5 0 0 0-.12.64l1.92 3.32a.5.5 0 0 0 .6.22l2.39-.96c.5.39 1.05.71 1.63.94l.36 2.54a.49.49 0 0 0 .49.42h3.84a.49.49 0 0 0 .49-.42l.36-2.54c.58-.23 1.13-.55 1.63-.94l2.39.96a.5.5 0 0 0 .6-.22l1.92-3.32a.5.5 0 0 0-.12-.64l-2.03-1.58zM12 15.5A3.5 3.5 0 1 1 15.5 12 3.5 3.5 0 0 1 12 15.5z" />
+          </svg>
         </button>
         <button class="hud-btn hud-icon-btn" id="btn-cam" title="Switch Camera (C)" aria-label="Camera">
-          <svg viewBox="0 0 24 24" fill="currentColor"><path d="M17 10.5V7a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-3.5l4 4v-11l-4 4z"/></svg>
+          <svg viewBox="0 0 24 24" fill="currentColor">
+            <path d="M17 10.5V7a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-3.5l4 4v-11l-4 4z" />
+          </svg>
         </button>
         <button class="hud-btn hud-icon-btn" id="btn-mute" title="Toggle Game SFX (M)" aria-label="SFX">
-          <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 3v10.55A4 4 0 1 0 14 17V7h4V3h-6z"/></svg>
+          <svg viewBox="0 0 24 24" fill="currentColor">
+            <path d="M12 3v10.55A4 4 0 1 0 14 17V7h4V3h-6z" />
+          </svg>
           <span class="ico-badge ico-slash"></span>
         </button>
-        <button class="hud-btn hud-icon-btn hidden" id="btn-spk" title="Voice Chat Audio (All / Muted)" aria-label="Voice Audio">
-          <svg viewBox="0 0 24 24" fill="currentColor"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 7.97v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/></svg>
+        <button class="hud-btn hud-icon-btn hidden" id="btn-spk" title="Voice Chat Audio (All / Muted)"
+          aria-label="Voice Audio">
+          <svg viewBox="0 0 24 24" fill="currentColor">
+            <path
+              d="M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 7.97v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z" />
+          </svg>
           <span class="ico-badge ico-all">All</span>
         </button>
         <button class="hud-btn hud-icon-btn is-muted hidden" id="btn-mic" title="Toggle Voice Mic (V)" aria-label="Mic">
-          <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a1 1 0 1 0-2 0 3 3 0 0 1-6 0 1 1 0 1 0-2 0 5 5 0 0 0 4 4.9V19H9a1 1 0 1 0 0 2h6a1 1 0 1 0 0-2h-2v-3.1A5 5 0 0 0 17 11z"/></svg>
+          <svg viewBox="0 0 24 24" fill="currentColor">
+            <path
+              d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a1 1 0 1 0-2 0 3 3 0 0 1-6 0 1 1 0 1 0-2 0 5 5 0 0 0 4 4.9V19H9a1 1 0 1 0 0 2h6a1 1 0 1 0 0-2h-2v-3.1A5 5 0 0 0 17 11z" />
+          </svg>
           <span class="ico-badge ico-slash"></span>
         </button>
       </div>
       <div class="hud-panel minimap-panel">
         <div class="panel-blur-layer minimap-blur" aria-hidden="true"></div>
-        <svg class="panel-chrome-svg minimap-chrome-svg" viewBox="0 0 148 176" preserveAspectRatio="none" aria-hidden="true">
+        <svg class="panel-chrome-svg minimap-chrome-svg" viewBox="0 0 148 176" preserveAspectRatio="none"
+          aria-hidden="true">
           <defs>
             <clipPath id="minimap-bg-clip" clipPathUnits="objectBoundingBox">
-              <path d="M 0.1216 0.0114 L 0.8784 0.0114 Q 0.9865 0.0114, 0.9865 0.1023 L 0.9865 0.8977 Q 0.9865 0.9886, 0.8784 0.9886 L 0.1216 0.9886 Q 0.0135 0.9886, 0.0135 0.8977 L 0.0135 0.1023 Q 0.0135 0.0114, 0.1216 0.0114 Z" />
+              <path
+                d="M 0.1216 0.0114 L 0.8784 0.0114 Q 0.9865 0.0114, 0.9865 0.1023 L 0.9865 0.8977 Q 0.9865 0.9886, 0.8784 0.9886 L 0.1216 0.9886 Q 0.0135 0.9886, 0.0135 0.8977 L 0.0135 0.1023 Q 0.0135 0.0114, 0.1216 0.0114 Z" />
             </clipPath>
             <linearGradient id="minimap-fill-grad" x1="0" y1="0" x2="1" y2="1">
-              <stop offset="0%" stop-color="#192c38" stop-opacity="0.88" />
-              <stop offset="60%" stop-color="#12212c" stop-opacity="0.91" />
-              <stop offset="100%" stop-color="#0d1820" stop-opacity="0.94" />
+              <stop offset="0%" stop-color="#192c38" stop-opacity="0.92" />
+              <stop offset="60%" stop-color="#12212c" stop-opacity="0.94" />
+              <stop offset="100%" stop-color="#0d1820" stop-opacity="0.96" />
             </linearGradient>
             <radialGradient id="minimap-lime-tl" cx="0.08" cy="0.08" r="0.52">
               <stop offset="0%" stop-color="#9eff1c" stop-opacity="0.20" />
@@ -803,15 +1063,22 @@
               <stop offset="100%" stop-color="#94a3b8" stop-opacity="0.16" />
             </linearGradient>
           </defs>
-          <path d="M 18 2 L 130 2 Q 146 2, 146 18 L 146 158 Q 146 174, 130 174 L 18 174 Q 2 174, 2 158 L 2 18 Q 2 2, 18 2 Z" fill="url(#minimap-fill-grad)" />
-          <path d="M 18 2 L 130 2 Q 146 2, 146 18 L 146 158 Q 146 174, 130 174 L 18 174 Q 2 174, 2 158 L 2 18 Q 2 2, 18 2 Z" fill="url(#minimap-lime-tl)" />
-          <path d="M 18 2 L 130 2 Q 146 2, 146 18 L 146 158 Q 146 174, 130 174 L 18 174 Q 2 174, 2 158 L 2 18 Q 2 2, 18 2 Z" fill="none" stroke="url(#minimap-rim-tl)" stroke-width="1.45" vector-effect="non-scaling-stroke" />
+          <path
+            d="M 18 2 L 130 2 Q 146 2, 146 18 L 146 158 Q 146 174, 130 174 L 18 174 Q 2 174, 2 158 L 2 18 Q 2 2, 18 2 Z"
+            fill="url(#minimap-fill-grad)" />
+          <path
+            d="M 18 2 L 130 2 Q 146 2, 146 18 L 146 158 Q 146 174, 130 174 L 18 174 Q 2 174, 2 158 L 2 18 Q 2 2, 18 2 Z"
+            fill="url(#minimap-lime-tl)" />
+          <path
+            d="M 18 2 L 130 2 Q 146 2, 146 18 L 146 158 Q 146 174, 130 174 L 18 174 Q 2 174, 2 158 L 2 18 Q 2 2, 18 2 Z"
+            fill="none" stroke="url(#minimap-rim-tl)" stroke-width="1.45" vector-effect="non-scaling-stroke" />
         </svg>
         <div class="minimap-content">
           <canvas id="minimap-canvas" width="210" height="210"></canvas>
           <div class="track-tag-pill">
             <svg class="map-pin-ico" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-              <path d="M12 2C8.13 2 5 5.13 5 9c0 5.25 7 13 7 13s7-7.75 7-13c0-3.87-3.13-7-7-7zm0 9.5a2.5 2.5 0 1 1 0-5 2.5 2.5 0 0 1 0 5z" />
+              <path
+                d="M12 2C8.13 2 5 5.13 5 9c0 5.25 7 13 7 13s7-7.75 7-13c0-3.87-3.13-7-7-7zm0 9.5a2.5 2.5 0 1 1 0-5 2.5 2.5 0 0 1 0 5z" />
             </svg>
             <div class="track-tag">GRAND PRIX</div>
           </div>
@@ -840,88 +1107,185 @@
       MOUSE LOOK • WASD RUN • SHIFT SPRINT • SPACE JUMP / WALL VAULT • [E] DRIVE
     </div>
 
+    <!-- Hold-F Target Lock & Aim Overlay -->
+    <div id="aim-overlay" class="aim-overlay hidden" aria-hidden="true">
+      <div class="aim-cand hidden" id="aim-cand-0"><span class="aim-cand-dist"></span></div>
+      <div class="aim-cand hidden" id="aim-cand-1"><span class="aim-cand-dist"></span></div>
+      <div class="aim-cand hidden" id="aim-cand-2"><span class="aim-cand-dist"></span></div>
+      <div class="aim-cand hidden" id="aim-cand-3"><span class="aim-cand-dist"></span></div>
+      <div class="aim-cand hidden" id="aim-cand-4"><span class="aim-cand-dist"></span></div>
+      <div class="aim-cand hidden" id="aim-cand-5"><span class="aim-cand-dist"></span></div>
+
+      <div id="aim-target-box" class="aim-target-box hidden">
+        <span class="aim-corner tl"></span>
+        <span class="aim-corner tr"></span>
+        <span class="aim-corner bl"></span>
+        <span class="aim-corner br"></span>
+        <div id="aim-target-tag" class="aim-target-tag">LOCKED</div>
+      </div>
+
+      <div id="aim-reticle" class="aim-reticle">
+        <svg viewBox="0 0 48 48" fill="none">
+          <circle cx="24" cy="24" r="14" stroke="currentColor" stroke-width="1.8" stroke-dasharray="10 6" />
+          <circle cx="24" cy="24" r="2.6" fill="currentColor" />
+          <line x1="24" y1="3" x2="24" y2="9" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+          <line x1="24" y1="39" x2="24" y2="45" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+          <line x1="3" y1="24" x2="9" y2="24" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+          <line x1="39" y1="24" x2="45" y2="24" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+        </svg>
+      </div>
+
+      <div id="aim-hint-pill" class="aim-hint-pill">
+        AIM TARGET WITH MOUSE OR <kbd>TAB</kbd> • RELEASE <kbd>F</kbd> FIRE • <kbd>RMB</kbd> CANCEL
+      </div>
+    </div>
+
     <!-- Bottom-Left: Equipped Roof Weapon 3D Box + Name -->
     <div id="weapon-panel" class="hud-panel weapon-panel hidden">
       <img id="weapon-icon" class="weapon-icon" src="" alt="" />
       <div id="weapon-name" class="weapon-name">ROCKET LAUNCHER</div>
     </div>
 
-    <!-- Bottom-Right: Tachometer / Speedometer Cluster -->
-    <div class="hud-panel speedo-panel">
-      <div class="panel-blur-layer speedo-blur" aria-hidden="true"></div>
-      <svg class="panel-chrome-svg speedo-chrome-svg" viewBox="0 0 288 128" preserveAspectRatio="none" aria-hidden="true">
+    <!-- Bottom-Right: Minimalist Circular Arc Tachometer / Speedometer -->
+    <div class="hud-panel speedo-panel speedo-dial">
+      <svg class="speedo-dial-svg" viewBox="0 0 200 200" aria-hidden="true">
         <defs>
-          <clipPath id="speedo-bg-clip" clipPathUnits="objectBoundingBox">
-            <path d="M 0.3333 0.0156 L 0.9444 0.0156 Q 0.9931 0.0156, 0.9826 0.1172 L 0.8958 0.8828 Q 0.8854 0.9844, 0.8368 0.9844 L 0.0590 0.9844 Q 0.0104 0.9844, 0.0208 0.8750 C 0.0417 0.6406, 0.0833 0.1875, 0.2014 0.0625 Q 0.2465 0.0156, 0.3333 0.0156 Z" />
-          </clipPath>
-          <linearGradient id="speedo-fill-grad" x1="0" y1="0" x2="1" y2="1">
-            <stop offset="0%" stop-color="#141e1d" stop-opacity="0.88" />
-            <stop offset="55%" stop-color="#0b1213" stop-opacity="0.92" />
-            <stop offset="100%" stop-color="#091310" stop-opacity="0.95" />
-          </linearGradient>
-          <radialGradient id="speedo-lime-bl" cx="0.14" cy="0.86" r="0.46">
-            <stop offset="0%" stop-color="#9eff1c" stop-opacity="0.22" />
-            <stop offset="100%" stop-color="#9eff1c" stop-opacity="0" />
+          <radialGradient id="dial-vignette" cx="50%" cy="52%" r="50%">
+            <stop offset="0%" stop-color="#05080f" stop-opacity="0.58" />
+            <stop offset="68%" stop-color="#05080f" stop-opacity="0.34" />
+            <stop offset="100%" stop-color="#05080f" stop-opacity="0" />
           </radialGradient>
-          <radialGradient id="speedo-lime-br" cx="0.86" cy="0.84" r="0.42">
-            <stop offset="0%" stop-color="#9eff1c" stop-opacity="0.18" />
-            <stop offset="100%" stop-color="#9eff1c" stop-opacity="0" />
-          </radialGradient>
-          <linearGradient id="speedo-rim-grad" x1="0" y1="1" x2="1" y2="0">
-            <stop offset="0%" stop-color="#a6ff24" stop-opacity="0.95" />
-            <stop offset="42%" stop-color="#b8ff36" stop-opacity="0.96" />
-            <stop offset="78%" stop-color="#9be828" stop-opacity="0.72" />
-            <stop offset="100%" stop-color="#94a3b8" stop-opacity="0.45" />
-          </linearGradient>
         </defs>
-        <!-- Fuller sweeping aerodynamic dome shell + radial ambient corner tint -->
-        <path d="M 96 2 L 272 2 Q 286 2, 283 15 L 258 113 Q 255 126, 241 126 L 17 126 Q 3 126, 6 112 C 12 82, 24 24, 58 8 Q 71 2, 96 2 Z" fill="url(#speedo-fill-grad)" />
-        <path d="M 96 2 L 272 2 Q 286 2, 283 15 L 258 113 Q 255 126, 241 126 L 17 126 Q 3 126, 6 112 C 12 82, 24 24, 58 8 Q 71 2, 96 2 Z" fill="url(#speedo-lime-bl)" />
-        <path d="M 96 2 L 272 2 Q 286 2, 283 15 L 258 113 Q 255 126, 241 126 L 17 126 Q 3 126, 6 112 C 12 82, 24 24, 58 8 Q 71 2, 96 2 Z" fill="url(#speedo-lime-br)" />
-        <!-- Crisp hairline neon-lime outer rim -->
-        <path d="M 96 2 L 272 2 Q 286 2, 283 15 L 258 113 Q 255 126, 241 126 L 17 126 Q 3 126, 6 112 C 12 82, 24 24, 58 8 Q 71 2, 96 2 Z" fill="none" stroke="url(#speedo-rim-grad)" stroke-width="1.35" vector-effect="non-scaling-stroke" />
-        <!-- Thin slanted divider line + delicate pedal separator hairline -->
-        <line x1="117" y1="38" x2="108" y2="83" stroke="rgba(255, 255, 255, 0.30)" stroke-width="1.2" vector-effect="non-scaling-stroke" />
-        <line x1="28" y1="94" x2="252" y2="94" stroke="rgba(255, 255, 255, 0.08)" stroke-width="1" vector-effect="non-scaling-stroke" />
-        <!-- Bold 14-segment sweeping curved RPM bar nestled cleanly inside top hood -->
-        <g id="hud-rpm-segs" aria-hidden="true">
-          <path class="rpm-seg" d="M 35 33 C 40 27, 46 21.5, 52 18 L 50.5 24.5 C 45 26.5, 40 29.5, 35 33 Z" />
-          <path class="rpm-seg" d="M 55 16.5 C 60 13.8, 65 11.8, 70 10.5 L 68 19 C 63 20, 58 21.5, 53.5 23 Z" />
-          <path class="rpm-seg" d="M 73 10 C 78 9, 82 8.2, 87 8 L 85 18 C 80 18.2, 75 18.8, 71 19.2 Z" />
-          <path class="rpm-seg" d="M 90 8 L 103.5 8 L 101.5 18 L 88 18 Z" />
-          <path class="rpm-seg" d="M 106 8 L 119.5 8 L 117.5 18 L 104 18 Z" />
-          <path class="rpm-seg" d="M 122 8 L 135.5 8 L 133.5 18 L 120 18 Z" />
-          <path class="rpm-seg" d="M 138 8 L 151.5 8 L 149.5 18 L 136 18 Z" />
-          <path class="rpm-seg" d="M 154 8 L 167.5 8 L 165.5 18 L 152 18 Z" />
-          <path class="rpm-seg" d="M 170 8 L 183.5 8 L 181.5 18 L 168 18 Z" />
-          <path class="rpm-seg" d="M 186 8 L 199.5 8 L 197.5 18 L 184 18 Z" />
-          <path class="rpm-seg" d="M 202 8 L 215.5 8 L 213.5 18 L 200 18 Z" />
-          <path class="rpm-seg" d="M 218 8 L 231.5 8 L 229.5 18 L 216 18 Z" />
-          <path class="rpm-seg" d="M 234 8 L 247.5 8 L 245.5 18 L 232 18 Z" />
-          <path class="rpm-seg" d="M 250 8 L 266 8 Q 269 8, 268 12 L 266 18 L 248 18 Z" />
+        <circle cx="100" cy="100" r="96" fill="url(#dial-vignette)" />
+        <!-- Background faint track arc (150deg to 390deg, 240deg sweep, r=82) -->
+        <path class="dial-track-arc" d="M 28.99 141 A 82 82 0 1 1 171.01 141" />
+        <!-- Redline rim arc (7 to 8: 360deg to 390deg) -->
+        <path class="dial-redline-arc" d="M 182 100 A 82 82 0 0 1 171.01 141" />
+        <!-- Active white RPM progress arc -->
+        <path id="hud-rpm-arc" class="dial-active-arc" d="M 28.99 141 A 82 82 0 1 1 171.01 141"
+          stroke-dasharray="343.48" stroke-dashoffset="343.48" />
+        <!-- Procedural major/minor ticks + numerals 0..8 -->
+        <g id="hud-dial-ticks"></g>
+        <!-- Orange triangle pointer needle rotating around center (100,100) -->
+        <g id="hud-rpm-needle" class="dial-needle-group">
+          <polygon points="100,28 96.4,11.5 103.6,11.5" fill="#f59e0b" />
+          <polygon points="100,25.5 97.6,12.5 102.4,12.5" fill="#fb923c" />
         </g>
       </svg>
 
-      <div class="speedo-content">
-        <div class="rpm-bar-wrap">
-          <div id="hud-rpm-fill" class="rpm-bar-fill"></div>
+      <div class="speedo-dial-center">
+        <div class="dial-gear-box">
+          <span id="hud-gear">1</span>
         </div>
-        <div class="speedo-main">
-          <div class="gear-circle">
-            <span class="gear-label">GEAR</span>
-            <span id="hud-gear">N</span>
+        <div id="hud-speed" class="dial-speed">0</div>
+        <div class="dial-unit">KM/H</div>
+      </div>
+      <div id="hud-mode-label" class="dial-mode">RACE</div>
+    </div>
+
+    <!-- Multi-Controller Local Split-Screen Overlay (2P / 3P) -->
+    <div id="split-hud-layer" class="split-hud-layer hidden">
+      <div id="split-divider-v" class="split-divider-v"></div>
+      <div id="split-divider-h" class="split-divider-h hidden"></div>
+
+      <div id="split-pane-0" class="split-pane-hud">
+        <div class="sp-top-bar">
+          <div class="sp-id-group">
+            <span class="sp-badge">P1</span>
+            <span class="sp-pos">1ST / 4</span>
+            <span class="sp-lap">LAP 1/3</span>
           </div>
-          <div class="speed-readout">
-            <span id="hud-speed">0</span>
-            <span class="unit">KM/H</span>
+          <div class="sp-right-meta">
+            <span class="sp-status-pill hidden">REPAIR 0%</span>
+            <span class="sp-dev">PAD 1</span>
+            <span class="sp-hp-track"><i class="sp-dmg-fill"></i></span>
           </div>
         </div>
-        <div class="telemetry-bars">
-          <div class="t-bar"><span>THR</span>
-            <div><i id="bar-thr"></i></div>
+        <div class="sp-wrong-way hidden">WRONG WAY</div>
+        <div class="sp-banner hidden"></div>
+        <div class="sp-aim-lock hidden">LOCKED</div>
+        <div class="sp-drive-prompt hidden">PRESS [Y] OR [E] TO DRIVE CAR</div>
+        <div class="sp-weapon-box hidden">
+          <span class="sp-weapon-name">ROCKET</span>
+          <span class="sp-weapon-ammo">3/3</span>
+        </div>
+        <div class="sp-speedo-pill">
+          <span class="sp-gear">G1</span>
+          <span class="sp-speed">0</span>
+          <span class="sp-unit">KM/H</span>
+          <span class="sp-pedals"><i class="sp-thr-fill"></i><i class="sp-brk-fill"></i></span>
+        </div>
+      </div>
+
+      <div id="split-pane-1" class="split-pane-hud">
+        <div class="sp-top-bar">
+          <div class="sp-id-group">
+            <span class="sp-badge">P2</span>
+            <span class="sp-pos">2ND / 4</span>
+            <span class="sp-lap">LAP 1/3</span>
           </div>
-          <div class="t-bar brake"><span>BRK</span>
-            <div><i id="bar-brk"></i></div>
+          <div class="sp-right-meta">
+            <span class="sp-status-pill hidden">REPAIR 0%</span>
+            <span class="sp-dev">PAD 2</span>
+            <span class="sp-hp-track"><i class="sp-dmg-fill"></i></span>
+          </div>
+        </div>
+        <div class="sp-wrong-way hidden">WRONG WAY</div>
+        <div class="sp-banner hidden"></div>
+        <div class="sp-aim-lock hidden">LOCKED</div>
+        <div class="sp-drive-prompt hidden">PRESS [Y] OR [E] TO DRIVE CAR</div>
+        <div class="sp-weapon-box hidden">
+          <span class="sp-weapon-name">ROCKET</span>
+          <span class="sp-weapon-ammo">3/3</span>
+        </div>
+        <div class="sp-speedo-pill">
+          <span class="sp-gear">G1</span>
+          <span class="sp-speed">0</span>
+          <span class="sp-unit">KM/H</span>
+          <span class="sp-pedals"><i class="sp-thr-fill"></i><i class="sp-brk-fill"></i></span>
+        </div>
+      </div>
+
+      <div id="split-pane-2" class="split-pane-hud hidden">
+        <div class="sp-top-bar">
+          <div class="sp-id-group">
+            <span class="sp-badge">P3</span>
+            <span class="sp-pos">3RD / 4</span>
+            <span class="sp-lap">LAP 1/3</span>
+          </div>
+          <div class="sp-right-meta">
+            <span class="sp-status-pill hidden">REPAIR 0%</span>
+            <span class="sp-dev">PAD 3</span>
+            <span class="sp-hp-track"><i class="sp-dmg-fill"></i></span>
+          </div>
+        </div>
+        <div class="sp-wrong-way hidden">WRONG WAY</div>
+        <div class="sp-banner hidden"></div>
+        <div class="sp-aim-lock hidden">LOCKED</div>
+        <div class="sp-drive-prompt hidden">PRESS [Y] OR [E] TO DRIVE CAR</div>
+        <div class="sp-weapon-box hidden">
+          <span class="sp-weapon-name">ROCKET</span>
+          <span class="sp-weapon-ammo">3/3</span>
+        </div>
+        <div class="sp-speedo-pill">
+          <span class="sp-gear">G1</span>
+          <span class="sp-speed">0</span>
+          <span class="sp-unit">KM/H</span>
+          <span class="sp-pedals"><i class="sp-thr-fill"></i><i class="sp-brk-fill"></i></span>
+        </div>
+      </div>
+
+      <div id="split-telemetry-quad" class="split-telemetry-quad hidden">
+        <div class="sq-header">
+          <span>3-PLAYER LIVE RADAR</span>
+          <span id="split-quad-track" class="sq-track-tag">GRAND PRIX</span>
+        </div>
+        <div class="sq-body">
+          <canvas id="split-minimap-canvas" width="210" height="190"></canvas>
+          <div class="sq-side">
+            <div class="sq-sub">LIVE STANDINGS</div>
+            <div id="split-quad-roster" class="sq-roster"></div>
+            <div class="sq-ctrl-tip">RT/A Gas | LT Brake | B Drift | RB/X Fire | Y Drive Car | D-Up Cam</div>
           </div>
         </div>
       </div>

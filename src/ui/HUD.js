@@ -27,6 +27,12 @@ export class HUD {
     this._rosterNodes = [];
     this.elGear = document.getElementById('hud-gear');
     this.elSpeed = document.getElementById('hud-speed');
+    this.elRpmArc = document.getElementById('hud-rpm-arc');
+    this.elRpmNeedle = document.getElementById('hud-rpm-needle');
+    this.elDialTicks = document.getElementById('hud-dial-ticks');
+    this.elModeLabel = document.getElementById('hud-mode-label');
+    this._dialArcLen = 343.48;
+    this._buildDialTicks();
     this.elRpmFill = document.getElementById('hud-rpm-fill');
     this.rpmSegs = Array.from(document.querySelectorAll('#hud-rpm-segs .rpm-seg'));
     this.elThr = document.getElementById('bar-thr');
@@ -41,8 +47,19 @@ export class HUD {
     this.elWeaponAmmo = document.getElementById('weapon-ammo');
     this.elWeaponKills = document.getElementById('weapon-kills');
     this.elTouchFire = document.getElementById('t-fire');
+    this.elAimOverlay = document.getElementById('aim-overlay');
+    this.elAimReticle = document.getElementById('aim-reticle');
+    this.elAimTargetBox = document.getElementById('aim-target-box');
+    this.elAimTargetTag = document.getElementById('aim-target-tag');
+    this.aimCandNodes = Array.from({ length: 6 }, (_, i) => {
+      const el = document.getElementById(`aim-cand-${i}`);
+      return el ? { el, distEl: el.querySelector('.aim-cand-dist'), shown: false, text: '' } : null;
+    });
     this.elStartLights = document.getElementById('start-lights');
+    this.elLightsGantry = this.elStartLights?.querySelector('.lights-gantry') || null;
     this.elLightsText = document.getElementById('lights-text');
+    this._viewW = window.innerWidth || 1280;
+    this._viewH = window.innerHeight || 720;
     this.lightPods = Array.from(document.querySelectorAll('#start-lights .light-pod'));
     this.sectors = [
       document.getElementById('sec-1'),
@@ -138,12 +155,139 @@ export class HUD {
     bctx.strokeRect(fx + 2, fy - 2, cols * cell, rows * cell);
   }
 
+  _buildDialTicks() {
+    if (!this.elDialTicks || this.elDialTicks.childNodes.length > 0) return;
+    const svgNS = 'http://www.w3.org/2000/svg';
+    const cx = 100;
+    const cy = 100;
+    const rOuter = 79.5;
+    const rMajor = 71;
+    const rMinor = 74.5;
+    const rNum = 59.5;
+    const totalUnits = 8;
+    const minorPerUnit = 4;
+    const totalTicks = totalUnits * minorPerUnit;
+    const startDeg = 150;
+    const sweepDeg = 240;
+
+    for (let i = 0; i <= totalTicks; i++) {
+      const frac = i / totalTicks;
+      const deg = startDeg + frac * sweepDeg;
+      const rad = (deg * Math.PI) / 180;
+      const cos = Math.cos(rad);
+      const sin = Math.sin(rad);
+      const isMajor = i % minorPerUnit === 0;
+      const unitVal = i / minorPerUnit;
+      const isRed = unitVal >= 7;
+
+      const line = document.createElementNS(svgNS, 'line');
+      line.setAttribute('x1', (cx + cos * rOuter).toFixed(2));
+      line.setAttribute('y1', (cy + sin * rOuter).toFixed(2));
+      line.setAttribute('x2', (cx + cos * (isMajor ? rMajor : rMinor)).toFixed(2));
+      line.setAttribute('y2', (cy + sin * (isMajor ? rMajor : rMinor)).toFixed(2));
+      line.setAttribute('class', `${isMajor ? 'dial-tick-major' : 'dial-tick-minor'}${isRed ? ' dial-tick-red' : ''}`);
+      this.elDialTicks.appendChild(line);
+
+      if (isMajor) {
+        const txt = document.createElementNS(svgNS, 'text');
+        txt.setAttribute('x', (cx + cos * rNum).toFixed(2));
+        txt.setAttribute('y', (cy + sin * rNum).toFixed(2));
+        txt.setAttribute('class', isRed ? 'dial-num red' : 'dial-num');
+        txt.textContent = String(unitVal);
+        this.elDialTicks.appendChild(txt);
+      }
+    }
+  }
+
   show(isRaceMode) {
     this.elHud.classList.remove('hidden');
     this.elPosBox.style.display = isRaceMode ? 'block' : 'none';
+    if (this.elModeLabel) {
+      this.elModeLabel.textContent = isRaceMode ? 'RACE' : 'TOUR';
+    }
+  }
+
+  setViewportSize(w, h) {
+    if (w > 0) this._viewW = w;
+    if (h > 0) this._viewH = h;
+  }
+
+  setAimState(aim = null) {
+    if (!this.elAimOverlay) return;
+    if (!aim || !aim.active) {
+      if (this._cache.aimShown !== false) {
+        this._cache.aimShown = false;
+        this.elAimOverlay.classList.add('hidden');
+      }
+      return;
+    }
+    if (this._cache.aimShown !== true) {
+      this._cache.aimShown = true;
+      this.elAimOverlay.classList.remove('hidden');
+    }
+
+    const vw = this._viewW || window.innerWidth || 1280;
+    const vh = this._viewH || window.innerHeight || 720;
+    if (this.elAimReticle) {
+      const rx = Math.round(aim.screenX * vw - 24);
+      const ry = Math.round(aim.screenY * vh - 24);
+      this.elAimReticle.style.transform = `translate3d(${rx}px, ${ry}px, 0)`;
+      const isLocked = Boolean(aim.lockedTargetId);
+      if (this._cache.aimLocked !== isLocked) {
+        this._cache.aimLocked = isLocked;
+        this.elAimReticle.classList.toggle('is-locked', isLocked);
+      }
+    }
+
+    if (this.elAimTargetBox) {
+      const showBox = Boolean(aim.lockedTargetId);
+      if (this._cache.aimBoxShown !== showBox) {
+        this._cache.aimBoxShown = showBox;
+        this.elAimTargetBox.classList.toggle('hidden', !showBox);
+      }
+      if (showBox) {
+        const bx = Math.round(aim.lockX * vw - 33);
+        const by = Math.round(aim.lockY * vh - 33);
+        this.elAimTargetBox.style.transform = `translate3d(${bx}px, ${by}px, 0)`;
+        const lockLabel = `LOCKED • ${String(aim.lockName || 'TARGET').toUpperCase()} • ${aim.lockDist}M`;
+        if (this.elAimTargetTag && this._cache.aimLockLabel !== lockLabel) {
+          this._cache.aimLockLabel = lockLabel;
+          this.elAimTargetTag.textContent = lockLabel;
+        }
+      }
+    }
+
+    let slotIdx = 0;
+    const count = aim.candidateCount || 0;
+    for (let i = 0; i < count && slotIdx < this.aimCandNodes.length; i++) {
+      const c = aim.candidates[i];
+      if (!c || c.locked) continue;
+      const node = this.aimCandNodes[slotIdx++];
+      if (!node) continue;
+      if (!node.shown) {
+        node.shown = true;
+        node.el.classList.remove('hidden');
+      }
+      const cx = Math.round(c.sx * vw - 21);
+      const cy = Math.round(c.sy * vh - 21);
+      node.el.style.transform = `translate3d(${cx}px, ${cy}px, 0)`;
+      const dText = `${c.dist}M`;
+      if (node.distEl && node.text !== dText) {
+        node.text = dText;
+        node.distEl.textContent = dText;
+      }
+    }
+    for (let i = slotIdx; i < this.aimCandNodes.length; i++) {
+      const node = this.aimCandNodes[i];
+      if (node && node.shown) {
+        node.shown = false;
+        node.el.classList.add('hidden');
+      }
+    }
   }
 
   hide() {
+    this.setAimState(null);
     this.elHud.classList.add('hidden');
   }
 
@@ -158,9 +302,9 @@ export class HUD {
       return;
     }
     this.elStartLights.classList.remove('hidden');
-    // Hide bulky 2D light pods so the real 3D gantry light board on the track is front & center!
-    const gantryBox = this.elStartLights.querySelector('.lights-gantry');
-    if (gantryBox) gantryBox.style.display = 'none';
+    if (this.elLightsGantry && this.elLightsGantry.style.display !== 'none') {
+      this.elLightsGantry.style.display = 'none';
+    }
     this.elLightsText.classList.remove('red', 'set', 'go');
     if (go) {
       this.elLightsText.textContent = 'GREEN LIGHT — GO! GO! GO!';
@@ -241,6 +385,20 @@ export class HUD {
       this.elGear.textContent = gearText;
     }
     const rpmNorm = Math.max(0, Math.min(1, rpm / 7400));
+    if (this.elRpmArc) {
+      const dashOff = (this._dialArcLen * (1 - rpmNorm)).toFixed(1);
+      if (this._cache.rpmDash !== dashOff) {
+        this._cache.rpmDash = dashOff;
+        this.elRpmArc.setAttribute('stroke-dashoffset', dashOff);
+      }
+    }
+    if (this.elRpmNeedle) {
+      const needleDeg = (-120 + rpmNorm * 240).toFixed(1);
+      if (this._cache.needleDeg !== needleDeg) {
+        this._cache.needleDeg = needleDeg;
+        this.elRpmNeedle.style.transform = `rotate(${needleDeg}deg)`;
+      }
+    }
     const rpmPct = `${(rpmNorm * 100).toFixed(0)}%`;
     if (this._cache.rpmPct !== rpmPct) {
       this._cache.rpmPct = rpmPct;
@@ -258,12 +416,12 @@ export class HUD {
     const thrW = throttle ? '100%' : '0%';
     if (this._cache.thrW !== thrW) {
       this._cache.thrW = thrW;
-      this.elThr.style.width = thrW;
+      if (this.elThr) this.elThr.style.width = thrW;
     }
     const brkW = brake ? '100%' : '0%';
     if (this._cache.brkW !== brkW) {
       this._cache.brkW = brkW;
-      this.elBrk.style.width = brkW;
+      if (this.elBrk) this.elBrk.style.width = brkW;
     }
 
     const surfText = surface === SURFACE.ROAD ? 'Tarmac' : surface === SURFACE.CURB ? 'Kerb' : 'Gravel / Grass';
@@ -489,23 +647,25 @@ export class HUD {
     }
 
     const drawJewelPin = (x, y, fill, rim, glow, radius) => {
-      ctx.save();
-      ctx.shadowColor = glow;
-      ctx.shadowBlur = 9;
+      ctx.globalAlpha = 0.28;
+      ctx.beginPath();
+      ctx.arc(x, y, radius + 3.0, 0, Math.PI * 2);
+      ctx.fillStyle = glow;
+      ctx.fill();
+      ctx.globalAlpha = 1;
+
       ctx.beginPath();
       ctx.arc(x, y, radius, 0, Math.PI * 2);
       ctx.fillStyle = fill;
       ctx.fill();
-      ctx.shadowBlur = 0;
       ctx.lineWidth = 1.6;
       ctx.strokeStyle = rim;
       ctx.stroke();
-      // Glossy bright core dot inside colored marker
+
       ctx.beginPath();
       ctx.arc(x, y, radius * 0.34, 0, Math.PI * 2);
       ctx.fillStyle = '#ffffff';
       ctx.fill();
-      ctx.restore();
     };
 
     const slotPalette = [

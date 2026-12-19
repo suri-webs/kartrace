@@ -13,12 +13,17 @@ const WHEEL_OFFSETS = [
 export const SPEED_DISPLAY_SCALE = 1.85;
 
 export class CarPhysics {
-  constructor({ track, trackProgress, gearbox = 'auto', paceScale = 1.0, carProfile = null }) {
+  constructor({ track, trackProgress, gearbox = 'auto', paceScale = 1.0, carProfile = null, isAI = false }) {
     this.track = track;
     this.trackProgress = trackProgress;
     this.gearbox = gearbox;
     this.paceScale = paceScale;
     this.carProfile = carProfile || {};
+    this.isAI = Boolean(isAI);
+    this._groundTick = 0;
+    this._groundHitsMask = [false, false, false, false];
+    this._groundSurfaceMask = [SURFACE.ROAD, SURFACE.ROAD, SURFACE.ROAD, SURFACE.ROAD];
+    this._hazardPos = new THREE.Vector3();
     this.halfW = 0.90;
     this.halfL = 1.56;
 
@@ -212,8 +217,8 @@ export class CarPhysics {
       const lnx = lowHit.face.normal.x;
       const lnz = lowHit.face.normal.z;
       const lny = Math.abs(lowHit.face.normal.y);
-      // Accept low bumper-height hit on genuine vertical/angled side walls (even concrete rails 0.35-0.65m tall)
-      if (Math.hypot(lnx, lnz) > 0.25 && lny < 0.78) {
+      // Accept low bumper-height hit only on genuine steep vertical walls/rails (never drivable slopes/mud lips)
+      if (Math.hypot(lnx, lnz) > 0.55 && lny < 0.45) {
         if (!hit || lowHit.distance < hit.distance) {
           hit = lowHit;
         }
@@ -318,13 +323,27 @@ export class CarPhysics {
     const len = Math.hypot(nx, nz) || 1;
     const rxN = nx / len;
     const rzN = nz / len;
-    const imp = Math.min(24, Math.max(2.0, Number(impulse) || 5));
-    const spd = Math.min(45, Math.max(2.0, Number(hitSpeed) || imp));
+    const imp = Math.min(26, Math.max(2.5, Number(impulse) || 5));
+    const spd = Math.min(48, Math.max(2.5, Number(hitSpeed) || imp));
 
-    this.position.x += rxN * 0.16;
-    this.position.z += rzN * 0.16;
-    this.velocity.x += rxN * imp * 0.72;
-    this.velocity.z += rzN * imp * 0.72;
+    this.position.x += rxN * Math.min(0.55, 0.20 + imp * 0.015);
+    this.position.z += rzN * Math.min(0.55, 0.20 + imp * 0.015);
+    this.velocity.x += rxN * imp * 0.92;
+    this.velocity.z += rzN * imp * 0.92;
+
+    // Spin/PIT yaw deflection from side/quarter impacts so multiplayer rams physically shove the target car
+    const fx = Math.sin(this.yaw);
+    const fz = Math.cos(this.yaw);
+    const rx = fz;
+    const rz = -fx;
+    const sideDot = rxN * rx + rzN * rz;
+    this.angularVel += -sideDot * THREE.MathUtils.clamp(spd * 0.14, 0.35, 2.6);
+    if (spd >= 11 && this.airHeight < 0.2) {
+      const sev = THREE.MathUtils.clamp((spd - 11) / 30, 0.2, 1.0);
+      this.airVelY = Math.max(this.airVelY, 1.2 + sev * 2.0);
+      this.flipRollVel += -Math.sign(sideDot || 1) * (1.8 + sev * 2.2);
+    }
+
     this.lastWallImpact = Math.max(this.lastWallImpact, Math.min(1, spd / 18));
 
     const prevDmg = this.damage || 0;
@@ -403,37 +422,84 @@ export class CarPhysics {
     const roadRefY = curProj.roadRefY;
     const rayStartY = Math.max(this.position.y + 2.0, roadRefY + 3.0);
 
-    // 4-wheel ground sampling from safely above road deck
+    const wheelY = this._wheelY;
+    const useAltAiSample =
+      this.isAI &&
+      this.prevGroundY !== null &&
+      this.airHeight <= 0.05 &&
+      Math.abs(this.slopePitch || 0) < 0.09 &&
+      Math.abs(this.slopeRoll || 0) < 0.09;
+
     let avgY = 0;
     let hits = 0;
     let roadHits = 0;
     let roadSumY = 0;
     let curbHits = 0;
     let offHits = 0;
-    const wheelY = this._wheelY;
-    wheelY[0] = roadRefY;
-    wheelY[1] = roadRefY;
-    wheelY[2] = roadRefY;
-    wheelY[3] = roadRefY;
 
-    for (let i = 0; i < 4; i++) {
-      const wxLocal = WHEEL_OFFSETS[i][0];
-      const wzLocal = WHEEL_OFFSETS[i][1];
-      const wx = this.position.x + this._right.x * wxLocal + this._forward.x * wzLocal;
-      const wz = this.position.z + this._right.z * wxLocal + this._forward.z * wzLocal;
-      const g = this.track.sampleGround(wx, rayStartY, wz);
-      if (g && g.y >= roadRefY - 5.2) {
-        wheelY[i] = g.y;
-        avgY += g.y;
-        hits++;
-        if (g.surface === SURFACE.ROAD) {
-          roadHits++;
-          roadSumY += g.y;
-        } else if (g.surface === SURFACE.CURB) {
-          curbHits++;
-          roadSumY += g.y;
+    if (useAltAiSample) {
+      this._groundTick = (this._groundTick + 1) & 1;
+      for (let i = 0; i < 4; i++) {
+        const doSample = (i === 0 || i === 3) ? this._groundTick === 0 : this._groundTick === 1;
+        if (doSample) {
+          const wxLocal = WHEEL_OFFSETS[i][0];
+          const wzLocal = WHEEL_OFFSETS[i][1];
+          const wx = this.position.x + this._right.x * wxLocal + this._forward.x * wzLocal;
+          const wz = this.position.z + this._right.z * wxLocal + this._forward.z * wzLocal;
+          const g = this.track.sampleGround(wx, rayStartY, wz);
+          if (g && g.y >= roadRefY - 5.2) {
+            wheelY[i] = g.y;
+            this._groundHitsMask[i] = true;
+            this._groundSurfaceMask[i] = g.surface;
+          } else {
+            wheelY[i] = roadRefY;
+            this._groundHitsMask[i] = false;
+          }
+        }
+        if (this._groundHitsMask[i]) {
+          avgY += wheelY[i];
+          hits++;
+          const s = this._groundSurfaceMask[i];
+          if (s === SURFACE.ROAD) {
+            roadHits++;
+            roadSumY += wheelY[i];
+          } else if (s === SURFACE.CURB) {
+            curbHits++;
+            roadSumY += wheelY[i];
+          } else {
+            offHits++;
+          }
+        }
+      }
+    } else {
+      wheelY[0] = roadRefY;
+      wheelY[1] = roadRefY;
+      wheelY[2] = roadRefY;
+      wheelY[3] = roadRefY;
+
+      for (let i = 0; i < 4; i++) {
+        const wxLocal = WHEEL_OFFSETS[i][0];
+        const wzLocal = WHEEL_OFFSETS[i][1];
+        const wx = this.position.x + this._right.x * wxLocal + this._forward.x * wzLocal;
+        const wz = this.position.z + this._right.z * wxLocal + this._forward.z * wzLocal;
+        const g = this.track.sampleGround(wx, rayStartY, wz);
+        if (g && g.y >= roadRefY - 5.2) {
+          wheelY[i] = g.y;
+          this._groundHitsMask[i] = true;
+          this._groundSurfaceMask[i] = g.surface;
+          avgY += g.y;
+          hits++;
+          if (g.surface === SURFACE.ROAD) {
+            roadHits++;
+            roadSumY += g.y;
+          } else if (g.surface === SURFACE.CURB) {
+            curbHits++;
+            roadSumY += g.y;
+          } else {
+            offHits++;
+          }
         } else {
-          offHits++;
+          this._groundHitsMask[i] = false;
         }
       }
     }
@@ -514,7 +580,7 @@ export class CarPhysics {
       this.slopePitch = THREE.MathUtils.lerp(this.slopePitch || 0, targetSlopePitch, 1 - Math.exp(-attitudeRate * dt));
       this.slopeRoll = THREE.MathUtils.lerp(this.slopeRoll || 0, targetSlopeRoll, 1 - Math.exp(-attitudeRate * dt));
     } else {
-      if (mapCfg?.hazardWaterY != null) {
+      if (mapCfg?.hazardWaterY != null && (this.position.y <= mapCfg.hazardWaterY + 2.5 || curProj.distanceFromCenter > 16)) {
         // Open water / abyss off bridge: let gravity pull the car down into the pond before respawning
         const fallFloor = mapCfg.hazardWaterY - 0.65;
         const worldYBefore = this.position.y + this.airHeight;
@@ -522,7 +588,7 @@ export class CarPhysics {
         this.airHeight = Math.max(0.02, worldYBefore - fallFloor);
         this.prevGroundY = fallFloor;
       } else {
-        // Fallback: keep cleanly on roadRefY if off mesh
+        // Fallback: keep cleanly on roadRefY if off mesh or over a minor terrain seam
         this.position.y = THREE.MathUtils.lerp(this.position.y, roadRefY, 1 - Math.exp(-24 * dt));
         if (curProj.distanceFromCenter < 24 && this.position.y < roadRefY - 1.5) {
           this.position.y = roadRefY;
@@ -911,16 +977,17 @@ export class CarPhysics {
         nz = -nz;
       }
 
-      const overlap = Math.min(minOverlap, 1.4);
-      this.position.x += nx * overlap * 0.5;
-      this.position.z += nz * overlap * 0.5;
-      ai.position.x -= nx * overlap * 0.5;
-      ai.position.z -= nz * overlap * 0.5;
+      const overlap = Math.min(minOverlap, 1.5);
+      const selfShare = ai.isRemote ? 0.55 : 0.50;
+      this.position.x += nx * overlap * selfShare;
+      this.position.z += nz * overlap * selfShare;
+      ai.position.x -= nx * overlap * (1 - selfShare);
+      ai.position.z -= nz * overlap * (1 - selfShare);
 
       const relVn = (this.velocity.x - ai.velocity.x) * nx + (this.velocity.z - ai.velocity.z) * nz;
-      if (relVn < 0) {
-        const hitSpd = Math.abs(relVn);
-        const impulse = hitSpd * 0.95;
+      if (relVn < -0.25 || (ai.isRemote && minOverlap > 0.025)) {
+        const hitSpd = relVn < -0.25 ? Math.abs(relVn) : Math.max(4.5, minOverlap * 16);
+        const impulse = Math.max(4.5, hitSpd * 1.12);
         const selfMass = carPhys.massScale ?? 1.0;
         const aiMass = ai.physics?.carProfile?.massScale ?? 1.0;
         const selfKnock = THREE.MathUtils.clamp(aiMass / Math.max(0.5, selfMass), 0.72, 1.35);
@@ -928,7 +995,7 @@ export class CarPhysics {
         this.velocity.x += nx * impulse * 0.65 * selfKnock;
         this.velocity.z += nz * impulse * 0.65 * selfKnock;
         this.velocity.multiplyScalar(0.92);
-        ai.applyImpact(-nx, -nz, Math.max(4.5, impulse * 1.25 * aiKnock), hitSpd);
+        ai.applyImpact(-nx, -nz, Math.max(5.5, impulse * 1.35 * aiKnock), hitSpd);
         if (hitSpd > 18 && this.airHeight < 0.2) {
           const sideSign = (nx * this._right.x + nz * this._right.z) >= 0 ? -1 : 1;
           const sev = THREE.MathUtils.clamp((hitSpd - 18) / 35, 0.2, 1.0);
@@ -1024,7 +1091,7 @@ export class CarPhysics {
     }
 
     if (mapCfg?.hazardWaterY != null && hits === 0 && (this.position.y + this.airHeight) <= mapCfg.hazardWaterY + 0.12) {
-      const splashPos = this.position.clone().setY(mapCfg.hazardWaterY + 0.12);
+      this._hazardPos.copy(this.position).setY(mapCfg.hazardWaterY + 0.12);
       const count = this.trackProgress.count;
       const backSteps = mapCfg.hazardRespawnBack ?? 10;
       const safeIdx = this.trackProgress.isPointToPoint
@@ -1037,7 +1104,7 @@ export class CarPhysics {
       this.resetToPose(safePt, safeYaw);
       this.damage = preservedDmg;
       this.velocity.set(Math.sin(safeYaw) * 6, 0, Math.cos(safeYaw) * 6);
-      this.justFellHazard = { pos: splashPos };
+      this.justFellHazard = { pos: this._hazardPos };
     }
 
     let outJustEjected = this.justEjected;
@@ -1067,5 +1134,79 @@ export class CarPhysics {
     t.justCrashedBlast = this.justCrashedBlast;
     t.isEjected = isEjected;
     return t;
+  }
+
+  /**
+   * Solid 2D OBB car-to-car separation without applying damage or crash impulses (used after finish).
+   */
+  separateFromCars(otherCars = []) {
+    if (!Array.isArray(otherCars) || otherCars.length === 0) return;
+    const fxA = Math.sin(this.yaw);
+    const fzA = Math.cos(this.yaw);
+    const rxA = fzA;
+    const rzA = -fxA;
+    const hwA = this.halfW * 0.98;
+    const hlA = this.halfL * 0.98;
+
+    for (let ci = 0; ci < otherCars.length; ci++) {
+      const other = otherCars[ci];
+      if (!other || !other.position || other === this) continue;
+      if (Math.abs(this.position.y - other.position.y) > 2.2) continue;
+
+      const hwB = (other.car?.halfW ?? 0.92) * 0.98;
+      const hlB = (other.car?.halfL ?? 1.58) * 0.98;
+      const maxReach = hwA + hlA + hwB + hlB;
+      const dx = this.position.x - other.position.x;
+      const dz = this.position.z - other.position.z;
+      if (Math.abs(dx) > maxReach || Math.abs(dz) > maxReach) continue;
+
+      const yawB = other.yaw || 0;
+      const fxB = Math.sin(yawB);
+      const fzB = Math.cos(yawB);
+      const rxB = fzB;
+      const rzB = -fxB;
+
+      let minOverlap = Infinity;
+      let nx = 0;
+      let nz = 0;
+      let separated = false;
+      for (let axisIdx = 0; axisIdx < 4; axisIdx++) {
+        let ax, az;
+        if (axisIdx === 0) { ax = rxA; az = rzA; }
+        else if (axisIdx === 1) { ax = fxA; az = fzA; }
+        else if (axisIdx === 2) { ax = rxB; az = rzB; }
+        else { ax = fxB; az = fzB; }
+
+        const centerProj = Math.abs(dx * ax + dz * az);
+        const radA = hwA * Math.abs(rxA * ax + rzA * az) + hlA * Math.abs(fxA * ax + fzA * az);
+        const radB = hwB * Math.abs(rxB * ax + rzB * az) + hlB * Math.abs(fxB * ax + fzB * az);
+        const pen = radA + radB - centerProj;
+        if (pen <= 0) {
+          separated = true;
+          break;
+        }
+        if (pen < minOverlap) {
+          minOverlap = pen;
+          nx = ax;
+          nz = az;
+        }
+      }
+
+      if (separated || !Number.isFinite(minOverlap) || minOverlap <= 0) continue;
+      if (dx * nx + dz * nz < 0) {
+        nx = -nx;
+        nz = -nz;
+      }
+
+      const overlap = Math.min(minOverlap, 1.6);
+      // Push self fully out of stationary/remote car so hulls never clip together
+      const pushSelf = other.isRemote ? 1.0 : 0.55;
+      this.position.x += nx * overlap * pushSelf;
+      this.position.z += nz * overlap * pushSelf;
+      if (!other.isRemote && other.position) {
+        other.position.x -= nx * overlap * (1 - pushSelf);
+        other.position.z -= nz * overlap * (1 - pushSelf);
+      }
+    }
   }
 }

@@ -138,6 +138,8 @@ export class AudioEngine {
     this.active = false;
     this.started = false;
     this.lastImpactAt = 0;
+    this._lastUpdateMs = 0;
+    this._noiseBufCache = new Map();
     this._fanfareTimer = null;
     this.carId = 'cartoon_sports';
     this.profile = CAR_SOUND_PROFILES.cartoon_sports;
@@ -260,6 +262,20 @@ export class AudioEngine {
     this._applyProfile();
   }
 
+  _getNoiseBuffer(dur, shapeFn, key) {
+    const k = `${key}:${dur}`;
+    let buf = this._noiseBufCache.get(k);
+    if (buf) return buf;
+    const len = Math.max(128, Math.floor(this.ctx.sampleRate * dur));
+    buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+    const ch = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) {
+      ch[i] = (Math.random() * 2 - 1) * shapeFn(i, len);
+    }
+    this._noiseBufCache.set(k, buf);
+    return buf;
+  }
+
   _clearFanfareTimer() {
     if (this._fanfareTimer) {
       clearTimeout(this._fanfareTimer);
@@ -335,6 +351,10 @@ export class AudioEngine {
       this.silenceDriveLoops();
       return;
     }
+    const nowMs = performance.now();
+    const hasImpact = wallImpact > 0.28;
+    if (!hasImpact && nowMs - this._lastUpdateMs < 32) return;
+    this._lastUpdateMs = nowMs;
     const now = this.ctx.currentTime;
     const p = this.profile;
     const rpmFrac = Math.max(0, Math.min(1.05, rpm / 7400));
@@ -387,10 +407,7 @@ export class AudioEngine {
 
     // Metallic crunch/scrape transient on heavier hits
     if (strength > 0.25) {
-      const len = Math.floor(this.ctx.sampleRate * 0.16);
-      const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
-      const ch = buf.getChannelData(0);
-      for (let i = 0; i < len; i++) ch[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 1.5);
+      const buf = this._getNoiseBuffer(0.16, (i, len) => Math.pow(1 - i / len, 1.5), 'imp');
       const src = this.ctx.createBufferSource();
       src.buffer = buf;
       const bp = this.ctx.createBiquadFilter();
@@ -411,10 +428,7 @@ export class AudioEngine {
     if (!this.started || !this.ctx || this.muted || !this.active) return;
     const now = this.ctx.currentTime;
     // Subtle crisp exhaust overrun crackle (never low-frequency crash boom)
-    const len = Math.floor(this.ctx.sampleRate * 0.065);
-    const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
-    const ch = buf.getChannelData(0);
-    for (let i = 0; i < len; i++) ch[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 2.8);
+    const buf = this._getNoiseBuffer(0.065, (i, len) => Math.pow(1 - i / len, 2.8), 'pop');
     const src = this.ctx.createBufferSource();
     src.buffer = buf;
     const bp = this.ctx.createBiquadFilter();
@@ -433,14 +447,11 @@ export class AudioEngine {
   playTurboBlowOff() {
     if (!this.started || !this.ctx || this.muted || !this.active || !this.profile?.hasBov) return;
     const now = this.ctx.currentTime;
-    const len = Math.floor(this.ctx.sampleRate * 0.22);
-    const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
-    const ch = buf.getChannelData(0);
-    for (let i = 0; i < len; i++) {
-      // Fluttering BOV chirp modulation
-      const flutter = 0.65 + 0.35 * Math.sin(i * 0.018);
-      ch[i] = (Math.random() * 2 - 1) * flutter * Math.pow(1 - i / len, 1.4);
-    }
+    const buf = this._getNoiseBuffer(
+      0.22,
+      (i, len) => (0.65 + 0.35 * Math.sin(i * 0.018)) * Math.pow(1 - i / len, 1.4),
+      'bov'
+    );
     const src = this.ctx.createBufferSource();
     src.buffer = buf;
     const hp = this.ctx.createBiquadFilter();
@@ -543,13 +554,7 @@ export class AudioEngine {
 
     // Filtered blast roar + shrapnel/ice shatter crackle
     const dur = isCryo ? 0.38 : 0.62;
-    const len = Math.floor(this.ctx.sampleRate * dur);
-    const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
-    const ch = buf.getChannelData(0);
-    for (let i = 0; i < len; i++) {
-      const env = Math.pow(1 - i / len, isCryo ? 1.4 : 1.15);
-      ch[i] = (Math.random() * 2 - 1) * env;
-    }
+    const buf = this._getNoiseBuffer(dur, (i, len) => Math.pow(1 - i / len, isCryo ? 1.4 : 1.15), isCryo ? 'cryo' : 'blast');
     const src = this.ctx.createBufferSource();
     src.buffer = buf;
     const filt = this.ctx.createBiquadFilter();

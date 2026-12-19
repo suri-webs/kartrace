@@ -16,6 +16,7 @@ function serveRootAssets() {
     '/map_xs02.glb',
     '/map_hd.glb',
     '/map_njxz.glb',
+    '/map_xszy_03_900th_model.glb',
     '/super_mario_box.glb',
     '/ultrakill_rocket_launcher_remake_fixed_fan_art.glb',
     '/snow_conversor_snowball_launcher.glb',
@@ -35,6 +36,7 @@ function serveRootAssets() {
     '/ui-map-lowpoly.jpg',
     '/ui-map-hd.jpg',
     '/ui-map-njxz.jpg',
+    '/ui-map-xszy.jpg',
     '/ui-car-ae86.png',
     '/ui-car-180sx.png',
     '/ui-car-fennec.png',
@@ -98,6 +100,14 @@ export default defineConfig({
     open: false
   },
   build: {
-    target: 'esnext'
+    target: 'esnext',
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes('node_modules/three-mesh-bvh')) return 'vendor-bvh';
+          if (id.includes('node_modules/three')) return 'vendor-three';
+        }
+      }
+    }
   }
 });

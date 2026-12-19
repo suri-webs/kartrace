@@ -22,6 +22,34 @@ let sharedNozzleGlowTex = null;
 let sharedBrakeGlowTex = null;
 let sharedUnitPanelGeo = null;
 const sharedPanelMatCache = new Map();
+let sharedIceMat = null;
+let sharedIceCoreGeo = null;
+let sharedIceShardGeo = null;
+let sharedTurretBaseGeo = null;
+let sharedTurretBaseMat = null;
+
+function getSharedFreezeAssets() {
+  if (!sharedIceMat) {
+    sharedIceMat = new THREE.MeshPhongMaterial({
+      color: 0xbae6fd,
+      emissive: 0x0284c7,
+      emissiveIntensity: 0.42,
+      transparent: true,
+      opacity: 0.56,
+      shininess: 95,
+      flatShading: true
+    });
+  }
+  if (!sharedIceCoreGeo) sharedIceCoreGeo = new THREE.DodecahedronGeometry(1.15, 0);
+  if (!sharedIceShardGeo) sharedIceShardGeo = new THREE.ConeGeometry(0.28, 0.85, 5);
+  return { iceMat: sharedIceMat, iceCoreGeo: sharedIceCoreGeo, iceShardGeo: sharedIceShardGeo };
+}
+
+function getSharedTurretBaseAssets() {
+  if (!sharedTurretBaseGeo) sharedTurretBaseGeo = new THREE.CylinderGeometry(0.11, 0.14, 0.022, 12);
+  if (!sharedTurretBaseMat) sharedTurretBaseMat = new THREE.MeshLambertMaterial({ color: 0x1e293b });
+  return { geo: sharedTurretBaseGeo, mat: sharedTurretBaseMat };
+}
 
 function getSharedPanelGeometry() {
   if (!sharedUnitPanelGeo) sharedUnitPanelGeo = new THREE.BoxGeometry(1, 1, 1);
@@ -579,6 +607,7 @@ function optimizeCarMaterial(obj, meta, liveryColor, isPlayer, cleanObjName = ''
     rMat.name = mat.name;
     rMat.userData.origColorHex = rMat.color ? rMat.color.getHex() : 0xffffff;
     rMat.userData.origEmissiveHex = rMat.emissive ? rMat.emissive.getHex() : 0x000000;
+    rMat.toneMapped = false;
     obj.material = rMat;
     return rMat;
   }
@@ -807,6 +836,7 @@ export function createCarInstance({ carId = 'cartoon_sports', liveryColor = null
       rMat.userData.origColorHex = rMat.color ? rMat.color.getHex() : 0xffffff;
       rMat.userData.origEmissiveHex = rMat.emissive ? rMat.emissive.getHex() : 0x000000;
       rMat.userData.isSplitRear = true;
+      rMat.toneMapped = false;
       const rearMesh = new THREE.Mesh(buildSubGeo(rearIdx), rMat);
       rearMesh.position.copy(m.position);
       rearMesh.quaternion.copy(m.quaternion);
@@ -1233,10 +1263,8 @@ export function createCarInstance({ carId = 'cartoon_sports', liveryColor = null
   const roofMountPivot = new THREE.Group();
   roofMountPivot.position.set(0, roofY, roofZ);
   roofMountPivot.visible = false;
-  const turretBase = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.11, 0.14, 0.022, 12),
-    new THREE.MeshLambertMaterial({ color: 0x1e293b })
-  );
+  const turretAssets = getSharedTurretBaseAssets();
+  const turretBase = new THREE.Mesh(turretAssets.geo, turretAssets.mat);
   turretBase.position.y = 0.008;
   roofMountPivot.add(turretBase);
   const weaponSocket = new THREE.Group();
@@ -1244,19 +1272,11 @@ export function createCarInstance({ carId = 'cartoon_sports', liveryColor = null
   roofMountPivot.add(weaponSocket);
   rollPivot.add(roofMountPivot);
 
-  // Translucent 3D Ice Crystal Freeze Prison (shown on AI cars hit by Snowball Cannon)
+  // Translucent 3D Ice Crystal Freeze Prison (shared geometry/material across all cars)
   const freezeShellGroup = new THREE.Group();
   freezeShellGroup.visible = false;
-  const iceMat = new THREE.MeshPhongMaterial({
-    color: 0xbae6fd,
-    emissive: 0x0284c7,
-    emissiveIntensity: 0.42,
-    transparent: true,
-    opacity: 0.56,
-    shininess: 95,
-    flatShading: true
-  });
-  const iceCoreBlock = new THREE.Mesh(new THREE.DodecahedronGeometry(1.15, 0), iceMat);
+  const { iceMat, iceCoreGeo, iceShardGeo } = getSharedFreezeAssets();
+  const iceCoreBlock = new THREE.Mesh(iceCoreGeo, iceMat);
   iceCoreBlock.scale.set(1.05, 0.72, 1.55);
   iceCoreBlock.position.set(0, 0.12, 0);
   freezeShellGroup.add(iceCoreBlock);
@@ -1268,7 +1288,7 @@ export function createCarInstance({ carId = 'cartoon_sports', liveryColor = null
     [0.45, 0.28, 0.85, 0.42, 0.2]
   ];
   for (const [sx, sy, sz, rx, rz] of shardCoords) {
-    const shard = new THREE.Mesh(new THREE.ConeGeometry(0.28, 0.85, 5), iceMat);
+    const shard = new THREE.Mesh(iceShardGeo, iceMat);
     shard.position.set(sx, sy, sz);
     shard.rotation.set(rx, 0, rz);
     freezeShellGroup.add(shard);
@@ -1280,6 +1300,11 @@ export function createCarInstance({ carId = 'cartoon_sports', liveryColor = null
   let weaponRecoil = 0;
   let weaponRecoilPitch = 0;
   let weaponRecoilVel = 0;
+  let turretYaw = 0;
+  let turretPitch = 0;
+  let turretAimActive = false;
+  const _invRollQuat = new THREE.Quaternion();
+  const _turretLocalDir = new THREE.Vector3();
 
   let wheelSpinAccum = 0;
   let flameTimer = 0;
@@ -1287,6 +1312,8 @@ export function createCarInstance({ carId = 'cartoon_sports', liveryColor = null
   let damageLevel = 0;
   let cockpitEnabled = false;
   let frozenState = false;
+  let prevBrakingState = null;
+  let prevFlameActive = false;
   const _tireScratch = new THREE.Vector3();
   const _dmgOrigCol = new THREE.Color();
   const _dmgScorchCol = new THREE.Color(0x1f232a);
@@ -1515,6 +1542,10 @@ export function createCarInstance({ carId = 'cartoon_sports', liveryColor = null
         weaponRecoil = 0;
         weaponRecoilPitch = 0;
         weaponRecoilVel = 0;
+        turretYaw = 0;
+        turretPitch = 0;
+        turretAimActive = false;
+        roofMountPivot.rotation.y = 0;
         weaponSocket.position.z = 0;
         weaponSocket.rotation.x = 0;
       } else {
@@ -1526,7 +1557,33 @@ export function createCarInstance({ carId = 'cartoon_sports', liveryColor = null
         weaponSocket.remove(weaponSocket.children[0]);
       }
       equippedWeaponObj = null;
+      turretYaw = 0;
+      turretPitch = 0;
+      turretAimActive = false;
+      roofMountPivot.rotation.y = 0;
       roofMountPivot.visible = false;
+    },
+    setWeaponAim(worldDir = null, dt = 0.016) {
+      if (!equippedWeaponObj) return;
+      if (!worldDir) {
+        turretAimActive = false;
+        return;
+      }
+      turretAimActive = true;
+      rollPivot.updateWorldMatrix(true, false);
+      rollPivot.getWorldQuaternion(_invRollQuat).invert();
+      _turretLocalDir.copy(worldDir).applyQuaternion(_invRollQuat).normalize();
+      let tgtYaw = Math.atan2(_turretLocalDir.x, _turretLocalDir.z);
+      let yawDiff = tgtYaw - turretYaw;
+      while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+      while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+      const blend = 1 - Math.exp(-18 * Math.min(0.05, Math.max(0.002, dt)));
+      turretYaw += yawDiff * blend;
+      const tgtPitch = -Math.asin(THREE.MathUtils.clamp(_turretLocalDir.y, -0.45, 0.45));
+      turretPitch = THREE.MathUtils.lerp(turretPitch, tgtPitch, blend);
+      roofMountPivot.rotation.y = turretYaw;
+      weaponSocket.rotation.x = turretPitch - weaponRecoilPitch;
+      matricesDirty = true;
     },
     triggerWeaponRecoil(kickDist = 0.24, kickPitch = 0.16) {
       weaponRecoil = kickDist;
@@ -1534,7 +1591,7 @@ export function createCarInstance({ carId = 'cartoon_sports', liveryColor = null
       weaponRecoilVel = 0;
     },
     getWeaponMuzzleWorldPos(outVec) {
-      carRoot.updateMatrixWorld(true);
+      weaponSocket.updateWorldMatrix(true, false);
       matricesDirty = false;
       outVec.copy(weaponMuzzleLocal);
       weaponSocket.localToWorld(outVec);
@@ -1613,14 +1670,24 @@ export function createCarInstance({ carId = 'cartoon_sports', liveryColor = null
         w.steerPivot.rotation.y = (w.isFront ? steerAngle : 0) + (severeWheelFactor > 0 ? w.bentToe * severeWheelFactor : 0);
       }
 
+      if (!turretAimActive && (Math.abs(turretYaw) > 0.001 || Math.abs(turretPitch) > 0.001)) {
+        const retBlend = 1 - Math.exp(-12 * dt);
+        turretYaw *= 1 - retBlend;
+        turretPitch *= 1 - retBlend;
+        roofMountPivot.rotation.y = turretYaw;
+      } else if (!turretAimActive) {
+        turretYaw = 0;
+        turretPitch = 0;
+        roofMountPivot.rotation.y = 0;
+      }
       if (weaponRecoil > 0.001 || weaponRecoilPitch > 0.001) {
         weaponRecoil = Math.max(0, weaponRecoil - dt * 1.05);
         weaponRecoilPitch = Math.max(0, weaponRecoilPitch - dt * 0.78);
         weaponSocket.position.z = -weaponRecoil;
-        weaponSocket.rotation.x = -weaponRecoilPitch;
-      } else if (weaponSocket.position.z !== 0 || weaponSocket.rotation.x !== 0) {
+        weaponSocket.rotation.x = turretPitch - weaponRecoilPitch;
+      } else if (weaponSocket.position.z !== 0 || weaponSocket.rotation.x !== turretPitch) {
         weaponSocket.position.z = 0;
-        weaponSocket.rotation.x = 0;
+        weaponSocket.rotation.x = turretPitch;
       }
 
       const dmgSagRoll = bentFactor * 0.085;
@@ -1634,34 +1701,39 @@ export function createCarInstance({ carId = 'cartoon_sports', liveryColor = null
         const supportH = Math.abs(e[1]) * halfW + Math.abs(e[5]) * halfH + Math.abs(e[9]) * halfL;
         rollPivot.position.y = airHeight + supportH;
       } else {
-        rollPivot.rotation.x = THREE.MathUtils.lerp(rollPivot.rotation.x, pitch + dmgSagPitch, 1 - Math.exp(-10 * dt));
+        // Subtle speed-scaled tarmac micro-suspension feel without camera jitter
+        const absSpd = Math.abs(speed);
+        const roadBuzz = absSpd > 8 ? Math.sin(wheelSpinAccum * 3.1) * Math.min(0.009, absSpd * 0.00018) : 0;
+        rollPivot.rotation.x = THREE.MathUtils.lerp(rollPivot.rotation.x, pitch + dmgSagPitch + roadBuzz, 1 - Math.exp(-11 * dt));
         rollPivot.rotation.z = THREE.MathUtils.lerp(rollPivot.rotation.z, roll + dmgSagRoll, 1 - Math.exp(-10 * dt));
         const tiltLift =
           Math.abs(Math.sin(rollPivot.rotation.z)) * halfW * 0.18 +
           Math.abs(Math.sin(rollPivot.rotation.x)) * halfL * 0.12 +
           0.025;
-        rollPivot.position.y = THREE.MathUtils.lerp(rollPivot.position.y, halfH + tiltLift - dmgDropY, 1 - Math.exp(-16 * dt));
+        rollPivot.position.y = THREE.MathUtils.lerp(rollPivot.position.y, halfH + tiltLift - dmgDropY + roadBuzz * 0.55, 1 - Math.exp(-16 * dt));
       }
 
       const isBraking = Boolean(braking);
-      for (const rMat of rearLightMats) {
-        if (rMat.emissiveMap) {
-          if (rMat.emissive) rMat.emissive.setHex(isBraking ? 0xff3838 : (rMat.userData.origEmissiveHex ?? 0xffffff));
-          if (rMat.emissiveIntensity !== undefined) rMat.emissiveIntensity = isBraking ? 6.5 : 1.25;
-        } else {
-          if (rMat.color) {
-            const idleCol = rMat.userData.isSplitRear ? 0xaa1212 : (rMat.userData.origColorHex ?? 0xffffff);
-            rMat.color.setHex(isBraking ? 0xff1e1e : idleCol);
+      if (isBraking !== prevBrakingState) {
+        prevBrakingState = isBraking;
+        for (const rMat of rearLightMats) {
+          if (rMat.emissiveMap) {
+            if (rMat.emissive) rMat.emissive.setHex(isBraking ? 0xff3838 : (rMat.userData.origEmissiveHex ?? 0xffffff));
+            if (rMat.emissiveIntensity !== undefined) rMat.emissiveIntensity = isBraking ? 6.5 : 1.25;
+          } else {
+            if (rMat.color) {
+              const idleCol = rMat.userData.isSplitRear ? 0xaa1212 : (rMat.userData.origColorHex ?? 0xffffff);
+              rMat.color.setHex(isBraking ? 0xff1e1e : idleCol);
+            }
+            if (rMat.emissive) rMat.emissive.setHex(isBraking ? 0xff0808 : 0xb80808);
+            if (rMat.emissiveIntensity !== undefined) rMat.emissiveIntensity = isBraking ? 3.2 : 0.7;
           }
-          if (rMat.emissive) rMat.emissive.setHex(isBraking ? 0xff0808 : 0xb80808);
-          if (rMat.emissiveIntensity !== undefined) rMat.emissiveIntensity = isBraking ? 3.2 : 0.7;
         }
-        rMat.toneMapped = !isBraking;
-      }
-      if (brakeLensMat && brakeHaloMat) {
-        brakeLensMat.opacity = braking ? 0.92 : 0;
-        brakeHaloMat.opacity = braking ? 0.85 : 0;
-        for (const obj of brakeLightObjs) obj.visible = Boolean(braking);
+        if (brakeLensMat && brakeHaloMat) {
+          brakeLensMat.opacity = isBraking ? 0.92 : 0;
+          brakeHaloMat.opacity = isBraking ? 0.85 : 0;
+          for (const obj of brakeLightObjs) obj.visible = isBraking;
+        }
       }
 
       if (flameTimer > 0) flameTimer = Math.max(0, flameTimer - dt);
@@ -1669,11 +1741,14 @@ export function createCarInstance({ carId = 'cartoon_sports', liveryColor = null
       const fireStrength = Math.max(pulseAlpha, continuousFlame);
 
       if (fireStrength > 0.02) {
+        prevFlameActive = true;
         const flicker = 0.72 + Math.random() * 0.58;
         const pulseW = 0.85 + Math.random() * 0.25;
         outerFlameMat.opacity = Math.min(0.95, fireStrength * (0.82 + Math.random() * 0.22));
         innerFlameMat.opacity = Math.min(1.0, fireStrength * (0.9 + Math.random() * 0.25));
         nozzleGlowMat.opacity = Math.min(0.9, fireStrength * 0.85);
+        // Shift hot inner core toward blue-white plasma during full boost
+        innerFlameMat.color.setHex(fireStrength > 0.76 ? 0xdbeafe : 0xfff3c4);
         const baseSX = meta.exhaustScaleX ?? 1;
         const baseSZ = meta.exhaustScaleZ ?? 1;
         const xy = (0.72 + fireStrength * 0.42) * pulseW * baseSX;
@@ -1684,7 +1759,8 @@ export function createCarInstance({ carId = 'cartoon_sports', liveryColor = null
           pf.userData.outer.rotation.z += dt * 19.0;
           pf.userData.inner.rotation.z -= dt * 24.0;
         }
-      } else {
+      } else if (prevFlameActive) {
+        prevFlameActive = false;
         outerFlameMat.opacity = 0;
         innerFlameMat.opacity = 0;
         nozzleGlowMat.opacity = 0;
