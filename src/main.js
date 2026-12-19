@@ -151,8 +151,19 @@ const _sharedCamState = {
   spread: 0
 };
 
+let _lastKnownPadCount = 0;
 const gamepadManager = new GamepadManager({
   onDevicesChange: () => {
+    const pads = gamepadManager.getConnectedPadsInfo();
+    if (pads.length > _lastKnownPadCount) {
+      const rawName = String(pads[0]?.name || 'CONTROLLER').replace(/\s*\(.*?\)/g, '').trim();
+      const shortName = (rawName || 'CONTROLLER').slice(0, 22).toUpperCase();
+      if (state === 'racing' || state === 'countdown') {
+        hud?.showBanner?.(`CONTROLLER READY: ${shortName}`, 2.2);
+      }
+      gamepadManager.addSlotRumblePulse(0, 0.25, 0.35, 0.14);
+    }
+    _lastKnownPadCount = pads.length;
     refreshSplitLobbyUI?.();
   }
 });
@@ -1561,6 +1572,7 @@ document.getElementById('btn-restart').addEventListener('click', () => {
       isMultiplayerRace = false;
       isSplitRace = false;
       state = 'menu';
+      gamepadManager.stopAllHaptics();
       playerCar?.setCockpitView?.(false);
       playerGirl?.setCockpitHidden?.(false);
       applyQuality();
@@ -1575,6 +1587,7 @@ document.getElementById('btn-restart').addEventListener('click', () => {
 document.getElementById('btn-mainmenu').addEventListener('click', () => {
   audio.setActive(false);
   clearInputs();
+  gamepadManager.stopAllHaptics();
   clearCelebrationUI();
   elModalOverlay.classList.add('hidden');
   renderer.setScissorTest(false);
@@ -1963,6 +1976,7 @@ function pauseGame() {
   resumeTargetState = state === 'countdown' ? 'countdown' : 'racing';
   state = 'paused';
   clearInputs();
+  gamepadManager.stopAllHaptics();
   audio.setActive(false);
   clearCelebrationUI();
   elModalTitle.textContent = 'SESSION PAUSED';
@@ -1991,6 +2005,7 @@ function resumeGame() {
 function finishRace() {
   state = 'finished';
   clearInputs();
+  gamepadManager.stopAllHaptics();
   weapons.clearProjectiles();
   weapons.clearLocalWeapons?.();
   weapons.clearAim(playerCar);
@@ -3062,6 +3077,49 @@ function mergeGamepadIntoInput(kbIn, ctrl, out) {
   return out;
 }
 
+function triggerWeaponFireHaptic(slotIdx, weaponDefId) {
+  if (weaponDefId === 'rocket') {
+    gamepadManager.addSlotRumblePulse(slotIdx, 0.72, 0.58, 0.22);
+  } else if (weaponDefId === 'energy') {
+    gamepadManager.addSlotRumblePulse(slotIdx, 0.42, 0.85, 0.16);
+  } else {
+    gamepadManager.addSlotRumblePulse(slotIdx, 0.48, 0.40, 0.15);
+  }
+}
+
+function stepCarTelemetryHaptics(slotIdx, dt, telem, dmgDelta, landingKick, driverInCar, ctrlInput, phys) {
+  if (!telem) return;
+  if (telem.justCrashedBlast || telem.justEjected) {
+    gamepadManager.addSlotRumblePulse(slotIdx, 1.0, 0.96, 0.56);
+  } else if (telem.justFellHazard) {
+    gamepadManager.addSlotRumblePulse(slotIdx, 0.55, 0.68, 0.24);
+  } else if (telem.wallImpact > 0.14 || dmgDelta > 0.025) {
+    const sev = Math.min(1, Math.max(telem.wallImpact || 0, dmgDelta * 3.2));
+    gamepadManager.addSlotRumblePulse(slotIdx, 0.36 + sev * 0.62, 0.28 + sev * 0.58, 0.14 + sev * 0.16);
+  } else if (landingKick > 0.032) {
+    gamepadManager.addSlotRumblePulse(slotIdx, 0.42, 0.32, 0.14);
+  }
+
+  const isOnFoot = !driverInCar;
+  const speedMs = telem.speedMs || 0;
+  const isDrifting = driverInCar && telem.airHeight < 0.18 && (telem.slip > 0.14 || (ctrlInput.handbrake && speedMs > 5.5));
+  const driftAmt = isDrifting
+    ? Math.min(1, Math.max(telem.slip, ctrlInput.handbrake ? 0.38 : 0) * Math.min(1, speedMs / 16))
+    : 0;
+  const offroadAmt = driverInCar && telem.airHeight < 0.18 && telem.surface === SURFACE.OFFTRACK && speedMs > 3.5
+    ? Math.min(1, speedMs / 24)
+    : 0;
+  gamepadManager.stepSlotContinuousHaptics(slotIdx, dt, {
+    driftAmt,
+    curbRumble: driverInCar ? (telem.curbRumble || 0) : 0,
+    offroadAmt,
+    boostActive: Boolean(driverInCar && ctrlInput.boost && speedMs > 2),
+    speedNorm: Math.min(1, speedMs / 38),
+    isFrozen: (phys.frozenTimer || 0) > 0,
+    isOnFoot
+  });
+}
+
 function respawnPhysicsOnTrack(phys, hintIdx, rig) {
   if (!phys || !trackProgress) return;
   const curProj = trackProgress.project(phys.position, hintIdx);
@@ -3572,10 +3630,14 @@ function stepSplitRacing(dt, now) {
       car: sp.car,
       physics: sp.physics,
       finished: sp.finished,
-      onBanner: (m, d) => splitHud.showBanner(sp.idx, m, d),
+      onBanner: (m, d) => {
+        splitHud.showBanner(sp.idx, m, d);
+        if (m && m.includes('EQUIPPED')) gamepadManager.addSlotRumblePulse(sp.idx, 0.22, 0.45, 0.11);
+      },
       onHit: (m, d) => {
         splitHud.showBanner(sp.idx, m, d);
         sp.cameraRig.shake = Math.max(sp.cameraRig.shake, 0.09);
+        gamepadManager.addSlotRumblePulse(sp.idx, 0.85, 0.78, 0.30);
       }
     });
     _splitAllWeaponTargets.push(sp.asPeer);
@@ -3659,15 +3721,22 @@ function stepSplitRacing(dt, now) {
         lp.car.setFrozen?.(frozen);
       }
       const pDmg = telem.damage || 0;
+      const splitDmgDelta = Math.max(0, pDmg - lp.prevDamage);
       if (Math.abs(pDmg - lp.prevDamage) >= 0.03 || (pDmg === 0 && lp.prevDamage !== 0)) {
         lp.prevDamage = pDmg;
         lp.car.setDamage?.(pDmg, particles, lp.physics.velocity, lp.physics.position.y);
       }
 
       if (driverInCar) {
-        if (telem.gear > lp.prevGear && lp.prevGear >= 1) lp.car.triggerBackfire(0.26);
-        else if (telem.gear < lp.prevGear && telem.rpm > 4500) lp.car.triggerBackfire(0.20);
+        if (telem.gear > lp.prevGear && lp.prevGear >= 1) {
+          lp.car.triggerBackfire(0.26);
+          gamepadManager.addSlotRumblePulse(lp.idx, 0.14, 0.22, 0.07);
+        } else if (telem.gear < lp.prevGear && telem.rpm > 4500) {
+          lp.car.triggerBackfire(0.20);
+          gamepadManager.addSlotRumblePulse(lp.idx, 0.12, 0.18, 0.06);
+        }
       }
+      stepCarTelemetryHaptics(lp.idx, dt, telem, splitDmgDelta, lp.physics.landingPitchKick || 0, driverInCar, lp.carInput, lp.physics);
       lp.prevGear = telem.gear;
       lp.prevThrottle = driverInCar && ctrl.throttle;
 
@@ -3815,6 +3884,7 @@ function stepSplitRacing(dt, now) {
         const anyOtherAiming = splitSlots.some((o) => o !== lp && o.aimHoldActive);
         weapons.clearAim(lp.car, anyOtherAiming);
         if (!isFoot) {
+          const wpnIdBefore = myWeapon?.def?.id;
           const fired = weapons.firePlayerWeapon({
             ownerId: lp.id,
             ownerName: lp.name,
@@ -3825,7 +3895,10 @@ function stepSplitRacing(dt, now) {
             aimDir: lp.hasPendingWeaponAimDir ? lp.pendingWeaponAimDir : null,
             onHitBanner: (m, d) => splitHud.showBanner(lp.idx, m, d)
           });
-          if (fired) lp.cameraRig.shake = Math.max(lp.cameraRig.shake, 0.05);
+          if (fired) {
+            lp.cameraRig.shake = Math.max(lp.cameraRig.shake, 0.05);
+            triggerWeaponFireHaptic(lp.idx, wpnIdBefore);
+          }
         }
         lp.pendingWeaponTargetId = null;
         lp.hasPendingWeaponAimDir = false;
@@ -3990,12 +4063,15 @@ function stepSplitRacing(dt, now) {
       for (let s = 0; s < splitSlots.length; s++) {
         const dist = pos.distanceTo(splitSlots[s].physics.position);
         if (dist < 28) {
-          splitSlots[s].cameraRig.shake = Math.max(splitSlots[s].cameraRig.shake, (1 - dist / 28) * 0.14 * strength);
+          const prox = 1 - dist / 28;
+          splitSlots[s].cameraRig.shake = Math.max(splitSlots[s].cameraRig.shake, prox * 0.14 * strength);
+          gamepadManager.addSlotRumblePulse(splitSlots[s].idx, prox * 0.92 * strength, prox * 0.82 * strength, 0.28);
         }
       }
     }
   });
   particles.update(dt);
+  gamepadManager.flushHaptics(dt);
 
   const standings = computeSplitSortedStandings();
   for (let s = 0; s < splitSlots.length; s++) {
@@ -4168,7 +4244,13 @@ function animate(now) {
         refreshSplitLobbyUI(true);
       }
     }
-    if (menuPad.pause && elLoadingBox?.classList.contains('hidden') && !elBtnStart?.disabled && (!elSettingsModal || elSettingsModal.classList.contains('hidden'))) {
+    if (
+      (menuPad.pause || menuPad.confirm) &&
+      elLoadingBox?.classList.contains('hidden') &&
+      !elBtnStart?.disabled &&
+      (!elSettingsModal || elSettingsModal.classList.contains('hidden')) &&
+      (!elModalOverlay || elModalOverlay.classList.contains('hidden'))
+    ) {
       elBtnStart?.click();
     }
     menuOrbitAngle += dt * 0.22;
@@ -4400,6 +4482,7 @@ function animate(now) {
       if (playerCar.setFrozen) playerCar.setFrozen(isPlayerFrozen);
     }
     const pDmg = telem.damage || 0;
+    const soloDmgDelta = Math.max(0, pDmg - prevPlayerDamage);
     if (Math.abs(pDmg - prevPlayerDamage) >= 0.03 || (pDmg === 0 && prevPlayerDamage !== 0)) {
       // Shattered glass glints when crossing windshield break threshold (0.45)
       if (prevPlayerDamage < 0.45 && pDmg >= 0.45) {
@@ -4497,15 +4580,19 @@ function animate(now) {
     if (driverInCar) {
       if (telem.gear > prevGear && prevGear >= 1) {
         playerCar.triggerBackfire(0.28);
+        gamepadManager.addSlotRumblePulse(0, 0.14, 0.22, 0.07);
       } else if (telem.gear < prevGear && telem.rpm > 4500) {
         playerCar.triggerBackfire(0.22);
         audio.playExhaustPop(0.8);
+        gamepadManager.addSlotRumblePulse(0, 0.12, 0.18, 0.06);
       } else if (prevThrottle && !_mergedCarInput.throttle && telem.rpm > 5200) {
         playerCar.triggerBackfire(0.24);
         audio.playExhaustPop(0.75);
         audio.playTurboBlowOff();
+        gamepadManager.addSlotRumblePulse(0, 0.10, 0.16, 0.06);
       }
     }
+    stepCarTelemetryHaptics(0, dt, telem, soloDmgDelta, playerPhysics.landingPitchKick || 0, driverInCar, _mergedCarInput, playerPhysics);
     prevGear = telem.gear;
     prevThrottle = driverInCar && _mergedCarInput.throttle;
 
@@ -4725,6 +4812,7 @@ function animate(now) {
     }
     if (pendingWeaponFire) {
       pendingWeaponFire = false;
+      const wpnIdBefore = weapons.getLocalWeapon()?.def?.id;
       const fired = weapons.firePlayerWeapon({
         playerCar,
         playerPhysics,
@@ -4737,6 +4825,7 @@ function animate(now) {
       hasPendingWeaponAimDir = false;
       if (fired) {
         cameraRig.shake = Math.max(cameraRig.shake, 0.05);
+        triggerWeaponFireHaptic(0, wpnIdBefore);
       }
     }
     weapons.update({
@@ -4747,20 +4836,26 @@ function animate(now) {
       track,
       trackProgress,
       playerFinished: false,
-      onPickupBanner: (msg, dur) => hud.showBanner(msg, dur),
+      onPickupBanner: (msg, dur) => {
+        hud.showBanner(msg, dur);
+        if (msg && msg.includes('EQUIPPED')) gamepadManager.addSlotRumblePulse(0, 0.22, 0.45, 0.11);
+      },
       onHitBanner: (msg, dur) => {
         hud.showBanner(msg, dur);
         cameraRig.shake = Math.max(cameraRig.shake, 0.09);
+        gamepadManager.addSlotRumblePulse(0, 0.85, 0.78, 0.30);
       },
       onExplosion: (pos, strength = 1.0) => {
         const dist = pos.distanceTo(playerPhysics.position);
         if (dist < 28) {
           const prox = 1 - dist / 28;
           cameraRig.shake = Math.max(cameraRig.shake, prox * 0.14 * strength);
+          gamepadManager.addSlotRumblePulse(0, prox * 0.92 * strength, prox * 0.82 * strength, 0.28);
         }
       }
     });
     particles.update(dt);
+    gamepadManager.flushHaptics(dt);
 
     // Track progress, sectors & lap crossing
     const proj = trackProgress.project(playerPhysics.position, hintIndex);

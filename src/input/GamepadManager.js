@@ -97,6 +97,24 @@ export class GamepadManager {
       createPadEdgeTracker(),
       createPadEdgeTracker()
     ];
+    this._activeSoloPadIdx = 0;
+    this._slotPadIdx = [-1, -1, -1];
+    this._padHaptics = Array.from({ length: 4 }, () => ({
+      burstStrong: 0,
+      burstWeak: 0,
+      burstTimer: 0,
+      contStrong: 0,
+      contWeak: 0,
+      lastStrong: 0,
+      lastWeak: 0,
+      accum: 0,
+      effectParams: {
+        startDelay: 0,
+        duration: 90,
+        weakMagnitude: 0,
+        strongMagnitude: 0
+      }
+    }));
     this._kbPrev = {
       kb_wasd: createKeyboardProfileState(),
       kb_arrows: createKeyboardProfileState(),
@@ -126,6 +144,7 @@ export class GamepadManager {
     this._onBlur = () => {
       this.keys.clear();
       this._latchedKeys.clear();
+      this.stopAllHaptics();
     };
     this._onPadEvent = () => {
       this._refreshConnectedList();
@@ -145,16 +164,40 @@ export class GamepadManager {
     return tag === 'INPUT' || tag === 'TEXTAREA' || target.isContentEditable;
   }
 
+  _isRealGamepad(gp) {
+    if (!gp || !gp.connected) return false;
+    const btnLen = gp.buttons ? gp.buttons.length : 0;
+    const axLen = gp.axes ? gp.axes.length : 0;
+    // Filter out 0/1/2-button dummy HID virtual devices / sensors when real pads exist
+    if (btnLen < 6 || axLen < 2) return false;
+    const low = String(gp.id || '').toLowerCase();
+    if (low.includes('vjoy') || low.includes('virtual') || low.includes('spacenavigator')) {
+      return gp.mapping === 'standard';
+    }
+    return true;
+  }
+
   _refreshConnectedList() {
     this._connectedPads.length = 0;
     if (typeof navigator === 'undefined' || !navigator.getGamepads) return;
     const list = navigator.getGamepads();
     if (!list) return;
+    const realPads = [];
+    const fallbackPads = [];
     for (let i = 0; i < list.length; i++) {
       const gp = list[i];
-      if (gp && gp.connected) {
-        this._connectedPads.push(gp);
-      }
+      if (!gp || !gp.connected) continue;
+      if (this._isRealGamepad(gp)) realPads.push(gp);
+      else fallbackPads.push(gp);
+    }
+    // Prioritize standard-mapped real gamepads first so ghost HID devices never steal Slot 0
+    realPads.sort((a, b) => (b.mapping === 'standard' ? 1 : 0) - (a.mapping === 'standard' ? 1 : 0));
+    const chosen = realPads.length > 0 ? realPads : fallbackPads;
+    for (let i = 0; i < chosen.length && i < 4; i++) {
+      this._connectedPads.push(chosen[i]);
+    }
+    if (this._activeSoloPadIdx >= this._connectedPads.length) {
+      this._activeSoloPadIdx = 0;
     }
     const sig = this._connectedPads.map((g) => `${g.index}:${g.id}`).join('|');
     if (sig !== this._lastPadSignature) {
@@ -267,6 +310,9 @@ export class GamepadManager {
         }
       }
     }
+    if (padCountChanged) {
+      this.onDevicesChange?.(this._connectedPads);
+    }
     return bindings;
   }
 
@@ -367,23 +413,50 @@ export class GamepadManager {
   }
 
   _readGamepadIntoState(gp, prev, out) {
-    if (!gp || !gp.connected) return;
-    out.activeDeviceType = 'gamepad';
+    if (!gp || !gp.connected) return false;
+    let hadActivity = false;
 
     const ax0 = gp.axes?.[0] ?? 0; // Left Stick X: -1 Left, +1 Right
     const ax1 = gp.axes?.[1] ?? 0; // Left Stick Y: -1 Up, +1 Down
-    const ax2 = gp.axes?.[2] ?? 0; // Right Stick X
-    const ax3 = gp.axes?.[3] ?? 0; // Right Stick Y
+    const isStandard = gp.mapping === 'standard';
+    const ax2 = gp.axes?.[2] ?? 0;
+    const ax3 = gp.axes?.[3] ?? 0;
+    const ax4 = gp.axes?.[4] ?? 0;
+    const ax5 = gp.axes?.[5] ?? 0;
 
     const lx = applyStickDeadzone(ax0, DEADZONE_STICK);
     const ly = applyStickDeadzone(ax1, DEADZONE_STICK);
-    const rx = applyStickDeadzone(ax2, DEADZONE_LOOK);
-    const ry = applyStickDeadzone(ax3, DEADZONE_LOOK);
 
-    const dUp = isButtonPressed(gp, 12);
-    const dDown = isButtonPressed(gp, 13);
-    const dLeft = isButtonPressed(gp, 14);
-    const dRight = isButtonPressed(gp, 15);
+    let rawRx = 0;
+    let rawRy = 0;
+    if (isStandard) {
+      rawRx = ax2;
+      rawRy = ax3;
+    } else if (gp.axes && gp.axes.length >= 6) {
+      // Only treat D-Input look axes after they have rested near center so idle -1 triggers cannot spin the camera
+      if (Math.abs(ax2) < 0.45) prev.ax2Neutral = true;
+      if (Math.abs(ax5) < 0.45) prev.ax5Neutral = true;
+      if (prev.ax2Neutral) rawRx = ax2;
+      if (prev.ax5Neutral) rawRy = ax5;
+    }
+    const rx = applyStickDeadzone(rawRx, DEADZONE_LOOK);
+    const ry = applyStickDeadzone(rawRy, DEADZONE_LOOK);
+
+    let dUp = isButtonPressed(gp, 12);
+    let dDown = isButtonPressed(gp, 13);
+    let dLeft = isButtonPressed(gp, 14);
+    let dRight = isButtonPressed(gp, 15);
+
+    // DirectInput HAT switch (axes[9] in Chrome/Edge when mapping !== 'standard')
+    if (!isStandard && gp.axes && gp.axes.length > 9) {
+      const hat = gp.axes[9];
+      if (hat >= -1.05 && hat <= 1.05) {
+        if (hat < -0.62 || hat > 0.88) dUp = true;
+        if (hat > -0.82 && hat < -0.08) dRight = true;
+        if (hat > -0.25 && hat < 0.55) dDown = true;
+        if (hat > 0.32 && hat <= 1.05) dLeft = true;
+      }
+    }
 
     const btnA = isButtonPressed(gp, 0); // Cross / A: Gas in car | Jump on foot
     const btnB = isButtonPressed(gp, 1); // Circle / B: Handbrake / Drift in car
@@ -396,10 +469,33 @@ export class GamepadManager {
     const btnL3 = isButtonPressed(gp, 10);
     const btnR3 = isButtonPressed(gp, 11);
 
-    const valLT = readButtonValue(gp, 6);
-    const valRT = readButtonValue(gp, 7);
+    let valLT = readButtonValue(gp, 6);
+    let valRT = readButtonValue(gp, 7);
+    if (!isStandard && gp.axes && gp.axes.length >= 6) {
+      // Some Windows DirectInput / DualSense pads send L2/R2 on axes[3]/axes[4] resting at -1.0
+      if (Math.abs(ax3) < 0.45) prev.ax3Neutral = true;
+      else if (!prev.ax3Neutral && ax3 < -0.85) prev.ax3Trigger = true;
+      if (Math.abs(ax4) < 0.45) prev.ax4Neutral = true;
+      else if (!prev.ax4Neutral && ax4 < -0.85) prev.ax4Trigger = true;
+      if (valLT <= 0.05 && prev.ax3Trigger) valLT = Math.max(0, Math.min(1, (ax3 + 1) * 0.5));
+      if (valRT <= 0.05 && prev.ax4Trigger) valRT = Math.max(0, Math.min(1, (ax4 + 1) * 0.5));
+    }
     const rtAmt = valRT > DEADZONE_TRIGGER ? valRT : 0;
     const ltAmt = valLT > DEADZONE_TRIGGER ? valLT : 0;
+
+    if (
+      Math.abs(lx) > 0.05 ||
+      Math.abs(ly) > 0.05 ||
+      Math.abs(rx) > 0.05 ||
+      Math.abs(ry) > 0.05 ||
+      rtAmt > 0.05 ||
+      ltAmt > 0.05 ||
+      btnA || btnB || btnX || btnY || btnLB || btnRB || btnStart || btnBack ||
+      dUp || dDown || dLeft || dRight
+    ) {
+      hadActivity = true;
+      out.activeDeviceType = 'gamepad';
+    }
 
     // Car throttle & brake/reverse (RT trigger or A button for gas; LT trigger for brake/reverse)
     const gasAmt = Math.max(rtAmt, btnA ? 1 : 0);
@@ -456,15 +552,19 @@ export class GamepadManager {
     prev.aimCycle = aimCycleBtn;
     prev.pause = btnStart;
     prev.respawn = btnBack;
+    return hadActivity;
   }
 
   /**
    * Poll all gamepads & keyboard once per animation frame (zero GC allocations).
    */
   pollFrame(playerCount = 1, isSingleOrOnline = false) {
+    const prevPadCount = this._connectedPads.length;
     this._refreshConnectedList();
+    const padCountChanged = this._connectedPads.length !== prevPadCount;
 
     const bindings = this.resolveSlotBindings(playerCount, isSingleOrOnline);
+    const isSoloMerged = isSingleOrOnline || playerCount <= 1;
     for (let i = 0; i < 3; i++) {
       const s = this._slots[i];
       s.throttle = false;
@@ -495,56 +595,87 @@ export class GamepadManager {
       s.activeDeviceType = 'kb';
 
       const b = bindings[i];
-      if (!b) continue;
+      if (!b) {
+        this._slotPadIdx[i] = -1;
+        continue;
+      }
       s.sourceLabel = b.label;
       if (b.kbProfile) {
         this._readKeyboardProfile(b.kbProfile, s);
       }
-      if (b.padSlot >= 0 && this._connectedPads[b.padSlot]) {
+      if (i === 0 && isSoloMerged && this._connectedPads.length > 0) {
+        // In Solo/Online mode, read EVERY connected controller so whichever USB/Bluetooth slot Windows assigned works immediately
+        this._slotPadIdx[0] = this._activeSoloPadIdx;
+        for (let p = 0; p < this._connectedPads.length; p++) {
+          if (this._readGamepadIntoState(this._connectedPads[p], this._padPrev[p], s)) {
+            this._activeSoloPadIdx = p;
+            this._slotPadIdx[0] = p;
+          }
+        }
+      } else if (b.padSlot >= 0 && this._connectedPads[b.padSlot]) {
+        this._slotPadIdx[i] = b.padSlot;
         this._readGamepadIntoState(this._connectedPads[b.padSlot], this._padPrev[b.padSlot], s);
+      } else {
+        this._slotPadIdx[i] = -1;
       }
     }
     this._latchedKeys.clear();
 
-    // Track Start button & D-Pad on Pad 0 for menu / modal convenience
+    // Track Start, A (confirm), D-Pad (incl. D-Input HAT), and Left Stick across ALL connected pads
     this._menuJustPressed.left = false;
     this._menuJustPressed.right = false;
     this._menuJustPressed.up = false;
     this._menuJustPressed.down = false;
     this._menuJustPressed.confirm = false;
-    this._menuJustPressed.pause = false;
+    this._menuJustPressed.pause =
+      Boolean(this._slots[0]?.pauseJustPressed || this._slots[1]?.pauseJustPressed || this._slots[2]?.pauseJustPressed);
 
     for (let i = 0; i < this._connectedPads.length; i++) {
       const gp = this._connectedPads[i];
       const prev = this._padPrev[i];
       if (!gp || !prev) continue;
-      if (i === 0) {
-        const l = isButtonPressed(gp, 14) || (gp.axes?.[0] ?? 0) < -0.6;
-        const r = isButtonPressed(gp, 15) || (gp.axes?.[0] ?? 0) > 0.6;
-        const u = isButtonPressed(gp, 12) || (gp.axes?.[1] ?? 0) < -0.6;
-        const d = isButtonPressed(gp, 13) || (gp.axes?.[1] ?? 0) > 0.6;
-        const conf = isButtonPressed(gp, 0);
-        if (l && !prev.menuLeft) this._menuJustPressed.left = true;
-        if (r && !prev.menuRight) this._menuJustPressed.right = true;
-        if (u && !prev.menuUp) this._menuJustPressed.up = true;
-        if (d && !prev.menuDown) this._menuJustPressed.down = true;
-        if (conf && !prev.menuConfirm) this._menuJustPressed.confirm = true;
-        prev.menuLeft = l;
-        prev.menuRight = r;
-        prev.menuUp = u;
-        prev.menuDown = d;
-        prev.menuConfirm = conf;
+      let hatUp = false;
+      let hatDown = false;
+      let hatLeft = false;
+      let hatRight = false;
+      if (gp.mapping !== 'standard' && gp.axes && gp.axes.length > 9) {
+        const hat = gp.axes[9];
+        if (hat >= -1.05 && hat <= 1.05) {
+          if (hat < -0.62 || hat > 0.88) hatUp = true;
+          if (hat > -0.82 && hat < -0.08) hatRight = true;
+          if (hat > -0.25 && hat < 0.55) hatDown = true;
+          if (hat > 0.32 && hat <= 1.05) hatLeft = true;
+        }
       }
-      // Pressing Start on ANY connected controller triggers Pause / Menu Confirm
-      const st = isButtonPressed(gp, 9);
-      if (st && !prev.pause && this._slots[i] === undefined) {
+      const l = isButtonPressed(gp, 14) || hatLeft || (gp.axes?.[0] ?? 0) < -0.6;
+      const r = isButtonPressed(gp, 15) || hatRight || (gp.axes?.[0] ?? 0) > 0.6;
+      const u = isButtonPressed(gp, 12) || hatUp || (gp.axes?.[1] ?? 0) < -0.6;
+      const d = isButtonPressed(gp, 13) || hatDown || (gp.axes?.[1] ?? 0) > 0.6;
+      const conf = isButtonPressed(gp, 0);
+      if (l && !prev.menuLeft) this._menuJustPressed.left = true;
+      if (r && !prev.menuRight) this._menuJustPressed.right = true;
+      if (u && !prev.menuUp) this._menuJustPressed.up = true;
+      if (d && !prev.menuDown) this._menuJustPressed.down = true;
+      if (conf && !prev.menuConfirm) this._menuJustPressed.confirm = true;
+      prev.menuLeft = l;
+      prev.menuRight = r;
+      prev.menuUp = u;
+      prev.menuDown = d;
+      prev.menuConfirm = conf;
+
+      // Ensure unbound pads (e.g., 4th pad) can also trigger Start/Pause
+      const padBound =
+        this._slotPadIdx[0] === i || this._slotPadIdx[1] === i || this._slotPadIdx[2] === i;
+      if (!padBound) {
+        const st = isButtonPressed(gp, 9);
+        if (st && !prev.pause) this._menuJustPressed.pause = true;
         prev.pause = st;
-      }
-      if (this._slots[0]?.pauseJustPressed || this._slots[1]?.pauseJustPressed || this._slots[2]?.pauseJustPressed) {
-        this._menuJustPressed.pause = true;
       }
     }
 
+    if (padCountChanged) {
+      this.onDevicesChange?.(this._connectedPads);
+    }
     return bindings;
   }
 
@@ -556,7 +687,177 @@ export class GamepadManager {
     return this._menuJustPressed;
   }
 
+  /**
+   * Triggers a crisp one-shot rumble burst on the physical controller driving slotIdx.
+   */
+  addSlotRumblePulse(slotIdx = 0, strong = 0.5, weak = 0.4, durationSec = 0.16) {
+    let padIdx = this._slotPadIdx[slotIdx];
+    if ((padIdx === undefined || padIdx < 0) && slotIdx === 0 && this._connectedPads.length > 0) {
+      padIdx = 0;
+    }
+    if (padIdx === undefined || padIdx < 0) return;
+    const h = this._padHaptics[padIdx];
+    if (!h) return;
+    const s = Math.max(0, Math.min(1, strong));
+    const w = Math.max(0, Math.min(1, weak));
+    const dur = Math.max(0.05, Math.min(1.0, durationSec));
+    if (s >= h.burstStrong * 0.85 || w >= h.burstWeak * 0.85 || h.burstTimer <= 0.02) {
+      h.burstStrong = Math.max(h.burstStrong, s);
+      h.burstWeak = Math.max(h.burstWeak, w);
+      h.burstTimer = Math.max(h.burstTimer, dur);
+    }
+  }
+
+  /**
+   * Updates smooth continuous controller feedback (slow drift rumble, curbstones, gravel, boost).
+   */
+  stepSlotContinuousHaptics(
+    slotIdx = 0,
+    dt = 0.016,
+    {
+      driftAmt = 0,
+      curbRumble = 0,
+      offroadAmt = 0,
+      boostActive = false,
+      speedNorm = 0,
+      isFrozen = false,
+      isOnFoot = false
+    } = {}
+  ) {
+    const padIdx = this._slotPadIdx[slotIdx];
+    if (padIdx === undefined || padIdx < 0) return;
+    const h = this._padHaptics[padIdx];
+    if (!h) return;
+
+    let tgtStrong = 0;
+    let tgtWeak = 0;
+    if (!isOnFoot) {
+      if (isFrozen) {
+        tgtStrong = 0.16;
+        tgtWeak = 0.30;
+      } else {
+        // Gentle, silky low-frequency purr during smooth drifting
+        const driftStrong = driftAmt * 0.24;
+        const driftWeak = driftAmt * 0.14;
+        // High-frequency tactile texture for kerbs, off-road gravel, and nitro boost
+        const curbS = curbRumble * 0.14;
+        const curbW = curbRumble * 0.34;
+        const offS = offroadAmt * 0.15;
+        const offW = offroadAmt * 0.22;
+        const boostS = boostActive ? 0.08 : 0;
+        const boostW = boostActive ? 0.15 : 0;
+        const roadHum = speedNorm > 0.62 ? (speedNorm - 0.62) * 0.09 : 0;
+        tgtStrong = Math.min(0.45, Math.max(driftStrong, curbS, offS) + boostS * 0.6);
+        tgtWeak = Math.min(0.55, Math.max(driftWeak, curbW, offW) + boostW + roadHum);
+      }
+    }
+
+    const blend = 1 - Math.exp(-8.5 * Math.min(0.05, Math.max(0.002, dt)));
+    h.contStrong += (tgtStrong - h.contStrong) * blend;
+    h.contWeak += (tgtWeak - h.contWeak) * blend;
+    if (h.contStrong < 0.015) h.contStrong = 0;
+    if (h.contWeak < 0.015) h.contWeak = 0;
+  }
+
+  _sendPadEffect(gp, strong, weak, durMs) {
+    if (!gp) return;
+    const act = gp.vibrationActuator;
+    if (act && typeof act.playEffect === 'function') {
+      const hIdx = this._connectedPads.indexOf(gp);
+      const h = hIdx >= 0 ? this._padHaptics[hIdx] : null;
+      const p = h ? h.effectParams : { startDelay: 0, duration: durMs, weakMagnitude: weak, strongMagnitude: strong };
+      p.startDelay = 0;
+      p.duration = durMs;
+      p.weakMagnitude = weak;
+      p.strongMagnitude = strong;
+      try {
+        const res = act.playEffect(act.type === 'dual-rumble' ? 'dual-rumble' : 'dual-rumble', p);
+        if (res && typeof res.catch === 'function') res.catch(() => {});
+      } catch {}
+      return;
+    }
+    const legacy = gp.hapticActuators?.[0];
+    if (legacy && typeof legacy.pulse === 'function') {
+      try {
+        const mag = Math.max(strong, weak * 0.85);
+        const res = legacy.pulse(mag, durMs);
+        if (res && typeof res.catch === 'function') res.catch(() => {});
+      } catch {}
+    }
+  }
+
+  /**
+   * Flushes blended rumble bursts & continuous drift/road vibration once per frame (~25Hz throttle).
+   */
+  flushHaptics(dt = 0.016) {
+    for (let i = 0; i < this._padHaptics.length; i++) {
+      const h = this._padHaptics[i];
+      const gp = this._connectedPads[i];
+      if (!gp) {
+        h.burstTimer = 0;
+        h.burstStrong = 0;
+        h.burstWeak = 0;
+        h.contStrong = 0;
+        h.contWeak = 0;
+        continue;
+      }
+
+      if (h.burstTimer > 0) {
+        h.burstTimer = Math.max(0, h.burstTimer - dt);
+        if (h.burstTimer <= 0) {
+          h.burstStrong = 0;
+          h.burstWeak = 0;
+        }
+      }
+
+      const outStrong = Math.min(1, Math.max(h.burstStrong, h.contStrong));
+      const outWeak = Math.min(1, Math.max(h.burstWeak, h.contWeak));
+      const bigJump =
+        Math.abs(outStrong - h.lastStrong) > 0.20 ||
+        Math.abs(outWeak - h.lastWeak) > 0.20 ||
+        ((outStrong === 0 && outWeak === 0) && (h.lastStrong > 0 || h.lastWeak > 0));
+
+      h.accum += dt;
+      if (bigJump || (h.accum >= 0.042 && (outStrong > 0.01 || outWeak > 0.01))) {
+        h.accum = 0;
+        h.lastStrong = outStrong;
+        h.lastWeak = outWeak;
+        if (outStrong <= 0.01 && outWeak <= 0.01) {
+          const act = gp.vibrationActuator;
+          if (act && typeof act.reset === 'function') {
+            try { act.reset().catch?.(() => {}); } catch {}
+          } else {
+            this._sendPadEffect(gp, 0, 0, 40);
+          }
+        } else {
+          this._sendPadEffect(gp, outStrong, outWeak, 95);
+        }
+      }
+    }
+  }
+
+  stopAllHaptics() {
+    for (let i = 0; i < this._padHaptics.length; i++) {
+      const h = this._padHaptics[i];
+      h.burstTimer = 0;
+      h.burstStrong = 0;
+      h.burstWeak = 0;
+      h.contStrong = 0;
+      h.contWeak = 0;
+      h.lastStrong = 0;
+      h.lastWeak = 0;
+      const gp = this._connectedPads[i];
+      const act = gp?.vibrationActuator;
+      if (act && typeof act.reset === 'function') {
+        try { act.reset().catch?.(() => {}); } catch {}
+      } else if (gp) {
+        this._sendPadEffect(gp, 0, 0, 30);
+      }
+    }
+  }
+
   dispose() {
+    this.stopAllHaptics();
     window.removeEventListener('keydown', this._onKeyDown);
     window.removeEventListener('keyup', this._onKeyUp);
     window.removeEventListener('blur', this._onBlur);
