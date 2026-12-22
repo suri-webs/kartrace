@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
-import { decimateGeometry } from './GeometryOptimizer.js';
+import { decimateGeometry, mergeIndexedGeometries } from './GeometryOptimizer.js';
 
 export const WEAPON_DEFS = [
   {
@@ -10,8 +10,9 @@ export const WEAPON_DEFS = [
     name: 'ROCKET LAUNCHER',
     iconImg: '',
     file: '/ultrakill_rocket_launcher_remake_fixed_fan_art.glb',
-    targetLength: 1.25,
+    targetLength: 0.86,
     rotY: 0,
+    evalPoseTime: 0,
     stripNodes: ['Circle.012', 'Circle.013', 'Circle.002', 'Circle012', 'Circle013', 'Circle002'],
     alignFrontBarrel: true,
     ammo: 1,
@@ -27,7 +28,7 @@ export const WEAPON_DEFS = [
     name: 'SNOWBALL CANNON',
     iconImg: '',
     file: '/snow_conversor_snowball_launcher.glb',
-    targetLength: 1.05,
+    targetLength: 0.86,
     rotY: -Math.PI / 2,
     stripLocalZBelow: 0.0,
     stripLocalYBelow: -0.105,
@@ -45,8 +46,9 @@ export const WEAPON_DEFS = [
     name: 'ENERGY BLASTER',
     iconImg: '',
     file: '/energy_gun.glb',
-    targetLength: 1.05,
+    targetLength: 0.68,
     rotY: Math.PI,
+    evalPoseTime: 6.35,
     skipBoundsPrefix: 'Plane',
     hideBeamPrefix: 'Plane',
     alignFrontBarrel: false,
@@ -205,9 +207,183 @@ function optimizeObjectForRuntime(root, { maxTexSize = 512, simplifyMaterials = 
   });
 }
 
+const _bakePos = new THREE.Vector3();
+const _bakeNorm = new THREE.Vector3();
+const _bakeNormTip = new THREE.Vector3();
+const _bakeNormMat = new THREE.Matrix3();
+
+function unpackCleanFloat32Geometry(srcGeo, relMat = null, skinnedMesh = null) {
+  const posAttr = srcGeo?.attributes?.position;
+  if (!posAttr) return null;
+  const count = posAttr.count;
+  const normAttr = srcGeo.attributes?.normal || null;
+  const uvAttr = srcGeo.attributes?.uv || null;
+
+  const outPos = new Float32Array(count * 3);
+  const outNorm = normAttr ? new Float32Array(count * 3) : null;
+  const outUv = uvAttr ? new Float32Array(count * 2) : null;
+  const hasSkin = Boolean(skinnedMesh?.isSkinnedMesh && skinnedMesh.skeleton);
+
+  if (!hasSkin && relMat) {
+    _bakeNormMat.getNormalMatrix(relMat);
+  }
+
+  for (let i = 0; i < count; i++) {
+    const p3 = i * 3;
+    _bakePos.set(posAttr.getX(i), posAttr.getY(i), posAttr.getZ(i));
+    if (outNorm && normAttr) {
+      _bakeNorm.set(normAttr.getX(i), normAttr.getY(i), normAttr.getZ(i));
+    }
+
+    if (hasSkin) {
+      if (outNorm && normAttr) {
+        _bakeNormTip.copy(_bakePos).addScaledVector(_bakeNorm, 0.02);
+        skinnedMesh.applyBoneTransform(i, _bakeNormTip);
+        if (relMat) _bakeNormTip.applyMatrix4(relMat);
+      }
+      skinnedMesh.applyBoneTransform(i, _bakePos);
+      if (relMat) _bakePos.applyMatrix4(relMat);
+      if (outNorm && normAttr) {
+        _bakeNorm.subVectors(_bakeNormTip, _bakePos);
+        const lsq = _bakeNorm.lengthSq();
+        if (lsq > 1e-14) _bakeNorm.multiplyScalar(1 / Math.sqrt(lsq));
+        else _bakeNorm.set(0, 1, 0);
+      }
+    } else if (relMat) {
+      _bakePos.applyMatrix4(relMat);
+      if (outNorm && normAttr) _bakeNorm.applyMatrix3(_bakeNormMat).normalize();
+    } else if (outNorm && normAttr) {
+      _bakeNorm.normalize();
+    }
+
+    outPos[p3] = _bakePos.x;
+    outPos[p3 + 1] = _bakePos.y;
+    outPos[p3 + 2] = _bakePos.z;
+    if (outNorm) {
+      outNorm[p3] = _bakeNorm.x;
+      outNorm[p3 + 1] = _bakeNorm.y;
+      outNorm[p3 + 2] = _bakeNorm.z;
+    }
+    if (outUv && uvAttr) {
+      const u2 = i * 2;
+      outUv[u2] = uvAttr.getX(i);
+      outUv[u2 + 1] = uvAttr.getY(i);
+    }
+  }
+
+  const out = new THREE.BufferGeometry();
+  out.setAttribute('position', new THREE.BufferAttribute(outPos, 3, false));
+  if (outNorm) out.setAttribute('normal', new THREE.BufferAttribute(outNorm, 3, false));
+  else out.computeVertexNormals();
+  if (outUv) out.setAttribute('uv', new THREE.BufferAttribute(outUv, 2, false));
+
+  if (srcGeo.index) {
+    const idxAttr = srcGeo.index;
+    const IndexArray = count < 65535 ? Uint16Array : Uint32Array;
+    const idxArr = new IndexArray(idxAttr.count);
+    for (let k = 0; k < idxAttr.count; k++) idxArr[k] = idxAttr.getX(k);
+    out.setIndex(new THREE.BufferAttribute(idxArr, 1, false));
+  }
+  out.computeBoundingBox();
+  out.computeBoundingSphere();
+  return out;
+}
+
+function mergeStaticSubtreesByMaterial(root, animations = null, skipPrefix = null, evalPoseTime = null) {
+  if (!root) return;
+
+  // Evaluate any keyframed combat pose or skeleton bind pose ONCE at load time so zero Mixer/SkinnedMesh runs in-race
+  if (Array.isArray(animations) && animations.length > 0 && evalPoseTime !== null) {
+    const tmpMixer = new THREE.AnimationMixer(root);
+    const act = tmpMixer.clipAction(animations[0]);
+    act.play();
+    tmpMixer.setTime(evalPoseTime);
+    root.updateMatrixWorld(true);
+    tmpMixer.stopAllAction();
+  } else {
+    root.updateMatrixWorld(true);
+  }
+
+  root.traverse((o) => {
+    if (o.isSkinnedMesh && o.skeleton) {
+      o.skeleton.update();
+    }
+  });
+
+  const rootInv = new THREE.Matrix4().copy(root.matrixWorld).invert();
+  const relMat = new THREE.Matrix4();
+  const byMat = new Map();
+  const sourceMeshes = [];
+
+  root.traverse((ch) => {
+    if (!ch.isMesh || !ch.geometry?.attributes?.position) return;
+    if (skipPrefix && ch.name && ch.name.startsWith(skipPrefix)) {
+      sourceMeshes.push({ mesh: ch, skip: true });
+      return;
+    }
+    const mat = Array.isArray(ch.material) ? null : ch.material;
+    if (!mat) return;
+    let list = byMat.get(mat);
+    if (!list) {
+      list = [];
+      byMat.set(mat, list);
+    }
+    list.push(ch);
+    sourceMeshes.push({ mesh: ch, skip: false });
+  });
+
+  const bakedChildren = [];
+  for (const [mat, meshes] of byMat) {
+    const bakedParts = [];
+    for (const m of meshes) {
+      relMat.multiplyMatrices(rootInv, m.matrixWorld);
+      const cleanGeo = unpackCleanFloat32Geometry(m.geometry, relMat, m.isSkinnedMesh ? m : null);
+      if (cleanGeo) bakedParts.push(cleanGeo);
+    }
+    if (!bakedParts.length) continue;
+    const finalGeo = bakedParts.length === 1 ? bakedParts[0] : mergeIndexedGeometries(bakedParts);
+    if (bakedParts.length > 1) {
+      for (const p of bakedParts) {
+        if (p !== finalGeo) p.dispose?.();
+      }
+    }
+    if (finalGeo) {
+      const staticMesh = new THREE.Mesh(finalGeo, mat);
+      staticMesh.name = meshes[0].name || 'baked_weapon_part';
+      staticMesh.castShadow = false;
+      staticMesh.receiveShadow = false;
+      staticMesh.frustumCulled = false;
+      bakedChildren.push(staticMesh);
+    }
+  }
+
+  for (const entry of sourceMeshes) {
+    if (entry.skip) {
+      // Unpack skipped node (hidden beam) too so no Int16 InterleavedBufferAttribute remains anywhere
+      relMat.multiplyMatrices(rootInv, entry.mesh.matrixWorld);
+      const cleanSkip = unpackCleanFloat32Geometry(entry.mesh.geometry, relMat, null);
+      if (cleanSkip) {
+        const sm = new THREE.Mesh(cleanSkip, entry.mesh.material);
+        sm.name = entry.mesh.name;
+        sm.visible = false;
+        sm.frustumCulled = false;
+        bakedChildren.push(sm);
+      }
+    }
+  }
+
+  // Replace entire skeleton/wrapper hierarchy with flat baked static Float32 meshes
+  while (root.children.length > 0) {
+    root.remove(root.children[0]);
+  }
+  for (const child of bakedChildren) {
+    root.add(child);
+  }
+}
+
 export function normalizeSceneToGroup(sceneObj, targetLength, rotY = 0, decimateTargetCell = 0.028, opts = {}) {
   const wrapper = new THREE.Group();
-  const root = SkeletonUtils.clone(sceneObj);
+  const root = opts.animations?.length ? SkeletonUtils.clone(sceneObj) : sceneObj.clone(true);
 
   if (opts.stripNodes?.length) {
     const toRemove = [];
@@ -258,6 +434,8 @@ export function normalizeSceneToGroup(sceneObj, targetLength, rotY = 0, decimate
   wrapper.add(root);
   wrapper.updateMatrixWorld(true);
 
+  mergeStaticSubtreesByMaterial(root, opts.animations, opts.hideBeamPrefix || opts.skipBoundsPrefix, opts.evalPoseTime ?? null);
+
   optimizeObjectForRuntime(root, {
     maxTexSize: opts.maxTexSize ?? 512,
     simplifyMaterials: Boolean(opts.simplifyMaterials),
@@ -304,7 +482,8 @@ export function normalizeSceneToGroup(sceneObj, targetLength, rotY = 0, decimate
 
   const alignedBox = computeFilteredBox(wrapper, opts.skipBoundsPrefix);
   const muzzleOffset = new THREE.Vector3(0, muzzleY, alignedBox.max.z + 0.10);
-  return { group: wrapper, muzzleOffset, animations: opts.animations || [] };
+  // Baked static Float32 weapon group needs zero per-frame SkeletonUtils or AnimationMixer updates
+  return { group: wrapper, muzzleOffset, animations: [] };
 }
 
 export function buildRocketProjectileTemplate(gltfScene) {
@@ -320,7 +499,9 @@ export function buildRocketProjectileTemplate(gltfScene) {
   let projLen = 1.45;
 
   if (srcNode) {
-    const r = srcNode.clone(true);
+    const cleanProjGeo = unpackCleanFloat32Geometry(srcNode.geometry);
+    const r = new THREE.Mesh(cleanProjGeo || srcNode.geometry, srcNode.material);
+    r.name = srcNode.name;
     r.position.set(0, 0, 0);
     r.rotation.set(0, 0, 0);
     r.scale.set(1, 1, 1);
@@ -413,7 +594,9 @@ export function buildHoloRingTemplate(gltfScene) {
   }
   const g = new THREE.Group();
   if (srcNode) {
-    const ring = srcNode.clone(true);
+    const cleanRingGeo = unpackCleanFloat32Geometry(srcNode.geometry);
+    const ring = new THREE.Mesh(cleanRingGeo || srcNode.geometry, srcNode.material);
+    ring.name = srcNode.name;
     ring.position.set(0, 0, 0);
     ring.rotation.set(0, 0, 0);
     ring.scale.set(1, 1, 1);
@@ -938,6 +1121,8 @@ export class WeaponSystem {
         this.scene.remove(candidate);
         continue;
       }
+      if (key === 'energy') candidate.scale.set(0.75, 0.75, 2.6);
+      else candidate.scale.setScalar(1);
       candidate.visible = true;
       return candidate;
     }
@@ -1074,19 +1259,11 @@ export class WeaponSystem {
   preloadAssets(renderer = null, camera = null) {
     if (this._preloadPromise) return this._preloadPromise;
     this._preloadStarted = true;
-    const loader = new GLTFLoader();
-    loader.setMeshoptDecoder(MeshoptDecoder);
-
-    const compileWarmup = (obj) => {
-      if (!renderer || !camera || !obj) return;
-      try {
-        const tmp = new THREE.Scene();
-        tmp.add(obj);
-        renderer.compileAsync?.(tmp, camera)?.catch?.(() => { });
-      } catch {
-        // Ignore in headless/test contexts
-      }
-    };
+    if (!this._sharedLoader) {
+      this._sharedLoader = new GLTFLoader();
+      this._sharedLoader.setMeshoptDecoder(MeshoptDecoder);
+    }
+    const loader = this._sharedLoader;
 
     const loadGltf = (url) =>
       new Promise((resolve, reject) => {
@@ -1101,12 +1278,12 @@ export class WeaponSystem {
             maxTexSize: 256,
             simplifyMaterials: true
           });
-          compileWarmup(group);
           this.lootboxTemplate = group;
           this._refreshActiveLootboxModels();
         } catch { }
       })();
 
+      let thumbStagger = 0;
       const weaponTasks = WEAPON_DEFS.map(async (def) => {
         try {
           const gltf = await loadGltf(def.file);
@@ -1121,14 +1298,38 @@ export class WeaponSystem {
             skipBoundsPrefix: def.skipBoundsPrefix,
             hideBeamPrefix: def.hideBeamPrefix,
             alignFrontBarrel: def.alignFrontBarrel,
+            evalPoseTime: def.evalPoseTime ?? null,
             animations: gltf.animations || [],
-            maxTexSize: def.id === 'energy' ? 256 : 512,
+            maxTexSize: def.id === 'energy' ? 256 : 384,
             simplifyMaterials: def.id === 'energy'
           });
-          compileWarmup(norm.group);
-          this._renderWeaponThumbnail(def, norm, renderer);
           this.weaponTemplates.set(def.id, norm);
           this._upgradeFallbackWeapon(def);
+
+          // Pre-compile static weapon shader once on load so mid-race pickup never causes a frame hitch
+          if (renderer && camera && this.scene && !def._shaderCompiled) {
+            def._shaderCompiled = true;
+            try {
+              const warmWrap = norm.group.clone(true);
+              warmWrap.position.set(0, -5000, 0);
+              this.scene.add(warmWrap);
+              renderer.compile(this.scene, camera);
+              this.scene.remove(warmWrap);
+            } catch { }
+          }
+
+          // Instant cached icon hit; otherwise stagger thumbnail capture to avoid simultaneous GPU readbacks
+          let cachedIcon = null;
+          try {
+            cachedIcon = globalThis?.localStorage?.getItem?.(`kartrace_wthumb_v3_${def.id}`) || null;
+          } catch { }
+          if (cachedIcon) {
+            def.iconImg = cachedIcon;
+          } else if (renderer && typeof document !== 'undefined') {
+            const delayMs = 140 + thumbStagger * 180;
+            thumbStagger++;
+            setTimeout(() => { this._renderWeaponThumbnail(def, norm, renderer); }, delayMs);
+          }
         } catch { }
       });
 
@@ -1139,7 +1340,7 @@ export class WeaponSystem {
 
   _renderWeaponThumbnail(def, norm, renderer) {
     if (!renderer || typeof document === 'undefined' || !norm?.group) return;
-    const size = 224;
+    const size = 128;
     let rt = null;
     try {
       const thumbScene = new THREE.Scene();
@@ -1215,6 +1416,11 @@ export class WeaponSystem {
       }
       ctx.putImageData(imgData, 0, 0);
       def.iconImg = canvas.toDataURL('image/png');
+      try {
+        if (def.iconImg.length < 90000) {
+          globalThis?.localStorage?.setItem?.(`kartrace_wthumb_v3_${def.id}`, def.iconImg);
+        }
+      } catch { }
     } catch {
       // Keep headless/Node contexts clean
     } finally {
@@ -1362,7 +1568,7 @@ export class WeaponSystem {
       const fb = createFallbackWeaponVisual(def);
       return { group: fb.group, muzzleOffset: fb.muzzleOffset, mixer: null, animAction: null, beamNodes: [] };
     }
-    const group = SkeletonUtils.clone(tmpl.group);
+    const group = tmpl.animations?.length ? SkeletonUtils.clone(tmpl.group) : tmpl.group.clone(true);
     const beamNodes = [];
     group.traverse((obj) => {
       obj.frustumCulled = false;
@@ -1662,23 +1868,24 @@ export class WeaponSystem {
       }
     }
 
+    const ws = THREE.MathUtils.clamp(ownerCar?.weaponScale ?? 1, 0.68, 1.15);
     if (ownerCar?.triggerWeaponRecoil) {
       const kick = def.id === 'rocket' ? 0.28 : def.id === 'energy' ? 0.22 : 0.20;
       const climb = def.id === 'rocket' ? 0.20 : def.id === 'energy' ? 0.14 : 0.12;
-      ownerCar.triggerWeaponRecoil(kick, climb);
+      ownerCar.triggerWeaponRecoil(kick * (0.65 + 0.35 * ws), climb * (0.75 + 0.25 * ws));
     }
     if (this.audio?.playWeaponFire) this.audio.playWeaponFire(def.id);
 
     const vxBase = ownerVel ? ownerVel.x : dir.x * Math.max(0, forwardSpeed);
     const vzBase = ownerVel ? ownerVel.z : dir.z * Math.max(0, forwardSpeed);
-    const flashOrigin = this._tmpFlashPos.copy(origin).addScaledVector(dir, 0.30);
+    const flashOrigin = this._tmpFlashPos.copy(origin).addScaledVector(dir, 0.30 * ws);
 
-    // Incandescent muzzle flash flame + forward sparks + propellant plume anchored to moving car speed
+    // Incandescent muzzle flash flame + forward sparks + propellant plume scaled to car weapon
     if (this.particles?.emitFlames && def.id !== 'snowball') {
       this.particles.emitFlames(flashOrigin, 4, 1.4, {
         colorHex: def.id === 'energy' ? 0x38bdf8 : 0xffb347,
-        scaleStart: 0.38,
-        scaleEnd: def.id === 'rocket' ? 1.55 : 1.15,
+        scaleStart: 0.38 * ws,
+        scaleEnd: (def.id === 'rocket' ? 1.55 : 1.15) * ws,
         upMin: 0.2,
         upMax: 1.2,
         maxLife: 0.16,
@@ -1696,44 +1903,44 @@ export class WeaponSystem {
         colors: mSparks,
         upMin: 0.6,
         upMax: 3.4,
-        posJitter: 0.14,
+        posJitter: 0.14 * ws,
         baseVelX: vxBase * 0.96 + dir.x * 16.0,
         baseVelZ: vzBase * 0.96 + dir.z * 16.0
       });
     }
     this.particles?.emit(flashOrigin, def.id === 'rocket' ? 0xffe4b5 : def.colorHex, 8, 3.4, {
-      scaleStart: 0.36,
-      scaleEnd: 1.25,
+      scaleStart: 0.36 * ws,
+      scaleEnd: 1.25 * ws,
       maxLife: 0.22,
       yOffset: 0,
-      posJitter: 0.08,
+      posJitter: 0.08 * ws,
       opacity: 0.96,
       baseVelX: vxBase * 0.95 + dir.x * 5.0,
       baseVelZ: vzBase * 0.95 + dir.z * 5.0
     });
     if (def.id === 'rocket') {
-      const ventPos = this._tmpVentPos.copy(origin).addScaledVector(dir, -0.45);
+      const ventPos = this._tmpVentPos.copy(origin).addScaledVector(dir, -0.45 * ws);
       this.particles?.emit(ventPos, 0xcbd5e1, 6, 2.6, {
-        scaleStart: 0.38,
-        scaleEnd: 1.75,
+        scaleStart: 0.38 * ws,
+        scaleEnd: 1.75 * ws,
         upMin: 0.5,
         upMax: 2.1,
         maxLife: 0.62,
         yOffset: 0,
-        posJitter: 0.14,
+        posJitter: 0.14 * ws,
         opacity: 0.72,
         baseVelX: vxBase * 0.76 - dir.x * 4.0,
         baseVelZ: vzBase * 0.76 - dir.z * 4.0
       });
     } else if (def.id === 'snowball') {
       this.particles?.emit(flashOrigin, 0xe0f2fe, 6, 2.8, {
-        scaleStart: 0.28,
-        scaleEnd: 1.15,
+        scaleStart: 0.28 * ws,
+        scaleEnd: 1.15 * ws,
         upMin: 0.4,
         upMax: 1.8,
         maxLife: 0.40,
         yOffset: 0,
-        posJitter: 0.12,
+        posJitter: 0.12 * ws,
         opacity: 0.80,
         baseVelX: vxBase * 0.88 + dir.x * 4.5,
         baseVelZ: vzBase * 0.88 + dir.z * 4.5
@@ -1746,8 +1953,13 @@ export class WeaponSystem {
     }
 
     const projMesh = this._acquireProjMesh(def.id);
+    if (def.id === 'energy') {
+      projMesh.scale.set(0.75 * ws, 0.75 * ws, 2.6 * ws);
+    } else {
+      projMesh.scale.setScalar(ws);
+    }
     // Offset rocket slightly forward along barrel so its tail exhaust flame clears the roof mount
-    const spawnLead = def.id === 'rocket' ? 0.58 : 0.26;
+    const spawnLead = (def.id === 'rocket' ? 0.58 : 0.26) * ws;
     const spawnPos = this._tmpSpawnPos.copy(origin).addScaledVector(dir, spawnLead);
     projMesh.position.copy(spawnPos);
     projMesh.lookAt(spawnPos.x + dir.x * 5, spawnPos.y + dir.y * 5, spawnPos.z + dir.z * 5);
@@ -1859,10 +2071,11 @@ export class WeaponSystem {
       group.add(new THREE.Mesh(this._beamGeo, outerMat), new THREE.Mesh(this._beamCoreGeo, coreMat));
       this.scene.add(group);
     }
+    const beamWidthScale = THREE.MathUtils.clamp(ownerCar?.weaponScale ?? 1, 0.68, 1.15);
     group.position.copy(origin);
     this._beamEnd.copy(origin).addScaledVector(dir, length);
     group.lookAt(this._beamEnd);
-    group.scale.set(1.25, 1.25, 2.0);
+    group.scale.set(1.25 * beamWidthScale, 1.25 * beamWidthScale, 2.0);
     this.beams.push({
       mesh: group,
       outerMat,
@@ -1870,6 +2083,7 @@ export class WeaponSystem {
       poolEntry,
       fromPool: Boolean(poolEntry),
       ownerCar,
+      beamWidthScale,
       dir: dir.clone(),
       targetLength: length,
       age: 0,
@@ -2360,7 +2574,7 @@ export class WeaponSystem {
     if (this.audio?.playExplosion) this.audio.playExplosion(def.id);
   }
 
-  update({ dt, playerCar, playerPhysics, localRacers = null, aiCars, track, trackProgress, playerFinished = false, onPickupBanner = null, onHitBanner = null, onExplosion = null }) {
+  update({ dt, playerCar, playerPhysics, localRacers = null, aiCars, track, trackProgress, playerFinished = false, onPickupBanner = null, onHitBanner = null, onExplosion = null, onWeaponImpact = null }) {
     this._onExplosion = onExplosion;
     if (this._warnedFullTimer > 0) this._warnedFullTimer = Math.max(0, this._warnedFullTimer - dt);
     this._localWarnedTimers.forEach((v, k) => {
@@ -2611,6 +2825,9 @@ export class WeaponSystem {
       }
 
       if (hitLocal) {
+        if (onWeaponImpact && this._localIdSet.has(p.ownerId)) {
+          onWeaponImpact({ shooterId: p.ownerId, targetId: hitLocal.id, weaponId: p.def.id });
+        }
         const hitCb = hitLocal.onHit || onHitBanner;
         if (hitLocal.physics.applyWeaponHit) {
           hitLocal.physics.applyWeaponHit(p.vel.x, p.vel.z, p.def.id);
@@ -2653,6 +2870,9 @@ export class WeaponSystem {
             hitOk = hitCar.freeze(3.0);
             this._spawnExplosion(hitCar.position, p.def, true);
             if (hitOk) {
+              if (onWeaponImpact && this._localIdSet.has(p.ownerId)) {
+                onWeaponImpact({ shooterId: p.ownerId, targetId: hitCar.id, weaponId: p.def.id });
+              }
               if (this._localIdSet.has(p.ownerId)) this._addKill(p.ownerId);
               if (this._mp.enabled && hitCar.isRemote && this._mp.onWeaponHit) {
                 this._mp.onWeaponHit({
@@ -2685,6 +2905,9 @@ export class WeaponSystem {
               }
             }
             if (hitOk) {
+              if (onWeaponImpact && this._localIdSet.has(p.ownerId)) {
+                onWeaponImpact({ shooterId: p.ownerId, targetId: hitCar.id, weaponId: p.def.id });
+              }
               if (this._localIdSet.has(p.ownerId)) this._addKill(p.ownerId);
               if (this._mp.enabled && hitCar.isRemote && this._mp.onWeaponHit) {
                 this._mp.onWeaponHit({
@@ -2827,7 +3050,7 @@ export class WeaponSystem {
       const fade = 1 - Math.pow(frac, 1.3);
       if (b.outerMat) b.outerMat.opacity = fade * 0.85;
       if (b.coreMat) b.coreMat.opacity = fade * 0.98;
-      const pulse = 1.25 - frac * 0.7 + Math.sin(b.age * 62) * 0.14;
+      const pulse = (1.25 - frac * 0.7 + Math.sin(b.age * 62) * 0.14) * (b.beamWidthScale ?? 1);
       b.mesh.scale.x = Math.max(0.2, pulse);
       b.mesh.scale.y = Math.max(0.2, pulse);
     }

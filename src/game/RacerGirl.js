@@ -2,8 +2,10 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
-import { getCharacterSpec } from '../data/characterCatalog.js';
+import { getCharacterSpec, resolveVisibleCharacterId } from '../data/characterCatalog.js';
 import {
+  buildSyntheticHinataKimonoRig,
+  buildSyntheticAutoHumanRig,
   enhanceHinataGlutes,
   SoftBodySpringBank,
   HumanPhysicsDriver,
@@ -39,25 +41,303 @@ function shrinkImageToCanvas(img, maxDim) {
   const c = document.createElement('canvas');
   c.width = nw;
   c.height = nh;
-  const ctx = c.getContext('2d');
-  if (ctx) ctx.drawImage(img, 0, 0, nw, nh);
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  if (ctx) {
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(img, 0, 0, nw, nh);
+  }
   return c;
+}
+
+function hasCanvasTextureContent(ctx, w, h) {
+  if (!ctx || w < 4 || h < 4) return false;
+  try {
+    let firstR = -1, firstG = -1, firstB = -1, firstA = -1;
+    let nonZero = 0;
+    let varies = false;
+    const stepX = Math.max(1, Math.floor(w / 14));
+    const stepY = Math.max(1, Math.floor(h / 14));
+    for (let y = Math.floor(stepY * 0.5); y < h; y += stepY) {
+      const row = ctx.getImageData(0, y, w, 1).data;
+      for (let x = Math.floor(stepX * 0.5); x < w; x += stepX) {
+        const i = x * 4;
+        const r = row[i], g = row[i + 1], b = row[i + 2], a = row[i + 3];
+        if (a > 8 && (r + g + b) > 8) nonZero++;
+        if (firstR === -1) { firstR = r; firstG = g; firstB = b; firstA = a; }
+        else if (Math.abs(r - firstR) > 3 || Math.abs(g - firstG) > 3 || Math.abs(b - firstB) > 3 || Math.abs(a - firstA) > 3) {
+          varies = true;
+        }
+      }
+    }
+    return nonZero > 0 && varies;
+  } catch {
+    return false;
+  }
 }
 
 function shrinkTex(tex, maxDim) {
   if (!tex?.image || typeof document === 'undefined') return tex;
   const w = tex.image.width || 0;
   const h = tex.image.height || 0;
+  if (w < 16 || h < 16) return tex;
   if (w <= maxDim && h <= maxDim) return tex;
-  const c = shrinkImageToCanvas(tex.image, maxDim);
-  const out = new THREE.CanvasTexture(c);
-  out.colorSpace = tex.colorSpace;
-  out.wrapS = tex.wrapS;
-  out.wrapT = tex.wrapT;
-  out.flipY = tex.flipY;
-  out.needsUpdate = true;
-  tex.dispose?.();
-  return out;
+  try {
+    const c = shrinkImageToCanvas(tex.image, maxDim);
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    if (!hasCanvasTextureContent(ctx, c.width, c.height)) return tex;
+    const out = new THREE.CanvasTexture(c);
+    out.colorSpace = tex.colorSpace || THREE.SRGBColorSpace;
+    out.wrapS = tex.wrapS;
+    out.wrapT = tex.wrapT;
+    out.flipY = tex.flipY;
+    out.needsUpdate = true;
+    tex.dispose?.();
+    return out;
+  } catch {
+    return tex;
+  }
+}
+
+/**
+ * Fallback decoder: extracts embedded baseColor texture directly from GLB BIN chunk via HTMLImageElement
+ * whenever GLTFLoader's ImageBitmapLoader returns null under concurrent asset boot pressure.
+ */
+async function recoverEmbeddedGlbBaseTexture(glbBuf) {
+  if (!glbBuf || glbBuf.byteLength < 28 || typeof document === 'undefined') return null;
+  try {
+    const view = new DataView(glbBuf);
+    if (view.getUint32(0, true) !== 0x46546c67) return null;
+    const jsonLen = view.getUint32(12, true);
+    if (view.getUint32(16, true) !== 0x4e4f534a) return null;
+    const jsonBytes = new Uint8Array(glbBuf, 20, jsonLen);
+    const gltf = JSON.parse(new TextDecoder('utf-8').decode(jsonBytes));
+    const binHeaderOff = 20 + jsonLen;
+    if (binHeaderOff + 8 > glbBuf.byteLength) return null;
+    const binOff = binHeaderOff + 8;
+
+    const texIdx = gltf.materials?.[0]?.pbrMetallicRoughness?.baseColorTexture?.index ?? 0;
+    const texDef = gltf.textures?.[texIdx];
+    const srcIdx = texDef?.source ?? 0;
+    const imgDef = gltf.images?.[srcIdx];
+    if (!imgDef || imgDef.bufferView === undefined) return null;
+    const bv = gltf.bufferViews?.[imgDef.bufferView];
+    if (!bv) return null;
+
+    const byteOffset = binOff + (bv.byteOffset || 0);
+    const imgSlice = new Uint8Array(glbBuf, byteOffset, bv.byteLength);
+    const blob = new Blob([imgSlice], { type: imgDef.mimeType || 'image/png' });
+    const objUrl = URL.createObjectURL(blob);
+    try {
+      const img = new Image();
+      img.decoding = 'async';
+      await new Promise((resolve, reject) => {
+        img.onload = resolve;
+        img.onerror = reject;
+        img.src = objUrl;
+      });
+      if (typeof img.decode === 'function') {
+        await img.decode().catch(() => { });
+      }
+      if ((img.naturalWidth || img.width || 0) < 16) return null;
+      const tex = new THREE.Texture(img);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.flipY = false;
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.wrapT = THREE.RepeatWrapping;
+      tex.minFilter = THREE.LinearMipmapLinearFilter;
+      tex.magFilter = THREE.LinearFilter;
+      tex.generateMipmaps = true;
+      tex.needsUpdate = true;
+      return tex;
+    } finally {
+      URL.revokeObjectURL(objUrl);
+    }
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Dilates valid UV-island border pixels outward into uncovered background gutters
+ * so mipmapping and bilinear/anisotropic taps never bleed white/grey seam dots onto cloth folds.
+ */
+function dilateTextureUvSeams(tex, meshes, radius = 4) {
+  if (!tex?.image || !meshes?.length || typeof document === 'undefined') return tex;
+  const img = tex.image;
+  const w = img.width || 0;
+  const h = img.height || 0;
+  if (w < 16 || h < 16) return tex;
+
+  try {
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return tex;
+    ctx.drawImage(img, 0, 0, w, h);
+    const imgData = ctx.getImageData(0, 0, w, h);
+    const px = imgData.data;
+
+    // Fast grid sample directly on px buffer instead of 14 extra getImageData calls
+    let nonZero = 0, varies = false, firstR = -1, firstG = -1, firstB = -1, firstA = -1;
+    const stepX = Math.max(1, Math.floor(w / 14));
+    const stepY = Math.max(1, Math.floor(h / 14));
+    for (let sy = Math.floor(stepY * 0.5); sy < h; sy += stepY) {
+      for (let sx = Math.floor(stepX * 0.5); sx < w; sx += stepX) {
+        const i = (sy * w + sx) * 4;
+        const r = px[i], g = px[i + 1], b = px[i + 2], a = px[i + 3];
+        if (a > 8 && (r + g + b) > 8) nonZero++;
+        if (firstR === -1) { firstR = r; firstG = g; firstB = b; firstA = a; }
+        else if (Math.abs(r - firstR) > 3 || Math.abs(g - firstG) > 3 || Math.abs(b - firstB) > 3 || Math.abs(a - firstA) > 3) {
+          varies = true;
+        }
+      }
+    }
+    if (nonZero === 0 || !varies) return tex;
+
+    const mask = new Uint8Array(w * h);
+    const flipY = Boolean(tex.flipY);
+
+    for (let mi = 0; mi < meshes.length; mi++) {
+      const geom = meshes[mi]?.geometry;
+      const uv = geom?.attributes?.uv;
+      if (!uv) continue;
+      const idx = geom.index;
+      const triCount = idx ? Math.floor(idx.count / 3) : Math.floor(uv.count / 3);
+      for (let t = 0; t < triCount; t++) {
+        const i0 = idx ? idx.getX(t * 3) : t * 3;
+        const i1 = idx ? idx.getX(t * 3 + 1) : t * 3 + 1;
+        const i2 = idx ? idx.getX(t * 3 + 2) : t * 3 + 2;
+        const x0 = uv.getX(i0) * w - 0.5;
+        const y0 = (flipY ? 1 - uv.getY(i0) : uv.getY(i0)) * h - 0.5;
+        const x1 = uv.getX(i1) * w - 0.5;
+        const y1 = (flipY ? 1 - uv.getY(i1) : uv.getY(i1)) * h - 0.5;
+        const x2 = uv.getX(i2) * w - 0.5;
+        const y2 = (flipY ? 1 - uv.getY(i2) : uv.getY(i2)) * h - 0.5;
+
+        const minX = Math.max(0, Math.floor(Math.min(x0, x1, x2)));
+        const maxX = Math.min(w - 1, Math.ceil(Math.max(x0, x1, x2)));
+        const minY = Math.max(0, Math.floor(Math.min(y0, y1, y2)));
+        const maxY = Math.min(h - 1, Math.ceil(Math.max(y0, y1, y2)));
+
+        // Ultra-fast sub-pixel / 1-pixel triangle path (avoids edge checks for ~70% of micro-tris)
+        if (maxX - minX <= 1 && maxY - minY <= 1) {
+          for (let py = minY; py <= maxY; py++) {
+            const rowOff = py * w;
+            for (let pxCol = minX; pxCol <= maxX; pxCol++) mask[rowOff + pxCol] = 1;
+          }
+          continue;
+        }
+
+        const area = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0);
+        if (Math.abs(area) < 1e-6) continue;
+        const sign = area > 0 ? 1 : -1;
+
+        const dx01 = (x1 - x0) * sign;
+        const dy01 = (y1 - y0) * sign;
+        const dx12 = (x2 - x1) * sign;
+        const dy12 = (y2 - y1) * sign;
+        const dx20 = (x0 - x2) * sign;
+        const dy20 = (y0 - y2) * sign;
+
+        let filledAny = false;
+        for (let py = minY; py <= maxY; py++) {
+          const rowOff = py * w;
+          for (let pxCol = minX; pxCol <= maxX; pxCol++) {
+            if (dx01 * (py - y0) - dy01 * (pxCol - x0) < -1e-4) continue;
+            if (dx12 * (py - y1) - dy12 * (pxCol - x1) < -1e-4) continue;
+            if (dx20 * (py - y2) - dy20 * (pxCol - x2) < -1e-4) continue;
+            mask[rowOff + pxCol] = 1;
+            filledAny = true;
+          }
+        }
+        if (!filledAny) {
+          const cx0 = THREE.MathUtils.clamp(Math.round(x0), 0, w - 1);
+          const cy0 = THREE.MathUtils.clamp(Math.round(y0), 0, h - 1);
+          const cx1 = THREE.MathUtils.clamp(Math.round(x1), 0, w - 1);
+          const cy1 = THREE.MathUtils.clamp(Math.round(y1), 0, h - 1);
+          const cx2 = THREE.MathUtils.clamp(Math.round(x2), 0, w - 1);
+          const cy2 = THREE.MathUtils.clamp(Math.round(y2), 0, h - 1);
+          mask[cy0 * w + cx0] = 1;
+          mask[cy1 * w + cx1] = 1;
+          mask[cy2 * w + cx2] = 1;
+        }
+      }
+    }
+
+    let frontier = [];
+    for (let y = 0; y < h; y++) {
+      const row = y * w;
+      for (let x = 0; x < w; x++) {
+        const p = row + x;
+        if (mask[p] !== 1) continue;
+        if (
+          (x > 0 && mask[p - 1] === 0) ||
+          (x + 1 < w && mask[p + 1] === 0) ||
+          (y > 0 && mask[p - w] === 0) ||
+          (y + 1 < h && mask[p + w] === 0)
+        ) {
+          frontier.push(p);
+        }
+      }
+    }
+
+    for (let pass = 0; pass < radius && frontier.length > 0; pass++) {
+      const next = [];
+      for (let fi = 0; fi < frontier.length; fi++) {
+        const p = frontier[fi];
+        const x = p % w;
+        const y = (p - x) / w;
+        const base = p * 4;
+        const r = px[base];
+        const g = px[base + 1];
+        const b = px[base + 2];
+        const a = px[base + 3];
+        if (x > 0 && mask[p - 1] === 0) {
+          const np = p - 1;
+          mask[np] = 2;
+          px[np * 4] = r; px[np * 4 + 1] = g; px[np * 4 + 2] = b; px[np * 4 + 3] = a;
+          next.push(np);
+        }
+        if (x + 1 < w && mask[p + 1] === 0) {
+          const np = p + 1;
+          mask[np] = 2;
+          px[np * 4] = r; px[np * 4 + 1] = g; px[np * 4 + 2] = b; px[np * 4 + 3] = a;
+          next.push(np);
+        }
+        if (y > 0 && mask[p - w] === 0) {
+          const np = p - w;
+          mask[np] = 2;
+          px[np * 4] = r; px[np * 4 + 1] = g; px[np * 4 + 2] = b; px[np * 4 + 3] = a;
+          next.push(np);
+        }
+        if (y + 1 < h && mask[p + w] === 0) {
+          const np = p + w;
+          mask[np] = 2;
+          px[np * 4] = r; px[np * 4 + 1] = g; px[np * 4 + 2] = b; px[np * 4 + 3] = a;
+          next.push(np);
+        }
+      }
+      frontier = next;
+    }
+
+    ctx.putImageData(imgData, 0, 0);
+    const out = new THREE.CanvasTexture(c);
+    out.colorSpace = THREE.SRGBColorSpace;
+    out.wrapS = tex.wrapS;
+    out.wrapT = tex.wrapT;
+    out.flipY = tex.flipY;
+    out.minFilter = THREE.LinearMipmapLinearFilter;
+    out.magFilter = THREE.LinearFilter;
+    out.anisotropy = 16;
+    out.needsUpdate = true;
+    tex.dispose?.();
+    return out;
+  } catch (err) {
+    console.warn('UV seam dilation fallback to original texture:', err);
+    return tex;
+  }
 }
 
 function getRecoloredGirlMaterial(carColorHex) {
@@ -244,6 +524,17 @@ function optimizeCharacterGlbBuffer(arrayBuffer, stripUnusedPbr = false) {
     if (Array.isArray(gltf.extensionsUsed)) {
       gltf.extensionsUsed = gltf.extensionsUsed.filter((e) => e !== 'KHR_materials_clearcoat');
     }
+    if (Array.isArray(gltf.meshes)) {
+      for (const m of gltf.meshes) {
+        for (const p of m.primitives || []) {
+          if (!p.attributes) continue;
+          delete p.attributes.TANGENT;
+          delete p.attributes.TEXCOORD_1;
+          delete p.attributes.TEXCOORD_2;
+          delete p.attributes.TEXCOORD_3;
+        }
+      }
+    }
   }
   if (Array.isArray(gltf.extensionsUsed)) {
     gltf.extensionsUsed = gltf.extensionsUsed.filter((e) => e !== 'KHR_materials_pbrSpecularGlossiness');
@@ -279,10 +570,39 @@ export async function preloadRacerGirl(characterId = 'racer_girl') {
     const resp = await fetch(spec.file);
     if (!resp.ok) throw new Error(`HTTP ${resp.status} loading ${spec.file}`);
     const rawBuf = await resp.arrayBuffer();
-    const glbBuf = optimizeCharacterGlbBuffer(rawBuf, Boolean(spec.tintWithLivery));
+    const glbBuf = optimizeCharacterGlbBuffer(rawBuf, Boolean(spec.tintWithLivery) || id === 'asuka');
     const gltf = await new Promise((resolve, reject) => {
       loader.parse(glbBuf, '', resolve, reject);
     });
+
+    // Recover any missing embedded baseColorTexture if ImageBitmapLoader failed on a large PNG during parallel boot
+    if (!spec.tintWithLivery) {
+      let needsRecover = false;
+      gltf.scene.traverse((obj) => {
+        if (!obj.isMesh || !obj.material) return;
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const m of mats) {
+          if (m && (!m.map || !m.map.image || ((m.map.image.width || m.map.image.naturalWidth || 0) < 16))) {
+            needsRecover = true;
+          }
+        }
+      });
+      if (needsRecover) {
+        const recoveredTex = await recoverEmbeddedGlbBaseTexture(glbBuf);
+        if (recoveredTex) {
+          gltf.scene.traverse((obj) => {
+            if (!obj.isMesh || !obj.material) return;
+            const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+            for (const m of mats) {
+              if (m && (!m.map || !m.map.image || ((m.map.image.width || m.map.image.naturalWidth || 0) < 16))) {
+                m.map = recoveredTex;
+                m.needsUpdate = true;
+              }
+            }
+          });
+        }
+      }
+    }
 
     let baseMap = null;
     let normalMap = null;
@@ -326,21 +646,68 @@ export async function preloadRacerGirl(characterId = 'racer_girl') {
           if (m.aoMap) m.aoMap.dispose?.();
           if (m.clearcoatRoughnessMap) m.clearcoatRoughnessMap.dispose?.();
         } else {
-          // Keep full native Full-HD textures & crisp anisotropic filtering for Hinata and Moto Driver
-          const texLimit = id === 'hinata_bikini' ? 4096 : 1024;
+          // Fast resize before rig building (heavy UV seam dilation deferred to post-decimation 5x-smaller mesh!)
+          const isSyntheticHigh =
+            id === 'hinata_bikini' ||
+            id === 'hinata_kimono' ||
+            id === 'hooters_ingrid' ||
+            id === 'asuka';
+          const texLimit = isSyntheticHigh ? 1536 : 1024;
           if (m.map) {
             m.map = shrinkTex(m.map, texLimit);
-            m.map.anisotropy = 8;
+            m.map.colorSpace = THREE.SRGBColorSpace;
+            m.map.anisotropy = id === 'hooters_ingrid' ? 8 : 4;
             m.map.minFilter = THREE.LinearMipmapLinearFilter;
             m.map.magFilter = THREE.LinearFilter;
             m.map.needsUpdate = true;
           }
           if (m.normalMap) {
-            m.normalMap = shrinkTex(m.normalMap, id === 'hinata_bikini' ? 2048 : 512);
-            m.normalMap.anisotropy = 8;
+            m.normalMap = shrinkTex(m.normalMap, id === 'hinata_bikini' ? 1024 : 512);
+            m.normalMap.anisotropy = 4;
             m.normalMap.needsUpdate = true;
           }
-          if (id === 'hinata_bikini') {
+          if (id === 'asuka') {
+            if (m.roughnessMap) {
+              m.roughnessMap.dispose?.();
+              m.roughnessMap = null;
+            }
+            if (m.metalnessMap) {
+              m.metalnessMap.dispose?.();
+              m.metalnessMap = null;
+            }
+          } else {
+            for (const pbrKey of ['roughnessMap', 'metalnessMap']) {
+              if (m[pbrKey]) {
+                m[pbrKey] = shrinkTex(m[pbrKey], 512);
+                m[pbrKey].needsUpdate = true;
+              }
+            }
+          }
+          if (id === 'hinata_kimono') {
+            m.roughness = 0.78;
+            m.metalness = 0.0;
+            if (m.envMapIntensity !== undefined) m.envMapIntensity = 0.24;
+            m.color?.setHex(0xffffff);
+            m.side = THREE.FrontSide;
+            m.needsUpdate = true;
+            continue;
+          } else if (id === 'hooters_ingrid') {
+            m.roughness = 0.64;
+            m.metalness = 0.0;
+            if (m.envMapIntensity !== undefined) m.envMapIntensity = 0.22;
+            m.color?.setHex(0xffffff);
+            m.side = THREE.DoubleSide;
+            m.needsUpdate = true;
+            continue;
+          } else if (id === 'asuka') {
+            m.roughness = 0.50;
+            m.metalness = 0.0;
+            if (m.envMapIntensity !== undefined) m.envMapIntensity = 0.28;
+            m.color?.setHex(0xffffff);
+            m.side = THREE.DoubleSide;
+            m.needsUpdate = true;
+            continue;
+          } else if (id === 'hinata_bikini') {
             const matName = (m.name || '').toLowerCase();
             if (matName.includes('panty') && m.map) {
               m.map = recolorHinataAtlas(m.map);
@@ -377,12 +744,72 @@ export async function preloadRacerGirl(characterId = 'racer_girl') {
     });
 
     let rootScene = gltf.scene;
-    if (id === 'hinata_bikini') {
+    if (id === 'hinata_kimono') {
+      const rigRes = buildSyntheticHinataKimonoRig(gltf.scene);
+      if (rigRes?.root) rootScene = rigRes.root;
+    } else if (id === 'hooters_ingrid') {
+      const rigRes = buildSyntheticAutoHumanRig(gltf.scene, {
+        modelRotY: 0,
+        decimateCell: 0.0054,
+        tpose: false,
+        softBody: true,
+        hairGuardZ: -0.042,
+        armSeedX: 0.145,
+        armMinX: 0.105,
+        torsoSeedMaxX: 0.090,
+        armCutMaxY: 0.65,
+        legCutMaxY: 0.37,
+        namePrefix: 'HootersIngrid'
+      });
+      if (rigRes?.root) rootScene = rigRes.root;
+    } else if (id === 'asuka') {
+      const rigRes = buildSyntheticAutoHumanRig(gltf.scene, {
+        modelRotY: -Math.PI / 2,
+        decimateCell: 0.0075,
+        tpose: true,
+        centerTorsoZ: true,
+        softBody: true,
+        armSeedX: 0.145,
+        armMinX: 0.088,
+        torsoSeedMaxX: 0.075,
+        restBake: {
+          clavDrop: 0.05,
+          armDrop: 1.40,
+          elbowBend: -0.10,
+          legInward: 0.095,
+          ankleCounterRoll: 0.085,
+          kneeFlex: 0.025
+        },
+        namePrefix: 'Asuka'
+      });
+      if (rigRes?.root) rootScene = rigRes.root;
+    } else if (id === 'hinata_bikini') {
       let hipsNode = null;
       rootScene.traverse((o) => {
         if (!hipsNode && o.name && o.name.startsWith('hips_03')) hipsNode = o;
       });
       if (hipsNode) enhanceHinataGlutes(rootScene, hipsNode);
+    }
+
+    // Dilate UV seams ONLY on final decimated synthetic mesh (radius 4 on 5x fewer tris -> ~15x faster!)
+    if (id === 'hinata_kimono' || id === 'hooters_ingrid' || id === 'asuka') {
+      const dilatedCache = new Map();
+      rootScene.traverse((obj) => {
+        if (!obj.isMesh || !obj.material) return;
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const m of mats) {
+          if (!m?.map) continue;
+          if (!dilatedCache.has(m.map)) {
+            const origTex = m.map;
+            const dTex = dilateTextureUvSeams(origTex, [obj], 4);
+            dTex.anisotropy = id === 'hooters_ingrid' ? 8 : 4;
+            dilatedCache.set(origTex, dTex);
+            dilatedCache.set(dTex, dTex);
+          }
+          m.map = dilatedCache.get(m.map);
+          m.needsUpdate = true;
+        }
+      });
     }
 
     const clips = {};
@@ -472,7 +899,8 @@ function bendBoneInCharSpace(girlRoot, bone, charAxis, angleRad, updateChain = t
 }
 
 export function createRacerGirlInstance({ carModel, characterId = 'racer_girl', liveryColor = null, isPlayer = true, phaseOffset = 0 } = {}) {
-  const spec = getCharacterSpec(characterId);
+  const safeCharId = resolveVisibleCharacterId(characterId);
+  const spec = getCharacterSpec(safeCharId);
   const charData = characterCache.get(spec.id) || characterCache.get('racer_girl');
   if (!charData || !carModel) return null;
 
@@ -561,7 +989,10 @@ export function createRacerGirlInstance({ carModel, characterId = 'racer_girl', 
     const isRealBone = obj.isBone || rawName.startsWith('Bip001') || rawName.startsWith('syn_') || rawName.startsWith('soft_');
     if (!isRealBone && activeSpec.id !== 'hinata_bikini' && activeSpec.id !== 'race_driver') return;
 
-    if (activeSpec.id === 'racer_girl') {
+    if (rawName.startsWith('syn_')) {
+      const slot = rawName.slice(4);
+      registerBone(slot, obj);
+    } else if (activeSpec.id === 'racer_girl') {
       const k = rawName.replace(/[\s_]+/g, '').toLowerCase();
       if (k.includes('spine2')) registerBone('spine2', obj);
       else if (k.includes('head')) registerBone('head', obj);
@@ -651,13 +1082,16 @@ export function createRacerGirlInstance({ carModel, characterId = 'racer_girl', 
   // Face every racer cleanly toward the menu/grid camera (just like the left-side hero pose)
   // while keeping shortest-angle turn into the car door during boarding
   const standOutsideYaw = doorSide > 0 ? -Math.PI * 0.84 : Math.PI * 1.12;
+  const seatOffsetY = (activeSpec.seatButtBelowTop ?? 0.800) - 0.800;
+  const seatOffsetZ = -0.150 - (activeSpec.seatRearZ ?? -0.150);
   const standX = doorSide * 1.32;
-  const seatZ = seat.z ?? -0.12;
+  const seatZ = (seat.z ?? -0.12) + seatOffsetZ;
   const standZ = seatZ - 0.28;
   const doorAdjX = doorSide * 0.88;
   const standScale = TARGET_STAND_HEIGHT / (charData.rawHeight || 1.8);
-  const seatScale = TARGET_SEAT_HEIGHT / (charData.rawHeight || 1.8);
-  const standGroundY = -(charData.boxMinY || 0) * standScale;
+  const seatScale = (TARGET_SEAT_HEIGHT * (activeSpec.seatScaleMul ?? 1.0)) / (charData.rawHeight || 1.8);
+  const isProceduralChar = activeSpec.poseType !== 'animated';
+  const standGroundY = -(charData.boxMinY || 0) * standScale + (isProceduralChar ? 0.003 : 0);
   const cx = charData.centerX || 0;
   const cz = charData.centerZ || 0;
   const applyScale = (sc) => {
@@ -665,9 +1099,9 @@ export function createRacerGirlInstance({ carModel, characterId = 'racer_girl', 
     girlRoot.position.set(-cx * sc, 0, -cz * sc);
   };
 
-  // Driver seat placed squarely behind each car's steering handle & visible adult scale
+  // Driver seat placed squarely on seat cushion regardless of character rig origin
   const seatX = seat.x ?? -0.22;
-  const seatY = ((seat.y ?? 1.08) - halfH) - (charData.boxMaxY || 1.8) * seatScale;
+  const seatY = ((seat.y ?? 1.08) + seatOffsetY - halfH) - (charData.boxMaxY || 1.8) * seatScale;
 
   const anchor = new THREE.Group();
   anchor.add(girlRoot);
@@ -676,7 +1110,6 @@ export function createRacerGirlInstance({ carModel, characterId = 'racer_girl', 
   const mixer = new THREE.AnimationMixer(girlRoot);
   const idleAction = charData.clips?.idle ? mixer.clipAction(charData.clips.idle) : null;
   const walkAction = charData.clips?.walk ? mixer.clipAction(charData.clips.walk) : null;
-  const isProceduralChar = activeSpec.poseType !== 'animated';
   const softBank = activeSpec.softBody ? new SoftBodySpringBank() : null;
   const humanDriver = isProceduralChar ? new HumanPhysicsDriver(phaseOffset) : null;
   const _tmpBoneScale = new THREE.Vector3(1, 1, 1);
@@ -688,25 +1121,38 @@ export function createRacerGirlInstance({ carModel, characterId = 'racer_girl', 
       if (!bone) return;
       if (bindQuats[slot]) bone.quaternion.copy(bindQuats[slot]);
       if (bindPos[slot]) bone.position.copy(bindPos[slot]);
+      bone.scale.set(1, 1, 1);
 
-      // Apply scale-invariant rotational jiggle + subtle positional squash in character space
-      const pitchAngle = THREE.MathUtils.clamp((isGlute ? 1 : -1) * spring.p.y * 9.5, -0.34, 0.34);
-      const swayAngle = THREE.MathUtils.clamp(spring.p.x * 6.5, -0.24, 0.24);
+      // Natural 3D soft-tissue pitch bounce, lateral sway & subtle roll/twist without mesh over-stretching
+      const pitchAngle = THREE.MathUtils.clamp((isGlute ? 1 : -1) * spring.p.y * 5.0, -0.22, 0.22);
+      const swayAngle = THREE.MathUtils.clamp(spring.p.x * 4.2, -0.15, 0.15);
+      const yawAngle = THREE.MathUtils.clamp(spring.p.x * 2.4, -0.09, 0.09);
       bendBoneInCharSpace(girlRoot, bone, _charRight, pitchAngle);
-      bendBoneInCharSpace(girlRoot, bone, _charFwd, swayAngle);
+      bendBoneInCharSpace(girlRoot, bone, _charFwd, swayAngle, false);
+      bendBoneInCharSpace(girlRoot, bone, _charUp, yawAngle, false);
+
+      // Volume-preserving vertical stretch on downward drop / squash on upward rebound
+      const stretchY = THREE.MathUtils.clamp(-spring.p.y * 0.90, -0.04, 0.045);
+      const radialXY = 1 - stretchY * 0.45;
+      bone.scale.set(radialXY, 1 + stretchY, radialXY);
 
       if (bone.parent) {
         bone.parent.getWorldScale(_tmpBoneScale);
         const invY = 1 / Math.max(1e-4, _tmpBoneScale.y);
-        bone.position.y += spring.p.y * 0.42 * invY;
-        bone.position.z += spring.p.z * 0.28 * invY;
+        bone.position.y += spring.p.y * 0.22 * invY;
+        bone.position.z += spring.p.z * 0.16 * invY;
+        bone.position.x += spring.p.x * 0.15 * invY;
       }
 
       if (tipSlot && bones[tipSlot]) {
         const tip = bones[tipSlot];
         if (bindQuats[tipSlot]) tip.quaternion.copy(bindQuats[tipSlot]);
-        const tipLag = THREE.MathUtils.clamp(-spring.v.y * 0.055, -0.22, 0.22);
+        if (bindPos[tipSlot]) tip.position.copy(bindPos[tipSlot]);
+        tip.scale.set(1, 1, 1);
+        const tipLag = THREE.MathUtils.clamp(-spring.v.y * 0.16, -0.15, 0.15);
+        const tipSway = THREE.MathUtils.clamp(spring.v.x * 0.12, -0.10, 0.10);
         bendBoneInCharSpace(girlRoot, tip, _charRight, tipLag);
+        bendBoneInCharSpace(girlRoot, tip, _charFwd, tipSway, false);
       }
     };
 
@@ -753,8 +1199,8 @@ export function createRacerGirlInstance({ carModel, characterId = 'racer_girl', 
     const mapCfg = ej.trackProgress?.mapConfig;
     const maxCorr = curProj
       ? (typeof mapCfg?.getMaxCorridorWidth === 'function'
-          ? mapCfg.getMaxCorridorWidth(curProj.index, curProj) - 0.85
-          : ((mapCfg?.maxCorridorWidth ?? 24) - 0.85))
+        ? mapCfg.getMaxCorridorWidth(curProj.index, curProj) - 0.85
+        : ((mapCfg?.maxCorridorWidth ?? 24) - 0.85))
       : 24;
 
     const dirs = [];
@@ -1162,18 +1608,31 @@ export function createRacerGirlInstance({ carModel, characterId = 'racer_girl', 
       if (b?.userData?.baseQuat) b.quaternion.copy(b.userData.baseQuat);
     }
 
+    const hasSculptSeatBias = activeSpec.poseType === 'procedural_natural';
+    const isNaturalSeat = hasSculptSeatBias || activeSpec.poseType === 'procedural_natural_sym';
+    const isRelaxedSeat = activeSpec.poseType === 'procedural_relaxed';
+    const thighPitch = hasSculptSeatBias ? -1.18 : (isNaturalSeat || isRelaxedSeat) ? -1.46 : -1.86;
+    const calfPitch = hasSculptSeatBias ? 0.82 : (isNaturalSeat || isRelaxedSeat) ? 0.88 : 0.58;
+    const upperArmPitch = hasSculptSeatBias ? -0.26 : (isNaturalSeat || isRelaxedSeat) ? -0.70 : -0.86;
+    const upperArmYaw = activeSpec.poseType === 'procedural_tpose' ? 0.16 : -0.05;
+    const forearmPitch = hasSculptSeatBias ? -0.68 : (isNaturalSeat || isRelaxedSeat) ? -0.76 : -0.78;
+
     // Subtle alive torso breathing + real-life G-force torso/neck spring reaction inside cabin
     const breathPitch = Math.sin(idleBreathAge * (2.3 + Math.min(1.6, Math.abs(gPitch) * 6))) * 0.022;
 
     // Fold thighs forward-up and extend calves forward into footwell (never hanging down under car underbody!)
     const legF = Math.min(1, f * 1.55);
-    bendBoneInCharSpace(girlRoot, bones.lThigh, _charRight, -1.86 * legF, true);
-    bendBoneInCharSpace(girlRoot, bones.rThigh, _charRight, -1.86 * legF, false);
-    bendBoneInCharSpace(girlRoot, bones.lCalf, _charRight, 0.58 * legF, true);
-    bendBoneInCharSpace(girlRoot, bones.rCalf, _charRight, 0.58 * legF, true);
+    const lThighTarget = (hasSculptSeatBias ? -0.32 : 0) + thighPitch;
+    const rThighTarget = (hasSculptSeatBias ? 0.16 : 0) + thighPitch;
+    bendBoneInCharSpace(girlRoot, bones.lThigh, _charRight, lThighTarget * legF, true);
+    if (isNaturalSeat) bendBoneInCharSpace(girlRoot, bones.lThigh, _charFwd, 0.092 * legF, false);
+    bendBoneInCharSpace(girlRoot, bones.rThigh, _charRight, rThighTarget * legF, isNaturalSeat);
+    if (isNaturalSeat) bendBoneInCharSpace(girlRoot, bones.rThigh, _charFwd, -0.092 * legF, false);
+    bendBoneInCharSpace(girlRoot, bones.lCalf, _charRight, ((hasSculptSeatBias ? 0.08 : 0) + calfPitch) * legF, true);
+    bendBoneInCharSpace(girlRoot, bones.rCalf, _charRight, ((hasSculptSeatBias ? -0.08 : 0) + calfPitch) * legF, true);
 
     // Real-life human spine G-force lean & calm stabilized neck (no awkward steer-handle snapping!)
-    bendBoneInCharSpace(girlRoot, bones.spine2, _charRight, (0.04 + breathPitch + gPitch) * f, true);
+    bendBoneInCharSpace(girlRoot, bones.spine2, _charRight, ((isNaturalSeat ? 0.01 : 0.04) + breathPitch + gPitch) * f, true);
     bendBoneInCharSpace(girlRoot, bones.spine2, _charFwd, gRoll * 0.85 * f, false);
     bendBoneInCharSpace(girlRoot, bones.head, _charUp, smoothHeadYaw * f, true);
     bendBoneInCharSpace(girlRoot, bones.head, _charRight, gPitch * 0.35 * f, false);
@@ -1190,14 +1649,19 @@ export function createRacerGirlInstance({ carModel, characterId = 'racer_girl', 
       bendBoneInCharSpace(girlRoot, bones.rUpperArm, _charFwd, armDropZ, true);
       lArmUpdated = true;
       rArmUpdated = true;
+    } else if (isNaturalSeat || isRelaxedSeat) {
+      const outArm = isRelaxedSeat ? 0.085 : 0.068;
+      bendBoneInCharSpace(girlRoot, bones.lUpperArm, _charFwd, outArm * f, true);
+      bendBoneInCharSpace(girlRoot, bones.rUpperArm, _charFwd, -outArm * f, true);
+      lArmUpdated = true;
+      rArmUpdated = true;
     }
-    bendBoneInCharSpace(girlRoot, bones.lUpperArm, _charRight, (-0.86 + steerRot * 0.24) * f, !lArmUpdated);
-    bendBoneInCharSpace(girlRoot, bones.rUpperArm, _charRight, (-0.86 - steerRot * 0.24) * f, !rArmUpdated);
-    const armInwardYaw = activeSpec.poseType === 'procedural_tpose' ? 0.16 : -0.05;
-    bendBoneInCharSpace(girlRoot, bones.lUpperArm, _charUp, armInwardYaw * f, false);
-    bendBoneInCharSpace(girlRoot, bones.rUpperArm, _charUp, -armInwardYaw * f, false);
-    bendBoneInCharSpace(girlRoot, bones.lForearm, _charRight, -0.78 * f, true);
-    bendBoneInCharSpace(girlRoot, bones.rForearm, _charRight, -0.78 * f, true);
+    bendBoneInCharSpace(girlRoot, bones.lUpperArm, _charRight, (upperArmPitch + steerRot * 0.24) * f, !lArmUpdated);
+    bendBoneInCharSpace(girlRoot, bones.rUpperArm, _charRight, (upperArmPitch - steerRot * 0.24) * f, !rArmUpdated);
+    bendBoneInCharSpace(girlRoot, bones.lUpperArm, _charUp, upperArmYaw * f, false);
+    bendBoneInCharSpace(girlRoot, bones.rUpperArm, _charUp, -upperArmYaw * f, false);
+    bendBoneInCharSpace(girlRoot, bones.lForearm, _charRight, forearmPitch * f, true);
+    bendBoneInCharSpace(girlRoot, bones.rForearm, _charRight, forearmPitch * f, true);
     bendBoneInCharSpace(girlRoot, bones.lForearm, _charUp, -0.14 * f, false);
     bendBoneInCharSpace(girlRoot, bones.rForearm, _charUp, 0.14 * f, false);
   };
@@ -1261,6 +1725,10 @@ export function createRacerGirlInstance({ carModel, characterId = 'racer_girl', 
     ejectPhase: '',
     humanWorldPos: new THREE.Vector3(),
     humanYaw: 0,
+    humanMoveSpeed: 0,
+    humanMoveYaw: 0,
+    humanInputFwd: 0,
+    humanInputSide: 0,
     eyePos: new THREE.Vector3(),
     lookTarget: new THREE.Vector3(),
     rollTilt: 0
@@ -1381,18 +1849,24 @@ export function createRacerGirlInstance({ carModel, characterId = 'racer_girl', 
         applySeatedLimbs(ph === 'climb' ? 0.65 : 0, 0);
       } else {
         carModel.setDoorOpen?.(0);
-        const animName = inAir ? 'air' : spd > 4.2 ? 'run' : spd > 0.12 ? 'walk' : 'idle';
-        const phaseScale = animName === 'run' ? 12.8 : 8.8;
+        const animName = inAir ? 'air' : spd > 1.80 ? 'run' : spd > 0.12 ? 'walk' : 'idle';
+        const phaseScale = animName === 'run' ? 9.5 : 6.4;
         if (humanDriver) {
-          humanDriver.step(dt, { speed: spd, maxWalkSpeed: 4.5, yaw: anchor.rotation.y, inAir });
+          humanDriver.step(dt, { speed: spd, maxWalkSpeed: 1.45, yaw: anchor.rotation.y, inAir });
         }
         stepAnimClipOrProcedural(dt, animName, remoteFootAge * phaseScale, {
-          clipSpeed: spd > 4.2 ? 1.55 : 1.05,
+          clipSpeed: spd > 1.80 ? 1.32 : 1.0,
           velY: inAir ? 2.5 : 0
         });
       }
       if (softBank) {
-        softBank.step(dt, { speed: spd, isMoving: spd > 0.12, isGrounded: !inAir });
+        softBank.step(dt, {
+          speed: spd,
+          isMoving: spd > 0.12,
+          isGrounded: !inAir,
+          gaitPhase: humanDriver ? humanDriver.gaitPhase : null,
+          turnYawVel: humanDriver ? humanDriver.turnYawVel : 0
+        });
         applySoftBodyOverlay();
       }
       return true;
@@ -1456,6 +1930,10 @@ export function createRacerGirlInstance({ carModel, characterId = 'racer_girl', 
         _camResult.ejectPhase = ejectState.wallJump ? 'walljump' : (ejectState.phase || 'thrown');
         _camResult.humanWorldPos.copy(ejectState.pos);
         _camResult.humanYaw = ejectState.yaw || 0;
+        _camResult.humanMoveSpeed = ejectState.curSpd || 0;
+        _camResult.humanMoveYaw = ejectState.wishYaw ?? (ejectState.yaw || 0);
+        _camResult.humanInputFwd = ejectState.inputFwd || 0;
+        _camResult.humanInputSide = ejectState.inputSide || 0;
         _camResult.rollTilt = 0;
         return _camResult;
       }
@@ -1539,6 +2017,7 @@ export function createRacerGirlInstance({ carModel, characterId = 'racer_girl', 
         frozenTimer: 0,
         jumpVelY: 0,
         jumpAirAge: 0,
+        jumpCooldown: 0,
         wallJump: null,
         wallJumpCooldown: 0,
         nearCarDoor: false,
@@ -1590,9 +2069,21 @@ export function createRacerGirlInstance({ carModel, characterId = 'racer_girl', 
         let groundY = standParent.position.y;
         if (ej.track?.sampleGround) {
           const refY = ej.trackProgress ? ej.trackProgress.project(ej.pos, -1).roadRefY : standParent.position.y;
-          const g = ej.track.sampleGround(ej.pos.x, Math.max(ej.pos.y + 3.0, refY + 4.0), ej.pos.z);
-          if (g && g.y >= refY - 3.5) groundY = g.y;
-          else groundY = Math.max(standParent.position.y, refY);
+          const rayY = Math.max(ej.pos.y + 3.0, refY + 4.0);
+          const g = ej.track.sampleGround(ej.pos.x, rayY, ej.pos.z);
+          if (g && g.y >= refY - 3.5) {
+            groundY = g.y;
+            if (ej.phase === 'onfoot') {
+              // Sample 4 small foot-radius perimeter points so sandals never clip into sloped curbs/edges
+              const fOff = 0.13;
+              for (const [ox, oz] of [[fOff, 0], [-fOff, 0], [0, fOff], [0, -fOff]]) {
+                const fg = ej.track.sampleGround(ej.pos.x + ox, rayY, ej.pos.z + oz);
+                if (fg && fg.y > groundY && fg.y <= groundY + 0.22) groundY = fg.y;
+              }
+            }
+          } else {
+            groundY = Math.max(standParent.position.y, refY);
+          }
         }
 
         const cosT = Math.cos(ej.tiltX) * Math.cos(ej.tiltZ);
@@ -1703,64 +2194,47 @@ export function createRacerGirlInstance({ carModel, characterId = 'racer_girl', 
           applyScale(standScale);
           standParent.updateWorldMatrix(true, false);
           _tmpDoorPos.set(doorSide * 1.18, 0, seatZ).applyMatrix4(standParent.matrixWorld);
+          if (ej.jumpCooldown > 0) ej.jumpCooldown = Math.max(0, ej.jumpCooldown - dt);
           if (ej.wallJumpCooldown > 0) ej.wallJumpCooldown = Math.max(0, ej.wallJumpCooldown - dt);
-          if (ej.wasBackHeld === undefined) {
-            ej.wasBackHeld = false;
-            ej.turnBackTargetYaw = null;
-          }
 
           const mFwd = (footInput?.forward ? 1 : 0) - (footInput?.back ? 1 : 0);
           const mSide = (footInput?.right ? 1 : 0) - (footInput?.left ? 1 : 0);
+          ej.inputFwd = mFwd;
+          ej.inputSide = mSide;
 
-          // Pressing Back ('S') locks a 180-degree world turnaround target once so player faces & walks backward naturally
-          let turnBackDiff = 0;
-          if (!ej.wallJump) {
-            if (mFwd > 0 || mSide !== 0) {
-              ej.turnBackTargetYaw = null;
-            } else if (mFwd < 0 && !ej.wasBackHeld) {
-              let tgt = ej.yaw + Math.PI;
-              while (tgt > Math.PI) tgt -= Math.PI * 2;
-              while (tgt < -Math.PI) tgt += Math.PI * 2;
-              ej.turnBackTargetYaw = tgt;
-            } else if (mFwd >= 0) {
-              ej.turnBackTargetYaw = null;
-            }
-            ej.wasBackHeld = mFwd < 0;
-          }
-
-          const isTurningBack = !ej.wallJump && mFwd < 0 && mSide === 0 && ej.turnBackTargetYaw !== null;
-          if (isTurningBack) {
-            turnBackDiff = ej.turnBackTargetYaw - ej.yaw;
-            while (turnBackDiff > Math.PI) turnBackDiff -= Math.PI * 2;
-            while (turnBackDiff < -Math.PI) turnBackDiff += Math.PI * 2;
-            const absDiff = Math.abs(turnBackDiff);
-            if (absDiff > 0.015) {
-              const pivotRate = footInput?.sprint ? 8.2 : 6.8;
-              const stepAng = Math.sign(turnBackDiff) * Math.min(absDiff, pivotRate * dt);
-              ej.yaw += stepAng;
-              while (ej.yaw > Math.PI) ej.yaw -= Math.PI * 2;
-              while (ej.yaw < -Math.PI) ej.yaw += Math.PI * 2;
-              ej.turnVel = THREE.MathUtils.lerp(ej.turnVel || 0, Math.sign(turnBackDiff) * 1.4, 1 - Math.exp(-10 * dt));
-            } else {
-              ej.yaw = ej.turnBackTargetYaw;
-              ej.turnVel = 0;
-            }
+          // Camera-relative third-person control (W=away from camera, S=toward camera, A/D=strafe left/right, W+A/D=diagonal arc)
+          const basisYaw = Number.isFinite(camYaw) ? camYaw : ej.yaw;
+          const cFx = Math.sin(basisYaw);
+          const cFz = Math.cos(basisYaw);
+          const cRx = -cFz;
+          const cRz = cFx;
+          let wishX = cFx * mFwd + cRx * mSide;
+          let wishZ = cFz * mFwd + cRz * mSide;
+          const wishMag = Math.hypot(wishX, wishZ);
+          const hasMoveInput = wishMag > 0.001;
+          if (hasMoveInput) {
+            wishX /= wishMag;
+            wishZ /= wishMag;
+            ej.wishYaw = Math.atan2(wishX, wishZ);
           } else {
-            // Steer player yaw calmly with inertia so camera never whips around rapidly
-            const targetTurnVel = !ej.wallJump && mSide !== 0
-              ? -mSide * (footInput?.sprint ? 1.35 : 1.55)
-              : 0;
-            ej.turnVel = THREE.MathUtils.lerp(ej.turnVel || 0, targetTurnVel, 1 - Math.exp(-8.5 * dt));
-            if (Math.abs(ej.turnVel) > 0.002) {
-              ej.yaw += ej.turnVel * dt;
-              while (ej.yaw > Math.PI) ej.yaw -= Math.PI * 2;
-              while (ej.yaw < -Math.PI) ej.yaw += Math.PI * 2;
-            }
+            ej.wishYaw = ej.yaw;
           }
 
-          const moveX = Math.sin(ej.yaw);
-          const moveZ = Math.cos(ej.yaw);
-          const mLen = (mFwd !== 0 || mSide !== 0) ? 1 : 0;
+          let turnDiff = ej.wishYaw - ej.yaw;
+          while (turnDiff > Math.PI) turnDiff -= Math.PI * 2;
+          while (turnDiff < -Math.PI) turnDiff += Math.PI * 2;
+          if (!ej.wallJump && hasMoveInput) {
+            const turnRate = footInput?.sprint ? 11.0 : 12.5;
+            const stepYaw = Math.sign(turnDiff) * Math.min(Math.abs(turnDiff), turnRate * dt);
+            ej.yaw += stepYaw;
+            while (ej.yaw > Math.PI) ej.yaw -= Math.PI * 2;
+            while (ej.yaw < -Math.PI) ej.yaw += Math.PI * 2;
+          }
+          ej.turnVel = hasMoveInput ? THREE.MathUtils.clamp(turnDiff * 8.0, -8.0, 8.0) : 0;
+
+          const moveX = hasMoveInput ? wishX : Math.sin(ej.yaw);
+          const moveZ = hasMoveInput ? wishZ : Math.cos(ej.yaw);
+          const mLen = hasMoveInput ? 1 : 0;
 
           const floorStandY = groundY + standGroundY;
           if (!ej.wasOnGround) {
@@ -1769,19 +2243,24 @@ export function createRacerGirlInstance({ carModel, characterId = 'racer_girl', 
             ej.jumpAirAge = 0;
           }
 
-          // Trigger parkour Wall Jump / Barrier Vault when jumping near or against a wall/collider
+          // Strict 3-second cooldown between any jump (normal jump or parkour barrier vault)
           const canCheckVault =
             !ej.wallJump &&
+            ej.jumpCooldown <= 0 &&
             ej.wallJumpCooldown <= 0 &&
             footInput?.jump &&
             (ej.wasOnGround || ej.pos.y <= floorStandY + 0.16 || ej.jumpAirAge < 0.45);
+          let jumpTakeoffShock = 0;
           if (canCheckVault) {
             const vault = tryCreateWallVault(ej, moveX, moveZ, mLen, camYaw, groundY, collideCars);
             if (vault) {
               ej.wallJump = vault;
               ej.jumpVelY = 0;
+              ej.jumpCooldown = 3.0;
+              ej.wallJumpCooldown = 3.0;
               ej.wasOnGround = false;
               ej.jumpAirAge = 0;
+              jumpTakeoffShock = 1.65;
             }
           }
 
@@ -1830,27 +2309,30 @@ export function createRacerGirlInstance({ carModel, characterId = 'racer_girl', 
               ej.jumpVelY = 0;
               ej.wasOnGround = true;
               ej.wallJump = null;
-              ej.wallJumpCooldown = 0.20;
-              wallJumpLandingShock = 1.65;
+              ej.wallJumpCooldown = Math.max(ej.wallJumpCooldown || 0, 3.0);
+              wallJumpLandingShock = 1.85;
             }
           } else {
-            if (footInput?.jump && (ej.wasOnGround || ej.pos.y <= floorStandY + 0.06) && ej.jumpVelY <= 0) {
-              ej.jumpVelY = isProceduralChar ? 5.4 : 6.4;
+            if (footInput?.jump && ej.jumpCooldown <= 0 && (ej.wasOnGround || ej.pos.y <= floorStandY + 0.06) && ej.jumpVelY <= 0) {
+              ej.jumpVelY = isProceduralChar ? 6.1 : 6.4;
+              ej.jumpCooldown = 3.0;
+              ej.wallJumpCooldown = Math.max(ej.wallJumpCooldown || 0, 3.0);
               ej.wasOnGround = false;
+              jumpTakeoffShock = 1.75;
             }
 
-            const pivotTurnMul = Math.abs(turnBackDiff) > 0.65
-              ? 0.22
-              : THREE.MathUtils.clamp(1 - Math.abs(turnBackDiff) / 0.65, 0.25, 1.0);
-            if (mFwd !== 0) {
-              walkSpd = (footInput?.sprint ? 5.8 : 3.4) * (mFwd < 0 ? pivotTurnMul : 1.0);
-              clipSpeed = footInput?.sprint ? 1.55 : 1.05;
-            } else if (mSide !== 0) {
-              walkSpd = footInput?.sprint ? 2.4 : 1.6;
-              clipSpeed = 0.85;
-            } else {
-              walkSpd = 0;
-            }
+            const absTurn = Math.abs(turnDiff);
+            const pivotTurnMul = absTurn > 1.85 ? 0.58 : absTurn > 0.90 ? 0.85 : 1.0;
+            const targetSpd = hasMoveInput
+              ? (footInput?.sprint ? 2.35 : 1.45) * pivotTurnMul
+              : 0;
+            const accelRate = hasMoveInput ? 12.0 : 15.0;
+            ej.moveSpeed = THREE.MathUtils.lerp(ej.moveSpeed || 0, targetSpd, 1 - Math.exp(-accelRate * dt));
+            if (!hasMoveInput && ej.moveSpeed < 0.04) ej.moveSpeed = 0;
+            walkSpd = ej.moveSpeed;
+            clipSpeed = footInput?.sprint
+              ? THREE.MathUtils.clamp(walkSpd / 1.80, 0.90, 1.38)
+              : THREE.MathUtils.clamp(walkSpd / 1.40, 0.72, 1.05);
             ej.pos.x += moveX * walkSpd * dt;
             ej.pos.z += moveZ * walkSpd * dt;
             resolveHumanWalls(ej, 0.48, false);
@@ -1926,9 +2408,10 @@ export function createRacerGirlInstance({ carModel, characterId = 'racer_girl', 
             ej.curInAir = inAirHop;
             ej.tiltX = 0;
             ej.tiltZ = 0;
-            const isFastFwd = mLen > 0 && footInput?.sprint;
-            animModeFoot = inAirHop ? 'air' : walkSpd > 0.1 ? (isFastFwd ? 'run' : 'walk') : 'idle';
-            footPhase = ej.phaseAge * (isFastFwd ? 12.8 : 8.8);
+            const isFastFwd = walkSpd > 1.75 || (hasMoveInput && footInput?.sprint && walkSpd > 1.50);
+            animModeFoot = inAirHop ? 'air' : walkSpd > 0.14 ? (isFastFwd ? 'run' : 'walk') : 'idle';
+            ej.footPhase = (ej.footPhase || 0) + dt * (walkSpd > 0.08 ? (3.5 + (walkSpd / 2.35) * 6.0) : 1.0);
+            footPhase = ej.footPhase;
           }
 
           const carDist = Math.hypot(ej.pos.x - standParent.position.x, ej.pos.z - standParent.position.z);
@@ -1937,7 +2420,7 @@ export function createRacerGirlInstance({ carModel, characterId = 'racer_girl', 
             const footLandShock = wallJumpLandingShock || (prevWasInAir && !inAirHop ? Math.min(2.2, Math.abs(prevAirVelY) * 0.25) : 0);
             humanDriver.step(dt, {
               speed: walkSpd,
-              maxWalkSpeed: 3.4,
+              maxWalkSpeed: 1.45,
               velY: ej.jumpVelY,
               yaw: ej.yaw,
               inAir: inAirHop,
@@ -1980,10 +2463,10 @@ export function createRacerGirlInstance({ carModel, characterId = 'racer_girl', 
               bendBoneInCharSpace(girlRoot, bones.rUpperArm, _charFwd, -0.28);
               bendBoneInCharSpace(girlRoot, bones.lForearm, _charRight, -0.85);
               bendBoneInCharSpace(girlRoot, bones.rForearm, _charRight, -0.85);
-            } else if (walkSpd > 0.1) {
+            } else if (walkSpd > 0.25) {
               // Athletic running forward lean & symmetrical arm pump
-              const sprintBias = footInput?.sprint ? 1.0 : 0.45;
-              const swing = Math.sin(ej.phaseAge * (footInput?.sprint ? 14.5 : 10.5));
+              const sprintBias = THREE.MathUtils.clamp((walkSpd - 1.45) / 0.90, 0.15, 1.0);
+              const swing = Math.sin(footPhase * 1.15);
               bendBoneInCharSpace(girlRoot, bones.spine2, _charRight, 0.12 + 0.14 * sprintBias);
               bendBoneInCharSpace(girlRoot, bones.lUpperArm, _charRight, -0.35 + swing * (0.45 + 0.35 * sprintBias));
               bendBoneInCharSpace(girlRoot, bones.rUpperArm, _charRight, -0.35 - swing * (0.45 + 0.35 * sprintBias));
@@ -1993,13 +2476,16 @@ export function createRacerGirlInstance({ carModel, characterId = 'racer_girl', 
           }
 
           if (softBank) {
-            const landImpulse = wallJumpLandingShock || (prevWasInAir && !inAirHop ? 1.45 : 0);
+            const landImpulse = wallJumpLandingShock || (prevWasInAir && !inAirHop ? THREE.MathUtils.clamp(Math.abs(prevAirVelY) * 0.34, 1.35, 2.6) : 0);
             softBank.step(dt, {
               velY: ej.jumpVelY,
               speed: walkSpd,
               isMoving: walkSpd > 0.1,
               isGrounded: !inAirHop,
-              landingShock: landImpulse
+              landingShock: landImpulse,
+              jumpTakeoffShock,
+              gaitPhase: humanDriver ? humanDriver.gaitPhase : footPhase,
+              turnYawVel: humanDriver ? humanDriver.turnYawVel : 0
             });
             applySoftBodyOverlay();
           }
@@ -2218,13 +2704,14 @@ export function createRacerGirlInstance({ carModel, characterId = 'racer_girl', 
       applySeatedLimbs(seatedFactor, smoothSteer * 0.55);
       if (boardingDoorReach > 0.01) applyDoorReachPose(boardingDoorReach, boardingDoorSweep, false);
       if (boardingDoorCloseReach > 0.01) applyDoorReachPose(boardingDoorCloseReach, boardingDoorCloseSweep, true);
-      if (softBank) {
+      if (softBank && (isPlayer || mode !== 'seated')) {
         softBank.step(dt, {
           speed: mode === 'seated' ? 14 + Math.abs(accelLong) * 1.6 : 2.0,
           steer: steerAngle,
+          accelLong,
           isMoving: mode === 'boarding' && walkProgress < 0.65,
           isSeated: mode === 'seated' || seatedFactor > 0.35,
-          roadBump: bumpShock + curbRumble * 0.48 + Math.abs(accelLong) * 0.035,
+          roadBump: bumpShock + curbRumble * 0.55 + Math.abs(accelLong) * 0.045,
           landingShock: bumpShock
         });
         applySoftBodyOverlay();

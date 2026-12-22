@@ -437,10 +437,10 @@ body {
 
 .driver-row {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
   margin-top: 8px;
-  padding: 7px 8px;
+  padding: 7px 7px;
   border-radius: 20px;
   background: rgba(14, 58, 148, 0.54);
   border: 2.5px solid rgba(182, 228, 255, 0.72);
@@ -454,7 +454,7 @@ body {
   align-items: center;
   gap: 4px;
   height: 42px;
-  padding: 0 8px 0 3px;
+  padding: 0 6px 0 3px;
   border-radius: 999px;
   border: 2.5px solid #96d6ff;
   background: linear-gradient(180deg, #4ba2ff, #2068d8);
@@ -482,9 +482,9 @@ body {
 }
 
 .driver-thumb {
-  width: 48px;
-  height: 52px;
-  margin-top: -13px;
+  width: 40px;
+  height: 46px;
+  margin-top: -11px;
   margin-bottom: -1px;
   border-radius: 0;
   background: transparent;
@@ -497,10 +497,11 @@ body {
 
 .driver-name {
   font-family: 'Fredoka', sans-serif;
-  font-size: 12px;
+  font-size: 10.5px;
   font-weight: 700;
+  line-height: 1.08;
+  text-align: left;
   text-shadow: 0 1px 2px rgba(6, 24, 68, 0.55);
-  white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -530,8 +531,8 @@ body {
 .driver-pill .check-pill {
   position: static;
   margin-left: auto;
-  width: 22px;
-  height: 22px;
+  width: 19px;
+  height: 19px;
   background: #ffffff;
   border: 2px solid #ffe8a6;
   color: #e45504;
@@ -547,6 +548,95 @@ body {
 .thumb-card.active .check-pill,
 .driver-pill.active .check-pill {
   display: flex;
+}
+
+.driver-pill.is-locked {
+  border-color: #7da8d8;
+  background: linear-gradient(180deg, #28569a, #17366c);
+  box-shadow:
+    inset 0 2px 0 rgba(255, 255, 255, 0.28),
+    0 4px 0 #0a204a;
+}
+
+.driver-pill .lock-pill {
+  display: none;
+  margin-left: auto;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, #fde047, #f59e0b);
+  border: 2px solid #fff7ed;
+  color: #451a03;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 2px 0 #92400e;
+  flex-shrink: 0;
+}
+
+.driver-pill.is-locked .lock-pill {
+  display: flex;
+}
+
+.driver-pill.is-locked .lock-pill svg {
+  width: 11px;
+  height: 11px;
+  display: block;
+}
+
+.driver-pill.is-locked .check-pill {
+  display: none !important;
+}
+
+.char-unlock-modal {
+  max-width: 390px !important;
+}
+
+.unlock-title-ico {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 8px;
+  background: linear-gradient(180deg, #fde047, #f59e0b);
+  color: #451a03;
+}
+
+.unlock-title-ico svg {
+  width: 14px;
+  height: 14px;
+}
+
+.char-unlock-desc {
+  margin: 4px 0 12px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: #dbeafe;
+}
+
+.char-unlock-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 11px 14px;
+  border-radius: 12px;
+  border: 2px solid rgba(148, 197, 255, 0.72);
+  background: rgba(8, 28, 72, 0.85);
+  color: #ffffff;
+  font-size: 15px;
+  font-weight: 700;
+  outline: none;
+}
+
+.char-unlock-input:focus {
+  border-color: #fde047;
+  box-shadow: 0 0 0 3px rgba(250, 204, 21, 0.25);
+}
+
+.char-unlock-error {
+  margin-top: 8px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #fca5a5;
 }
 
 /* Settings Modal Popup & Controls */
@@ -658,6 +748,40 @@ body {
   color: #ffffff;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.6), 0 2px 0 #a33b0e;
   transform: none;
+}
+
+.settings-secret-driver-card {
+  margin-top: 10px;
+  padding: 8px 12px 9px;
+  border-radius: 14px;
+  background: rgba(16, 62, 152, 0.44);
+  border: 2px solid rgba(166, 221, 255, 0.65);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.settings-secret-driver-hdr {
+  font-family: 'Fredoka', sans-serif;
+  font-size: 12px;
+  font-weight: 700;
+  color: #ffffff;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.settings-secret-driver-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  width: 100%;
+}
+
+.settings-secret-driver-row .driver-pill {
+  min-width: 0;
+  padding: 0 8px 0 3px;
 }
 
 .controls-card {

@@ -14,8 +14,8 @@ function applyStickDeadzone(raw, dz = DEADZONE_STICK) {
 function readButtonValue(gp, idx) {
   const btn = gp?.buttons?.[idx];
   if (!btn) return 0;
-  if (typeof btn.value === 'number') return btn.value;
-  return btn.pressed ? 1 : 0;
+  const value = typeof btn.value === 'number' ? btn.value : 0;
+  return btn.pressed ? Math.max(1, value) : value;
 }
 
 function isButtonPressed(gp, idx, threshold = 0.5) {
@@ -505,7 +505,8 @@ export class GamepadManager {
     }
     if (ltAmt > 0.04) {
       out.brake = true;
-      out.brakeAmount = Math.max(out.brakeAmount, Math.min(1, ltAmt));
+      // Match the keyboard brake's full-strength response as soon as LT is pressed.
+      out.brakeAmount = 1;
     }
 
     // Analog steering (-lx because CarPhysics steer +1 = Left, -1 = Right)

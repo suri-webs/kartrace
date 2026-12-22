@@ -616,6 +616,26 @@ export class ParticleFX {
     if (this.sparkMesh.instanceColor) this.sparkMesh.instanceColor.needsUpdate = true;
   }
 
+  emitCarImpactFx(pos, count = 10, speedSpread = 10.0, options = null, isWoodCar = false) {
+    if (!isWoodCar) {
+      this.emitSparks(pos, count, speedSpread, options);
+      return;
+    }
+    const chipCount = Math.max(1, Math.min(10, count));
+    this.spawnDebris(pos, chipCount, speedSpread * 0.72, [0x5c3a21, 0x7c4a2d, 0x9a6338, 0x3b2214], {
+      upMin: options?.upMin ?? 1.5,
+      upMax: options?.upMax ?? 4.8,
+      scaleMin: 0.20,
+      scaleMax: 0.44,
+      yOffset: options?.yOffset ?? 0.30,
+      yJitter: 0.24,
+      posJitter: options?.posJitter ?? 0.85,
+      groundY: options?.groundY ?? Math.max(0.03, pos.y + 0.03),
+      baseVelX: options?.baseVelX ?? 0,
+      baseVelZ: options?.baseVelZ ?? 0
+    });
+  }
+
   emitFlames(pos, count = 2, speedSpread = 1.4, options = null) {
     const colorHex = options?.colorHex ?? 0xff8a24;
     const scaleStart = options?.scaleStart ?? 0.28;

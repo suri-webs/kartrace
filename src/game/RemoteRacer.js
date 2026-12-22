@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { getCarMeta } from '../data/carCatalog.js';
-import { createCarInstance } from './CarModel.js';
-import { createRacerGirlInstance } from './RacerGirl.js';
+import { createCarInstance, isCarModelLoaded, preloadCarModel } from './CarModel.js';
+import { createRacerGirlInstance, isRacerGirlLoaded, preloadRacerGirl } from './RacerGirl.js';
 import { createCarNameTag } from './NameTagSprite.js';
 
 function lerpAngle(a, b, t) {
@@ -44,8 +44,10 @@ export class RemoteRacer {
       carProfile: getCarMeta(carId).physics
     };
 
+    const initCarId = isCarModelLoaded(carId) ? carId : 'cartoon_sports';
+    const initCharId = isRacerGirlLoaded(characterId) ? characterId : 'racer_girl';
     this.car = createCarInstance({
-      carId,
+      carId: initCarId,
       liveryColor,
       isPlayer: false
     });
@@ -53,11 +55,22 @@ export class RemoteRacer {
 
     this.girl = createRacerGirlInstance({
       carModel: this.car,
-      characterId,
+      characterId: initCharId,
       liveryColor,
       isPlayer: false,
       phaseOffset: 0.6 + (Number(gridSlot) || 0) * 1.15
     });
+    this._destroyed = false;
+    if (initCarId !== carId || initCharId !== characterId) {
+      Promise.all([
+        initCarId !== carId ? preloadCarModel(carId).catch(() => null) : null,
+        initCharId !== characterId ? preloadRacerGirl(characterId).catch(() => null) : null
+      ]).then(() => {
+        if (!this._destroyed && this.carId === carId && this.characterId === characterId) {
+          this.syncLobbyAppearance({ carId, characterId, forceRebuild: true });
+        }
+      });
+    }
 
     this._tag = createCarNameTag({
       name: this.name,
@@ -199,7 +212,8 @@ export class RemoteRacer {
     });
   }
 
-  syncLobbyAppearance({ carId, characterId, name, gridSlot, liveryColor }) {
+  syncLobbyAppearance({ carId, characterId, name, gridSlot, liveryColor, forceRebuild = false }) {
+    if (this._destroyed) return;
     if (gridSlot !== undefined) this.gridSlot = gridSlot;
     if (liveryColor !== undefined) this.liveryColor = liveryColor;
     if (name) this.name = name;
@@ -211,11 +225,32 @@ export class RemoteRacer {
       isSpeaking: this.isSpeaking
     });
 
-    const needNewCar = carId && carId !== this.carId;
-    const needNewGirl = characterId && characterId !== this.characterId;
+    const targetCarId = carId || this.carId;
+    const targetCharId = characterId || this.characterId;
+    if (targetCarId && !isCarModelLoaded(targetCarId)) {
+      this.carId = targetCarId;
+      preloadCarModel(targetCarId).then(() => {
+        if (!this._destroyed && this.carId === targetCarId) {
+          this.syncLobbyAppearance({ carId: targetCarId, characterId: this.characterId, forceRebuild: true });
+        }
+      }).catch(() => { });
+      return;
+    }
+    if (targetCharId && !isRacerGirlLoaded(targetCharId)) {
+      this.characterId = targetCharId;
+      preloadRacerGirl(targetCharId).then(() => {
+        if (!this._destroyed && this.characterId === targetCharId) {
+          this.syncLobbyAppearance({ carId: this.carId, characterId: targetCharId, forceRebuild: true });
+        }
+      }).catch(() => { });
+      return;
+    }
+
+    const needNewCar = Boolean(forceRebuild) || (carId && carId !== this.carId);
+    const needNewGirl = Boolean(forceRebuild) || (characterId && characterId !== this.characterId);
     if (needNewCar) {
-      this.carId = carId;
-      this.physics.carProfile = getCarMeta(carId).physics;
+      this.carId = targetCarId;
+      this.physics.carProfile = getCarMeta(targetCarId).physics;
       this.girl?.destroy?.();
       this.car.root.remove(this._tag.sprite);
       this.scene.remove(this.car.root);
@@ -226,7 +261,7 @@ export class RemoteRacer {
       });
       this.scene.add(this.car.root);
       this.car.root.add(this._tag.sprite);
-      this.characterId = characterId || this.characterId;
+      this.characterId = targetCharId;
       this.girl = createRacerGirlInstance({
         carModel: this.car,
         characterId: this.characterId,
@@ -235,7 +270,7 @@ export class RemoteRacer {
         phaseOffset: 0.6 + (Number(this.gridSlot) || 0) * 1.15
       });
     } else if (needNewGirl) {
-      this.characterId = characterId;
+      this.characterId = targetCharId;
       this.girl?.destroy?.();
       this.girl = createRacerGirlInstance({
         carModel: this.car,
@@ -537,7 +572,8 @@ export class RemoteRacer {
       flipRoll: this.flipRoll + this._localRoll,
       airHeight: Math.max(this.airHeight, this._localAirY),
       braking: this.braking,
-      continuousFlame: this.boosting ? 0.92 : 0
+      continuousFlame: this.boosting ? 0.92 : 0,
+      track: this.track
     });
     this._tag?.update({
       name: this.name,
@@ -563,7 +599,7 @@ export class RemoteRacer {
           baseVelX: -this.velocity.x * 0.22,
           baseVelZ: -this.velocity.z * 0.22
         });
-        if (this.damage >= 0.80 && Math.random() < 0.38) {
+        if (this.damage >= 0.80 && Math.random() < 0.38 && !this.car?.noExhaustFlame) {
           particles.emitFlames?.(hoodPos, 1, 1.1, {
             colorHex: Math.random() < 0.5 ? 0xff5a1f : 0xffa62b,
             scaleStart: 0.22,
@@ -619,6 +655,7 @@ export class RemoteRacer {
   }
 
   destroyInstance() {
+    this._destroyed = true;
     this.girl?.destroy?.();
     this._tag?.dispose?.();
     this.scene.remove(this.car.root);

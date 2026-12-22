@@ -128,6 +128,53 @@ const CAR_SOUND_PROFILES = {
     drive: 15,
     q: 3.8,
     volMul: 0.94
+  },
+  flintstone: {
+    // Prehistoric Stone & Log Cart: no engine/motor — procedural rolling boulder & rock-grit audio
+    noEngine: true,
+    isStoneRoller: true,
+    isWoodCar: true,
+    osc1Type: 'triangle',
+    osc2Type: 'sawtooth',
+    osc3Type: 'sine',
+    baseHz: 26,
+    spanHz: 120,
+    ratio2: 1.5,
+    ratio3: 0.5,
+    hasBov: false,
+    gain1: 0,
+    gain2: 0,
+    gain3: 0,
+    cutoffBase: 210,
+    cutoffSpan: 920,
+    exhaustHz: 95,
+    drive: 1,
+    q: 1.0,
+    volMul: 1.0
+  },
+  steam_car: {
+    // Old-Model Vintage Wood Carriage: slow warm putt-putt pulse & wooden carriage clatter
+    isOldModel: true,
+    isWoodCar: true,
+    osc1Type: 'triangle',
+    osc2Type: 'sine',
+    osc3Type: 'triangle',
+    baseHz: 21,
+    spanHz: 50,
+    ratio2: 1.5,
+    ratio3: 0.5,
+    hasBov: false,
+    gain1: 0.44,
+    gain2: 0.24,
+    gain3: 0.30,
+    cutoffBase: 145,
+    cutoffSpan: 315,
+    exhaustHz: 80,
+    drive: 2.2,
+    q: 1.4,
+    chuffBaseHz: 3.1,
+    chuffSpanHz: 10.2,
+    volMul: 1.06
   }
 };
 
@@ -167,6 +214,21 @@ export class AudioEngine {
     }
     if (this.engineDrive) {
       this.engineDrive.curve = makeSaturationCurve(p.drive || 12);
+    }
+    if (!p.isOldModel) {
+      this.chuffFilterDepth?.gain.setTargetAtTime(0, now, 0.03);
+      this.chuffNoiseDepth?.gain.setTargetAtTime(0, now, 0.03);
+      this.chuffMixGain?.gain.setTargetAtTime(0, now, 0.03);
+    }
+    if (!p.isStoneRoller) {
+      this.stoneRumbleGain?.gain.setTargetAtTime(0, now, 0.03);
+      this.stoneGritGain?.gain.setTargetAtTime(0, now, 0.03);
+    }
+    if (p.silentDrive || p.noEngine) {
+      this.engineGain?.gain.setTargetAtTime(0, now, 0.025);
+    }
+    if (p.silentDrive) {
+      this.screechGain?.gain.setTargetAtTime(0, now, 0.025);
     }
   }
 
@@ -258,6 +320,126 @@ export class AudioEngine {
     this.screechGain.connect(this.master);
     this.screechSrc.start();
 
+    // Old-model vintage putt-putt LFO & wooden carriage chuff layer
+    this.chuffLfo = this.ctx.createOscillator();
+    this.chuffLfo.type = 'sine';
+    this.chuffLfo.frequency.value = 3.2;
+
+    this.chuffFilterDepth = this.ctx.createGain();
+    this.chuffFilterDepth.gain.value = 0;
+    this.chuffLfo.connect(this.chuffFilterDepth);
+    this.chuffFilterDepth.connect(this.engineFilter.frequency);
+
+    this.chuffNoiseSrc = this.ctx.createBufferSource();
+    this.chuffNoiseSrc.buffer = noiseBuf;
+    this.chuffNoiseSrc.loop = true;
+
+    this.chuffNoiseFilter = this.ctx.createBiquadFilter();
+    this.chuffNoiseFilter.type = 'bandpass';
+    this.chuffNoiseFilter.frequency.value = 420;
+    this.chuffNoiseFilter.Q.value = 1.9;
+
+    this.chuffPulseGain = this.ctx.createGain();
+    this.chuffPulseGain.gain.value = 0.55;
+
+    this.chuffNoiseDepth = this.ctx.createGain();
+    this.chuffNoiseDepth.gain.value = 0;
+    this.chuffLfo.connect(this.chuffNoiseDepth);
+    this.chuffNoiseDepth.connect(this.chuffPulseGain.gain);
+
+    this.chuffMixGain = this.ctx.createGain();
+    this.chuffMixGain.gain.value = 0;
+
+    this.chuffNoiseSrc.connect(this.chuffNoiseFilter);
+    this.chuffNoiseFilter.connect(this.chuffPulseGain);
+    this.chuffPulseGain.connect(this.chuffMixGain);
+    this.chuffMixGain.connect(this.master);
+
+    this.chuffLfo.start();
+    this.chuffNoiseSrc.start();
+
+    // Heavy stone-roller synthesis graph (deep granite rumble + uneven roller revolution thump + coarse rock grit)
+    const stoneLen = Math.floor(this.ctx.sampleRate * 2.0);
+    const stoneRumbleBuf = this.ctx.createBuffer(1, stoneLen, this.ctx.sampleRate);
+    const srData = stoneRumbleBuf.getChannelData(0);
+    let brown = 0;
+    for (let i = 0; i < stoneLen; i++) {
+      brown = brown * 0.965 + (Math.random() * 2 - 1) * 0.16;
+      srData[i] = Math.max(-1, Math.min(1, brown * 1.9));
+    }
+    const xfLen = Math.min(2048, stoneLen >> 3);
+    for (let i = 0; i < xfLen; i++) {
+      const w = i / xfLen;
+      const tail = srData[stoneLen - xfLen + i];
+      srData[i] = srData[i] * w + tail * (1 - w);
+    }
+
+    const stoneGritBuf = this.ctx.createBuffer(1, stoneLen, this.ctx.sampleRate);
+    const sgData = stoneGritBuf.getChannelData(0);
+    let grain = 0;
+    for (let i = 0; i < stoneLen; i++) {
+      if (Math.random() < 0.032) {
+        grain = (Math.random() * 2 - 1) * (0.45 + 0.55 * Math.random());
+      } else {
+        grain *= 0.84;
+      }
+      sgData[i] = Math.max(-1, Math.min(1, grain + (Math.random() * 2 - 1) * 0.12));
+    }
+
+    this.stoneRumbleSrc = this.ctx.createBufferSource();
+    this.stoneRumbleSrc.buffer = stoneRumbleBuf;
+    this.stoneRumbleSrc.loop = true;
+
+    this.stoneRumbleFilter = this.ctx.createBiquadFilter();
+    this.stoneRumbleFilter.type = 'lowpass';
+    this.stoneRumbleFilter.frequency.value = 115;
+    this.stoneRumbleFilter.Q.value = 1.65;
+
+    this.stoneRumbleModGain = this.ctx.createGain();
+    this.stoneRumbleModGain.gain.value = 0.72;
+
+    this.stoneRumbleGain = this.ctx.createGain();
+    this.stoneRumbleGain.gain.value = 0;
+
+    this.stoneGritSrc = this.ctx.createBufferSource();
+    this.stoneGritSrc.buffer = stoneGritBuf;
+    this.stoneGritSrc.loop = true;
+
+    this.stoneGritFilter = this.ctx.createBiquadFilter();
+    this.stoneGritFilter.type = 'bandpass';
+    this.stoneGritFilter.frequency.value = 540;
+    this.stoneGritFilter.Q.value = 1.7;
+
+    this.stoneGritGain = this.ctx.createGain();
+    this.stoneGritGain.gain.value = 0;
+
+    this.stoneLfo = this.ctx.createOscillator();
+    this.stoneLfo.type = 'sine';
+    this.stoneLfo.frequency.value = 2.4;
+
+    this.stoneLfoFilterDepth = this.ctx.createGain();
+    this.stoneLfoFilterDepth.gain.value = 28;
+    this.stoneLfoAmpDepth = this.ctx.createGain();
+    this.stoneLfoAmpDepth.gain.value = 0.24;
+
+    this.stoneLfo.connect(this.stoneLfoFilterDepth);
+    this.stoneLfoFilterDepth.connect(this.stoneRumbleFilter.frequency);
+    this.stoneLfo.connect(this.stoneLfoAmpDepth);
+    this.stoneLfoAmpDepth.connect(this.stoneRumbleModGain.gain);
+
+    this.stoneRumbleSrc.connect(this.stoneRumbleFilter);
+    this.stoneRumbleFilter.connect(this.stoneRumbleModGain);
+    this.stoneRumbleModGain.connect(this.stoneRumbleGain);
+    this.stoneRumbleGain.connect(this.master);
+
+    this.stoneGritSrc.connect(this.stoneGritFilter);
+    this.stoneGritFilter.connect(this.stoneGritGain);
+    this.stoneGritGain.connect(this.master);
+
+    this.stoneRumbleSrc.start();
+    this.stoneGritSrc.start();
+    this.stoneLfo.start();
+
     this.started = true;
     this._applyProfile();
   }
@@ -295,6 +477,10 @@ export class AudioEngine {
     if (!this.started || !this.ctx) return;
     this._rampGain(this.engineGain?.gain, 0, 0.025);
     this._rampGain(this.screechGain?.gain, 0, 0.025);
+    this._rampGain(this.chuffMixGain?.gain, 0, 0.025);
+    this._rampGain(this.chuffFilterDepth?.gain, 0, 0.025);
+    this._rampGain(this.stoneRumbleGain?.gain, 0, 0.025);
+    this._rampGain(this.stoneGritGain?.gain, 0, 0.025);
     if (this.profile?.turboWhistle) {
       this._rampGain(this.osc3Gain?.gain, 0, 0.025);
     }
@@ -319,7 +505,8 @@ export class AudioEngine {
     } else if (!this.muted) {
       if (this.ctx.state === 'suspended') this.ctx.resume().catch(() => {});
       this._rampGain(this.master?.gain, 0.32, 0.05);
-      this._rampGain(this.engineGain?.gain, 0.06, 0.08);
+      const noMotor = Boolean(this.profile?.silentDrive || this.profile?.noEngine);
+      this._rampGain(this.engineGain?.gain, noMotor ? 0 : 0.06, 0.08);
     }
   }
 
@@ -345,7 +532,7 @@ export class AudioEngine {
     return this.muted;
   }
 
-  update({ rpm, throttle, boost = false, slip = 0, curbRumble = 0, wallImpact = 0 }) {
+  update({ rpm, throttle, boost = false, slip = 0, curbRumble = 0, wallImpact = 0, speedMs = 0, airborne = false }) {
     if (!this.started || !this.ctx) return;
     if (this.muted || !this.active) {
       this.silenceDriveLoops();
@@ -357,9 +544,56 @@ export class AudioEngine {
     this._lastUpdateMs = nowMs;
     const now = this.ctx.currentTime;
     const p = this.profile;
+    if (p.silentDrive) {
+      this.silenceDriveLoops();
+      return;
+    }
+
+    if (p.isStoneRoller) {
+      this.engineGain.gain.setTargetAtTime(0, now, 0.025);
+      this.chuffMixGain?.gain.setTargetAtTime(0, now, 0.025);
+      this.chuffFilterDepth?.gain.setTargetAtTime(0, now, 0.025);
+
+      const rollSpd = airborne ? 0 : Math.abs(speedMs);
+      const spdFrac = Math.min(1, rollSpd / 28);
+      if (rollSpd < 0.25) {
+        this.stoneRumbleGain?.gain.setTargetAtTime(0, now, 0.045);
+        this.stoneGritGain?.gain.setTargetAtTime(0, now, 0.045);
+        this.screechGain.gain.setTargetAtTime(0, now, 0.03);
+      } else {
+        const curbBoost = curbRumble > 0.18 ? 1 + curbRumble * 0.28 : 1;
+        const lfoHz = 1.6 + spdFrac * 11.4;
+        const rumbleCut = 78 + spdFrac * 115 + (curbRumble > 0.18 ? curbRumble * 48 : 0);
+        const gritFreq = 380 + spdFrac * 620 + (curbRumble > 0.18 ? 140 : 0);
+        const rumbleVol = Math.min(0.46, (0.12 + 0.32 * Math.pow(spdFrac, 0.72)) * curbBoost);
+        const gritVol = Math.min(0.22, (0.04 + 0.14 * Math.pow(spdFrac, 0.85)) * curbBoost);
+
+        this.stoneLfo?.frequency.setTargetAtTime(lfoHz, now, 0.04);
+        this.stoneLfoFilterDepth?.gain.setTargetAtTime(18 + spdFrac * 34, now, 0.04);
+        this.stoneRumbleFilter?.frequency.setTargetAtTime(rumbleCut, now, 0.05);
+        this.stoneGritFilter?.frequency.setTargetAtTime(gritFreq, now, 0.05);
+        this.stoneRumbleGain?.gain.setTargetAtTime(rumbleVol, now, 0.05);
+        this.stoneGritGain?.gain.setTargetAtTime(gritVol, now, 0.05);
+
+        // Coarse stone scrape on drift/curb (instead of slick rubber screech)
+        const scrapeLvl = Math.max(0, slip - 0.30) * 0.22 + (curbRumble > 0.20 ? curbRumble * 0.09 : 0);
+        this.screechGain.gain.setTargetAtTime(scrapeLvl > 0.004 ? Math.min(0.24, scrapeLvl) : 0, now, 0.04);
+        this.screechFilter.frequency.setTargetAtTime(curbRumble > 0.20 ? 185 : 320, now, 0.05);
+      }
+
+      if (wallImpact > 0.28 && now - this.lastImpactAt > 0.28) {
+        this.lastImpactAt = now;
+        this.playImpact(wallImpact);
+      }
+      return;
+    }
+
+    if (this.stoneRumbleGain) this.stoneRumbleGain.gain.setTargetAtTime(0, now, 0.03);
+    if (this.stoneGritGain) this.stoneGritGain.gain.setTargetAtTime(0, now, 0.03);
     const rpmFrac = Math.max(0, Math.min(1.05, rpm / 7400));
 
-    const baseFreq = p.baseHz + rpmFrac * p.spanHz + (boost ? 18 : 0);
+    const boostPitch = p.isOldModel ? (boost ? 6 : 0) : (boost ? 18 : 0);
+    const baseFreq = p.baseHz + rpmFrac * p.spanHz + boostPitch;
     this.osc1.frequency.setTargetAtTime(baseFreq, now, 0.03);
     this.osc2.frequency.setTargetAtTime(baseFreq * p.ratio2, now, 0.03);
 
@@ -372,17 +606,37 @@ export class AudioEngine {
       this.osc3.frequency.setTargetAtTime(baseFreq * p.ratio3, now, 0.03);
     }
 
-    const cutoff = p.cutoffBase + rpmFrac * p.cutoffSpan + (throttle ? 340 : 0) + (boost ? 420 : 0);
+    const throttleCut = p.isOldModel ? (throttle ? 110 : 0) : (throttle ? 340 : 0);
+    const boostCut = p.isOldModel ? (boost ? 85 : 0) : (boost ? 420 : 0);
+    const cutoff = p.cutoffBase + rpmFrac * p.cutoffSpan + throttleCut + boostCut;
     this.engineFilter.frequency.setTargetAtTime(cutoff, now, 0.04);
     // Keep idle drone very subtle when off-throttle so stationary engine never sounds like a nonstop buzz
     const idleMul = rpmFrac > 0.24 ? 0.11 : 0.045;
     const targetGain = (throttle || boost ? 0.32 : idleMul) * p.volMul;
     this.engineGain.gain.setTargetAtTime(targetGain, now, 0.05);
 
-    // Tire screech + curb rumble (zeroed cleanly when not sliding or hitting curbs)
+    if (this.chuffLfo && this.chuffFilterDepth && this.chuffMixGain) {
+      if (p.isOldModel) {
+        const chuffHz = (p.chuffBaseHz ?? 3.1) + rpmFrac * (p.chuffSpanHz ?? 10.2) + (boost ? 1.8 : 0);
+        const filterDepth = (throttle || boost || rpmFrac > 0.22) ? (65 + rpmFrac * 135) : 35;
+        const mixLvl = (throttle || boost ? 0.14 : (rpmFrac > 0.24 ? 0.065 : 0.022)) * p.volMul;
+        this.chuffLfo.frequency.setTargetAtTime(chuffHz, now, 0.04);
+        this.chuffFilterDepth.gain.setTargetAtTime(filterDepth, now, 0.05);
+        this.chuffNoiseDepth?.gain.setTargetAtTime(0.42, now, 0.04);
+        this.chuffNoiseFilter?.frequency.setTargetAtTime(360 + rpmFrac * 240, now, 0.05);
+        this.chuffMixGain.gain.setTargetAtTime(mixLvl, now, 0.05);
+      } else {
+        this.chuffFilterDepth.gain.setTargetAtTime(0, now, 0.04);
+        this.chuffNoiseDepth?.gain.setTargetAtTime(0, now, 0.04);
+        this.chuffMixGain.gain.setTargetAtTime(0, now, 0.04);
+      }
+    }
+
+    // Tire screech + curb rumble (wood cars produce low timber rattle instead of slick tire shriek)
     const screechLevel = Math.max(0, slip - 0.28) * 0.28 + (curbRumble > 0.22 ? curbRumble * 0.07 : 0);
     this.screechGain.gain.setTargetAtTime(screechLevel > 0.004 ? Math.min(0.28, screechLevel) : 0, now, 0.04);
-    this.screechFilter.frequency.setTargetAtTime(curbRumble > 0.22 ? 220 : 1200, now, 0.05);
+    const screechFreq = p.isWoodCar ? (curbRumble > 0.22 ? 155 : 540) : (curbRumble > 0.22 ? 220 : 1200);
+    this.screechFilter.frequency.setTargetAtTime(screechFreq, now, 0.05);
 
     if (wallImpact > 0.28 && now - this.lastImpactAt > 0.28) {
       this.lastImpactAt = now;
@@ -390,33 +644,54 @@ export class AudioEngine {
     }
   }
 
+  playWallHit(strength) {
+    this.playImpact(strength);
+  }
+
   playImpact(strength) {
-    if (!this.started || !this.ctx || this.muted || !this.active) return;
+    if (!this.started || !this.ctx || this.muted || !this.active || this.profile?.silentDrive) return;
     const now = this.ctx.currentTime;
+    const isStone = Boolean(this.profile?.isStoneRoller);
+    const isWood = Boolean(this.profile?.isWoodCar);
     const osc = this.ctx.createOscillator();
     const g = this.ctx.createGain();
     osc.type = 'triangle';
-    osc.frequency.setValueAtTime(125, now);
-    osc.frequency.exponentialRampToValueAtTime(32, now + 0.19);
-    g.gain.setValueAtTime(Math.min(0.6, 0.22 + strength * 0.42), now);
-    g.gain.exponentialRampToValueAtTime(0.001, now + 0.23);
+    osc.frequency.setValueAtTime(isStone ? 96 : isWood ? 185 : 125, now);
+    osc.frequency.exponentialRampToValueAtTime(isStone ? 28 : isWood ? 52 : 32, now + (isStone ? 0.21 : isWood ? 0.14 : 0.19));
+    g.gain.setValueAtTime(Math.min(0.62, 0.22 + strength * 0.42), now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + (isStone ? 0.24 : isWood ? 0.17 : 0.23));
     osc.connect(g);
     g.connect(this.master);
     osc.start(now);
-    osc.stop(now + 0.25);
+    osc.stop(now + 0.26);
 
-    // Metallic crunch/scrape transient on heavier hits
+    if (isWood) {
+      // Secondary hollow wooden frame knock
+      const knock = this.ctx.createOscillator();
+      const kg = this.ctx.createGain();
+      knock.type = 'sine';
+      knock.frequency.setValueAtTime(265, now + 0.025);
+      knock.frequency.exponentialRampToValueAtTime(105, now + 0.11);
+      kg.gain.setValueAtTime(Math.min(0.32, 0.12 + strength * 0.22), now + 0.025);
+      kg.gain.exponentialRampToValueAtTime(0.001, now + 0.13);
+      knock.connect(kg);
+      kg.connect(this.master);
+      knock.start(now + 0.025);
+      knock.stop(now + 0.14);
+    }
+
+    // Timber splinter crackle on wood cars vs metallic crunch transient on metal cars
     if (strength > 0.25) {
-      const buf = this._getNoiseBuffer(0.16, (i, len) => Math.pow(1 - i / len, 1.5), 'imp');
+      const buf = this._getNoiseBuffer(isWood ? 0.12 : 0.16, (i, len) => Math.pow(1 - i / len, isWood ? 2.1 : 1.5), isWood ? 'wimp' : 'imp');
       const src = this.ctx.createBufferSource();
       src.buffer = buf;
       const bp = this.ctx.createBiquadFilter();
       bp.type = 'bandpass';
-      bp.frequency.setValueAtTime(950 + strength * 800, now);
-      bp.Q.setValueAtTime(1.4, now);
+      bp.frequency.setValueAtTime(isWood ? (520 + strength * 260) : (950 + strength * 800), now);
+      bp.Q.setValueAtTime(isWood ? 2.6 : 1.4, now);
       const ng = this.ctx.createGain();
-      ng.gain.setValueAtTime(Math.min(0.38, strength * 0.34), now);
-      ng.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+      ng.gain.setValueAtTime(Math.min(0.38, strength * (isWood ? 0.30 : 0.34)), now);
+      ng.gain.exponentialRampToValueAtTime(0.001, now + (isWood ? 0.12 : 0.16));
       src.connect(bp);
       bp.connect(ng);
       ng.connect(this.master);
@@ -425,6 +700,7 @@ export class AudioEngine {
   }
 
   playExhaustPop(intensity = 0.8) {
+    if (!this.started || !this.ctx || this.muted || !this.active || this.profile?.isOldModel || this.profile?.silentDrive || this.profile?.noEngine) return;
     if (!this.started || !this.ctx || this.muted || !this.active) return;
     const now = this.ctx.currentTime;
     // Subtle crisp exhaust overrun crackle (never low-frequency crash boom)

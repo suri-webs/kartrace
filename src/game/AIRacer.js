@@ -373,7 +373,7 @@ export class AIRacer {
       if (particles) {
         if (telem.wallImpact > 0.16) {
           const sparkCount = Math.min(12, Math.round(4 + telem.wallImpact * 8));
-          particles.emitSparks?.(this.physics.position, sparkCount, 9.0 + telem.wallImpact * 4, {
+          particles.emitCarImpactFx?.(this.physics.position, sparkCount, 9.0 + telem.wallImpact * 4, {
             upMin: 1.6,
             upMax: 5.5,
             yOffset: 0.35,
@@ -381,7 +381,7 @@ export class AIRacer {
             groundY: Math.max(0.03, this.physics.position.y + 0.03),
             baseVelX: this.physics.velocity.x * 0.25,
             baseVelZ: this.physics.velocity.z * 0.25
-          });
+          }, Boolean(this.car?.isWoodCar));
         }
         if (dmg >= 0.35 && Math.random() < (dmg >= 0.80 ? 0.50 : 0.24)) {
           const hoodPos = this.car.getHoodWorldPos ? this.car.getHoodWorldPos(this._hoodWorldPos) : this.physics.position;
@@ -398,7 +398,7 @@ export class AIRacer {
             baseVelX: -this.physics.velocity.x * 0.22,
             baseVelZ: -this.physics.velocity.z * 0.22
           });
-          if (dmg >= 0.80 && Math.random() < 0.42) {
+          if (dmg >= 0.80 && Math.random() < 0.42 && !this.car?.noExhaustFlame) {
             particles.emitFlames?.(hoodPos, 1, 1.1, {
               colorHex: Math.random() < 0.5 ? 0xff5a1f : 0xffa62b,
               scaleStart: 0.22,
@@ -916,7 +916,8 @@ export class AIRacer {
       flipRoll: this.physics.flipRoll,
       airHeight: this.physics.airHeight,
       braking,
-      continuousFlame
+      continuousFlame,
+      track: this.track
     });
     this._tag?.update({
       name: this.name,

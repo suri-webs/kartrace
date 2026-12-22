@@ -4,7 +4,7 @@ import { TRACK_CATALOG } from '../data/trackCatalog.js';
 import { CAR_CATALOG } from '../data/carCatalog.js';
 import { CHARACTER_IDS } from '../data/characterCatalog.js';
 import { getCachedTrackEntry } from './TrackLoader.js';
-import { createCarInstance } from './CarModel.js';
+import { createCarInstance, isCarModelLoaded } from './CarModel.js';
 import { getCachedCharacterData } from './RacerGirl.js';
 import { applyProceduralBodyPose } from './CharacterRig.js';
 
@@ -171,9 +171,10 @@ function renderCarThumb(renderer, envTex, carMeta, { transparentBg = false, live
     car.root.rotation.set(0, Math.PI * 0.24, 0);
     thumbScene.add(car.root);
 
+    const extraH = Math.max(0, (car.halfH || 0.56) - 0.58);
     const cam = new THREE.PerspectiveCamera(32, width / height, 0.1, 40);
-    cam.position.set(0.05, 1.05, 3.65);
-    cam.lookAt(0, 0.42, 0);
+    cam.position.set(0.05, 1.05 + extraH * 0.75, 3.65 + extraH * 1.5);
+    cam.lookAt(0, 0.42 + extraH * 0.55, 0);
 
     const url = renderToDataUrl(renderer, thumbScene, cam, width, height, transparentBg);
 
@@ -205,7 +206,9 @@ function renderDriverThumb(renderer, envTex, charId) {
   clone.traverse((o) => {
     if (/_\d_\d+$/.test(o.name || '')) return;
     const n = o.name || '';
-    if (charId === 'hinata_bikini') {
+    if (n.startsWith('syn_')) {
+      register(n.slice(4), o);
+    } else if (charId === 'hinata_bikini') {
       if (n.startsWith('hips_03')) register('hips', o);
       else if (n.startsWith('lower_04')) register('lowerSpine', o);
       else if (n.startsWith('middle_05')) register('spine', o);
@@ -259,38 +262,80 @@ function renderDriverThumb(renderer, envTex, charId) {
 
   const thumbScene = new THREE.Scene();
   thumbScene.environment = envTex || null;
-  thumbScene.background = makeSkyGradientTexture('#2d8ef7', '#5db6ff', '#bce3ff');
   setupStudioLights(thumbScene);
   thumbScene.add(clone);
 
   const cam = new THREE.PerspectiveCamera(28, 1, 0.1, 20);
-  cam.position.set(0, 1.38, 1.32);
-  cam.lookAt(0, 1.28, 0);
+  cam.position.set(0, 1.32, 1.34);
+  cam.lookAt(0, 1.24, 0);
 
-  const url = renderToDataUrl(renderer, thumbScene, cam, 128, 128, false);
+  const url = renderToDataUrl(renderer, thumbScene, cam, 192, 192, true);
   thumbScene.remove(clone);
   return url;
+}
+
+const THUMB_CACHE_PREFIX = 'kartrace_thumb_v3_';
+
+function readCachedThumb(kind, id) {
+  try {
+    return globalThis?.localStorage?.getItem?.(`${THUMB_CACHE_PREFIX}${kind}_${id}`) || null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedThumb(kind, id, dataUrl) {
+  if (!dataUrl || dataUrl.length > 110000) return;
+  try {
+    globalThis?.localStorage?.setItem?.(`${THUMB_CACHE_PREFIX}${kind}_${id}`, dataUrl);
+  } catch { }
 }
 
 /**
  * Generates crisp real-3D thumbnails from loaded game maps, cars & characters and injects them into the menu cards.
  */
 export function populateMenuThumbnails(renderer, envTex) {
-  if (!renderer || typeof document === 'undefined') return;
+  if (typeof document === 'undefined') return;
 
-  // 1. Track map preview thumbnails now use generated 3D cartoon artwork (/ui-map-*.jpg)
-
-  // 2. Vehicle preview thumbnails (skip cards that already have custom generated PNGs)
+  // 1. Vehicle preview thumbnails (instant localStorage cache hit -> GPU render only once model is loaded)
   for (const meta of CAR_CATALOG) {
     const imgEl = document.querySelector(`#car-select button[data-val="${meta.id}"] img`);
-    if (imgEl && !imgEl.dataset.rendered && !imgEl.getAttribute('src')) {
-      const url = renderCarThumb(renderer, envTex, meta, { transparentBg: true, width: 240, height: 136 });
+    if (!imgEl || imgEl.dataset.rendered) continue;
+    if (!imgEl.getAttribute('src') || imgEl.dataset.autoThumb === '1') {
+      const cached = readCachedThumb('car', meta.id);
+      if (cached) {
+        imgEl.src = cached;
+        imgEl.dataset.rendered = '1';
+        continue;
+      }
+      if (!renderer || !isCarModelLoaded(meta.id)) continue;
+      const url = renderCarThumb(renderer, envTex, meta, { transparentBg: true, width: 220, height: 124 });
       if (url) {
         imgEl.src = url;
         imgEl.dataset.rendered = '1';
+        writeCachedThumb('car', meta.id, url);
       }
     }
   }
 
-  // 3. Driver avatar portraits now use generated 3D cartoon PNGs (/ui-driver-*.png)
+  // 2. Driver avatar portraits for 3D drivers marked autoThumb (main row & Settings secret drivers)
+  for (const charId of CHARACTER_IDS) {
+    const imgEls = document.querySelectorAll(`#character-select button[data-val="${charId}"] img, #settings-driver-select button[data-val="${charId}"] img`);
+    if (!imgEls.length) continue;
+    let url = null;
+    for (const imgEl of imgEls) {
+      if (imgEl.dataset.rendered) continue;
+      if (!imgEl.getAttribute('src') || imgEl.dataset.autoThumb === '1') {
+        if (!url) url = readCachedThumb('char', charId);
+        if (!url && renderer && getCachedCharacterData(charId)?.scene) {
+          url = renderDriverThumb(renderer, envTex, charId);
+          if (url) writeCachedThumb('char', charId, url);
+        }
+        if (url) {
+          imgEl.src = url;
+          imgEl.dataset.rendered = '1';
+        }
+      }
+    }
+  }
 }

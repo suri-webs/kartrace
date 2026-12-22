@@ -210,10 +210,122 @@ function mergeGeometriesForBVH(entries, extraPreTransformedGeos = []) {
   merged.computeBoundingBox();
   merged.computeBoundingSphere();
 
-  const bvh = new MeshBVH(merged, { maxLeafTris: 24, indirect: true });
+  const bvh = new MeshBVH(merged, { maxLeafTris: 16, indirect: true });
   merged.boundsTree = bvh;
   const mesh = new THREE.Mesh(merged, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));
   return { mesh, surfaceTags };
+}
+
+function createArmcoBarrierTexture() {
+  if (typeof document === 'undefined') return null;
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 256;
+  const ctx = c.getContext('2d');
+  if (!ctx) return null;
+
+  // Corrugated galvanized W-beam steel Armco profile along vertical axis (V = 0..1)
+  const grad = ctx.createLinearGradient(0, 0, 0, 256);
+  grad.addColorStop(0.00, '#8d96a2');
+  grad.addColorStop(0.07, '#dde4ec');
+  grad.addColorStop(0.16, '#cfd7e0');
+  grad.addColorStop(0.25, '#828b98');
+  grad.addColorStop(0.35, '#e8eef5');
+  grad.addColorStop(0.47, '#c2cbd6');
+  grad.addColorStop(0.56, '#767f8c');
+  grad.addColorStop(0.67, '#e2e9f0');
+  grad.addColorStop(0.78, '#bcc5d0');
+  grad.addColorStop(0.88, '#7b8491');
+  grad.addColorStop(0.95, '#d5dde6');
+  grad.addColorStop(1.00, '#969faa');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 256, 256);
+
+  // Fine brushed galvanized horizontal metal grain
+  for (let y = 0; y < 256; y += 2) {
+    ctx.fillStyle = (y & 2) ? 'rgba(255,255,255,0.035)' : 'rgba(20,28,38,0.04)';
+    ctx.fillRect(0, y, 256, 1);
+  }
+
+  // Subtle vertical Armco section lap splice seam + galvanized hex bolts
+  ctx.fillStyle = 'rgba(30, 38, 48, 0.24)';
+  ctx.fillRect(126, 0, 3, 256);
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.22)';
+  ctx.fillRect(129, 0, 2, 256);
+  for (const by of [34, 96, 160, 222]) {
+    ctx.fillStyle = '#475260';
+    ctx.beginPath();
+    ctx.arc(122, by, 3.2, 0, Math.PI * 2);
+    ctx.arc(134, by, 3.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#eef4fa';
+    ctx.beginPath();
+    ctx.arc(121.2, by - 0.8, 1.3, 0, Math.PI * 2);
+    ctx.arc(133.2, by - 0.8, 1.3, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function createConcreteWallTexture() {
+  if (typeof document === 'undefined') return null;
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 256;
+  const ctx = c.getContext('2d');
+  if (!ctx) return null;
+
+  const grad = ctx.createLinearGradient(0, 0, 0, 256);
+  grad.addColorStop(0.0, '#d8dde3');
+  grad.addColorStop(0.12, '#cfd5dc');
+  grad.addColorStop(0.86, '#bcc3cc');
+  grad.addColorStop(1.0, '#9ea6b0');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 256, 256);
+
+  // Subtle concrete micro-grain
+  for (let i = 0; i < 1600; i++) {
+    const x = (Math.sin(i * 12.9898) * 0.5 + 0.5) * 256;
+    const y = (Math.cos(i * 78.233) * 0.5 + 0.5) * 256;
+    ctx.fillStyle = (i & 1) ? 'rgba(255,255,255,0.06)' : 'rgba(40,48,58,0.06)';
+    ctx.fillRect(x, y, 2, 2);
+  }
+
+  // Crisp precast concrete panel vertical expansion joint
+  ctx.fillStyle = 'rgba(45, 52, 62, 0.22)';
+  ctx.fillRect(126, 0, 3, 256);
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.16)';
+  ctx.fillRect(129, 0, 2, 256);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+let sharedSbarreTex = null;
+let sharedMuroTex = null;
+
+function getSharedWallTexture(kind, anisotropy = 4) {
+  if (kind === 'sbarre') {
+    if (!sharedSbarreTex) sharedSbarreTex = createArmcoBarrierTexture();
+    if (sharedSbarreTex) sharedSbarreTex.anisotropy = Math.max(sharedSbarreTex.anisotropy || 1, anisotropy);
+    return sharedSbarreTex;
+  }
+  if (kind === 'muro') {
+    if (!sharedMuroTex) sharedMuroTex = createConcreteWallTexture();
+    if (sharedMuroTex) sharedMuroTex.anisotropy = Math.max(sharedMuroTex.anisotropy || 1, anisotropy);
+    return sharedMuroTex;
+  }
+  return null;
 }
 
 function buildMergedVisualGroup(renderBuckets) {
@@ -224,6 +336,7 @@ function buildMergedVisualGroup(renderBuckets) {
 
   for (const bucket of renderBuckets.values()) {
     const { material, receiveShadow, decimateCellWorld, entries } = bucket;
+    const worldUvKind = material?._worldUvKind || null;
     let totalVerts = 0;
     let hasNormals = true;
     let hasUvs = true;
@@ -231,13 +344,13 @@ function buildMergedVisualGroup(renderBuckets) {
       const g = e.geometry;
       totalVerts += g.index ? g.index.count : g.attributes.position.count;
       if (!g.attributes.normal) hasNormals = false;
-      if (!g.attributes.uv) hasUvs = false;
+      if (!g.attributes.uv && !worldUvKind) hasUvs = false;
     }
     if (totalVerts === 0) continue;
 
     const posOut = new Float32Array(totalVerts * 3);
     const normOut = hasNormals ? new Float32Array(totalVerts * 3) : null;
-    const uvOut = hasUvs ? new Float32Array(totalVerts * 2) : null;
+    const uvOut = (hasUvs || worldUvKind) ? new Float32Array(totalVerts * 2) : null;
 
     let pOff = 0;
     let nOff = 0;
@@ -262,9 +375,22 @@ function buildMergedVisualGroup(renderBuckets) {
           normOut[nOff++] = nVec.y;
           normOut[nOff++] = nVec.z;
         }
-        if (uvOut && uvAttr) {
-          uvOut[uOff++] = uvAttr.getX(vi);
-          uvOut[uOff++] = uvAttr.getY(vi);
+        if (uvOut) {
+          if (worldUvKind === 'sbarre') {
+            const uCoord = -v.x * nVec.z + v.z * nVec.x;
+            uvOut[uOff++] = uCoord * 0.24;
+            uvOut[uOff++] = v.y * 0.92;
+          } else if (worldUvKind === 'muro') {
+            const uCoord = -v.x * nVec.z + v.z * nVec.x;
+            uvOut[uOff++] = uCoord * 0.16;
+            uvOut[uOff++] = v.y * 0.45;
+          } else if (uvAttr) {
+            uvOut[uOff++] = uvAttr.getX(vi);
+            uvOut[uOff++] = uvAttr.getY(vi);
+          } else {
+            uvOut[uOff++] = 0;
+            uvOut[uOff++] = 0;
+          }
         }
       };
 
@@ -404,6 +530,7 @@ export async function loadRaceTrack(scene, renderer, trackIdOrMeta = 'gp', onPro
 
       const matName = mat.name || '';
       const lowerName = matName.toLowerCase();
+      const objLower = (obj.name || '').toLowerCase();
 
       if (matchesAny(lowerName, meta.hideMatPatterns)) {
         obj.visible = false;
@@ -461,6 +588,31 @@ export async function loadRaceTrack(scene, renderer, trackIdOrMeta = 'gp', onPro
       } else if (lowerName.includes('light') || lowerName.includes('emissive')) {
         mat.emissiveIntensity = 1.4;
         if (mat.envMapIntensity !== undefined) mat.envMapIntensity = 0.1;
+      } else if (lowerName === 'sbarre' && !mat.map) {
+        if (!mat._wallStyledMat) {
+          const wallTex = getSharedWallTexture('sbarre', maxAniso);
+          mat._wallStyledMat = new THREE.MeshStandardMaterial({
+            map: wallTex,
+            color: 0xe6ecf2,
+            roughness: 0.36,
+            metalness: 0.40,
+            envMapIntensity: 0.85,
+            side: mat.side
+          });
+          mat._wallStyledMat._worldUvKind = 'sbarre';
+        }
+        renderMat = mat._wallStyledMat;
+      } else if (lowerName === 'muro' && !mat.map) {
+        if (!mat._wallStyledMat) {
+          const muroTex = getSharedWallTexture('muro', maxAniso);
+          mat._wallStyledMat = new THREE.MeshLambertMaterial({
+            map: muroTex,
+            color: 0xdce1e7,
+            side: mat.side
+          });
+          mat._wallStyledMat._worldUvKind = 'muro';
+        }
+        renderMat = mat._wallStyledMat;
       } else {
         // Fast MeshLambertMaterial across static track geometry avoids slow per-pixel PBR/IBL cubemaps!
         if (!mat._lambertCached) {
@@ -469,7 +621,9 @@ export async function loadRaceTrack(scene, renderer, trackIdOrMeta = 'gp', onPro
 
           const col = mat.color ? mat.color.clone() : new THREE.Color(0xffffff);
           if (lowerName.includes('asfalto')) col.setHex(0x2b2f36);
+          else if (lowerName === 'travetti') col.setHex(0x4b5563);
 
+          const isSignOverlay = lowerName === 'material.053';
           mat._lambertCached = new THREE.MeshLambertMaterial({
             map: mat.map || null,
             color: col,
@@ -477,16 +631,16 @@ export async function loadRaceTrack(scene, renderer, trackIdOrMeta = 'gp', onPro
             alphaTest: useAlphaCutout ? 0.35 : 0,
             opacity: mat.opacity > 0.02 ? mat.opacity : 1,
             side: useAlphaCutout ? THREE.DoubleSide : mat.side,
-            polygonOffset: lowerName.includes('linee') || lowerName.includes('decal'),
-            polygonOffsetFactor: -1,
-            polygonOffsetUnits: -1
+            polygonOffset: lowerName.includes('linee') || lowerName.includes('decal') || isSignOverlay,
+            polygonOffsetFactor: isSignOverlay ? -3 : -1,
+            polygonOffsetUnits: isSignOverlay ? -3 : -1
           });
         }
         renderMat = mat._lambertCached;
       }
 
       // Spatial bucket by (material + map bucketCellSize) for low draw calls + crisp frustum culling
-      const cellSize = meta.bucketCellSize ?? 85;
+      const cellSize = meta.bucketCellSize ?? 115;
       obj.geometry.computeBoundingSphere?.();
       const center = obj.geometry.boundingSphere ? obj.geometry.boundingSphere.center.clone() : new THREE.Vector3();
       center.applyMatrix4(obj.matrixWorld);
@@ -495,15 +649,28 @@ export async function loadRaceTrack(scene, renderer, trackIdOrMeta = 'gp', onPro
       const bucketKey = `${renderMat.uuid}_${cellX}_${cellZ}`;
       let bucket = renderBuckets.get(bucketKey);
       if (!bucket) {
+        const isWallRail = lowerName === 'sbarre';
+        const isConcreteWall = lowerName === 'muro';
+        const isPost = lowerName === 'travetti';
         const isDenseProp =
-          lowerName.includes('sbarre') ||
-          lowerName.includes('travetti') ||
           lowerName.includes('cerchione') ||
           lowerName.includes('tree');
+        const isFineSignOrDetail =
+          objLower.startsWith('text') ||
+          objLower.includes('sign') ||
+          objLower.includes('50002') ||
+          lowerName === 'material.053' ||
+          lowerName === 'material.054' ||
+          lowerName === 'material.039' ||
+          lowerName.includes('light') ||
+          lowerName.includes('window') ||
+          lowerName.includes('blinker') ||
+          lowerName.includes('logo') ||
+          lowerName.includes('banner');
         bucket = {
           material: renderMat,
-          receiveShadow: kind === 'road' || kind === 'curb' || kind === 'offtrack',
-          decimateCellWorld: isDenseProp ? 0.25 : 0,
+          receiveShadow: kind === 'road' || kind === 'curb' || kind === 'offtrack' || isWallRail || isConcreteWall,
+          decimateCellWorld: isFineSignOrDetail ? 0 : isWallRail ? 0.07 : isConcreteWall ? 0 : isPost ? 0.12 : isDenseProp ? 0.25 : (kind === 'visual' ? 0.28 : 0),
           entries: []
         };
         renderBuckets.set(bucketKey, bucket);

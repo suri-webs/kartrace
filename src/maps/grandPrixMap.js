@@ -1,5 +1,5 @@
 import { TRACK_CENTERLINE } from '../data/trackPath.js';
-import { createStandardMapConfig } from './mapBase.js';
+import { createStandardMapConfig, matchesAny } from './mapBase.js';
 
 export const GRAND_PRIX_MAP = createStandardMapConfig({
   id: 'gp',
@@ -23,6 +23,20 @@ export const GRAND_PRIX_MAP = createStandardMapConfig({
   curbPatterns: ['cordoli'],
   offtrackPatterns: ['material.005', 'material.006'],
   wallPatterns: ['muro', 'travetti', 'sbarre', 'cemento', 'pilastri', 'material.013', 'material.001', 'material.002', 'material.003', 'material.007'],
+  classifyObject(objName, matName) {
+    const o = (objName || '').toLowerCase();
+    const m = (matName || '').toLowerCase();
+    // Pit apron and flat concrete runoff pads share the 'Cemento' material with barrier walls; keep them drivable.
+    if (o.startsWith('road_cemento')) return 'road';
+    if ((o.startsWith('plane') && o.includes('cemento')) || o.startsWith('cube196_cemento')) {
+      return 'offtrack';
+    }
+    if (matchesAny(m, this.wallPatterns)) return 'wall';
+    if (matchesAny(m, this.curbPatterns)) return 'curb';
+    if (matchesAny(m, this.roadPatterns)) return 'road';
+    if (matchesAny(m, this.offtrackPatterns)) return 'offtrack';
+    return 'visual';
+  },
   environment: {
     skyColor: 0x87b8eb,
     fogNear: 200,

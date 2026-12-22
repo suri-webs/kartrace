@@ -524,6 +524,22 @@
                 <img class="car-thumb" src="/ui-car-abarth.png" alt="Abarth 595 Corsa" />
                 <span class="card-caption">Abarth 595 Corsa</span>
               </button>
+              <button data-val="flintstone" class="thumb-card car-card">
+                <span class="check-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5"
+                    stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="20 6 9 17 4 12" />
+                  </svg></span>
+                <img class="car-thumb" src="/ui-car-flintstone.png" alt="Flintstone Roller" />
+                <span class="card-caption">Flintstone Roller</span>
+              </button>
+              <button data-val="steam_car" class="thumb-card car-card">
+                <span class="check-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5"
+                    stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="20 6 9 17 4 12" />
+                  </svg></span>
+                <img class="car-thumb" src="/ui-car-steamer.png" alt="Stanley Steamer" />
+                <span class="card-caption">Stanley Steamer</span>
+              </button>
             </div>
             <button type="button" class="carousel-arrow" id="car-next" aria-label="Next Cars"><svg viewBox="0 0 24 24"
                 fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
@@ -549,6 +565,14 @@
             <button data-val="hinata_bikini" class="driver-pill">
               <img class="driver-thumb" src="/ui-driver-hinata.png" alt="Hinata" />
               <span class="driver-name">Hinata</span>
+              <span class="check-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5"
+                  stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="20 6 9 17 4 12" />
+                </svg></span>
+            </button>
+            <button data-val="asuka" class="driver-pill">
+              <img class="driver-thumb" src="/ui-driver-asuka.png" alt="Asuka" />
+              <span class="driver-name">Asuka</span>
               <span class="check-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5"
                   stroke-linecap="round" stroke-linejoin="round">
                   <polyline points="20 6 9 17 4 12" />
@@ -607,7 +631,8 @@
           <div class="split-row-head">
             <span class="split-p-tag" style="--pcol:#a6ff24">P1</span>
             <span class="split-p-label">PLAYER 1</span>
-            <button type="button" class="split-src-btn" data-slot="0" title="Click to switch controller or keyboard">AUTO</button>
+            <button type="button" class="split-src-btn" data-slot="0"
+              title="Click to switch controller or keyboard">AUTO</button>
           </div>
           <div class="split-pickers">
             <div class="split-picker">
@@ -627,7 +652,8 @@
           <div class="split-row-head">
             <span class="split-p-tag" style="--pcol:#38bdf8">P2</span>
             <span class="split-p-label">PLAYER 2</span>
-            <button type="button" class="split-src-btn" data-slot="1" title="Click to switch controller or keyboard">AUTO</button>
+            <button type="button" class="split-src-btn" data-slot="1"
+              title="Click to switch controller or keyboard">AUTO</button>
           </div>
           <div class="split-pickers">
             <div class="split-picker">
@@ -647,7 +673,8 @@
           <div class="split-row-head">
             <span class="split-p-tag" style="--pcol:#fb923c">P3</span>
             <span class="split-p-label">PLAYER 3</span>
-            <button type="button" class="split-src-btn" data-slot="2" title="Click to switch controller or keyboard">AUTO</button>
+            <button type="button" class="split-src-btn" data-slot="2"
+              title="Click to switch controller or keyboard">AUTO</button>
           </div>
           <div class="split-pickers">
             <div class="split-picker">
@@ -718,7 +745,8 @@
             <span id="mp-room-code" class="mp-room-code">----</span>
           </div>
           <div class="mp-room-actions">
-            <button id="mp-mic-btn" class="mp-mini-btn mp-mic-btn" type="button" title="Toggle Voice Mic">MIC OFF</button>
+            <button id="mp-mic-btn" class="mp-mini-btn mp-mic-btn" type="button" title="Toggle Voice Mic">MIC
+              OFF</button>
             <button id="mp-copy-btn" class="mp-mini-btn" type="button">COPY LINK</button>
             <button id="mp-leave-btn" class="mp-mini-btn mp-danger" type="button">LEAVE</button>
           </div>
@@ -817,6 +845,41 @@
           </div>
         </div>
 
+        <div class="settings-secret-driver-card">
+          <div class="settings-secret-driver-hdr">
+            <span class="lbl-ico"><svg viewBox="0 0 24 24" fill="currentColor">
+                <path
+                  d="M12 12a4.5 4.5 0 1 0-4.5-4.5A4.5 4.5 0 0 0 12 12zm0 2c-4.4 0-8 2.2-8 5v1h16v-1c0-2.8-3.6-5-8-5z" />
+              </svg></span> Secret Drivers
+          </div>
+          <div class="settings-secret-driver-row" id="settings-driver-select">
+            <button data-val="hinata_kimono" class="driver-pill is-locked" type="button">
+              <img class="driver-thumb" src="/ui-driver-kimono.png" alt="Locked Driver" />
+              <span class="driver-name">Locked</span>
+              <span class="lock-pill" aria-hidden="true"><svg viewBox="0 0 24 24" fill="currentColor">
+                  <path
+                    d="M17 9h-1V7a4 4 0 0 0-8 0v2H7a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-8a2 2 0 0 0-2-2zm-7-2a2 2 0 1 1 4 0v2h-4V7z" />
+                </svg></span>
+              <span class="check-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5"
+                  stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="20 6 9 17 4 12" />
+                </svg></span>
+            </button>
+            <button data-val="hooters_ingrid" class="driver-pill is-locked" type="button">
+              <img class="driver-thumb" src="/ui-driver-ingrid.png" alt="Locked Driver" />
+              <span class="driver-name">Locked</span>
+              <span class="lock-pill" aria-hidden="true"><svg viewBox="0 0 24 24" fill="currentColor">
+                  <path
+                    d="M17 9h-1V7a4 4 0 0 0-8 0v2H7a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-8a2 2 0 0 0-2-2zm-7-2a2 2 0 1 1 4 0v2h-4V7z" />
+                </svg></span>
+              <span class="check-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5"
+                  stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="20 6 9 17 4 12" />
+                </svg></span>
+            </button>
+          </div>
+        </div>
+
         <div class="controls-card">
           <div class="controls-card-title"><span class="lbl-ico"><svg viewBox="0 0 24 24" fill="currentColor">
                 <path
@@ -839,6 +902,35 @@
         <div class="settings-modal-footer">
           <button id="settings-audio-btn" class="settings-audio-btn" type="button">Sound Effects: ON</button>
           <button id="settings-done-btn" class="settings-done-btn" type="button">SAVE &amp; CLOSE</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Character Unlock Password Modal -->
+    <div id="char-unlock-modal" class="settings-modal-backdrop hidden">
+      <div class="settings-modal arcade-panel char-unlock-modal">
+        <div class="settings-modal-header">
+          <div class="settings-modal-title">
+            <span class="unlock-title-ico"><svg viewBox="0 0 24 24" fill="currentColor">
+                <path
+                  d="M17 9h-1V7a4 4 0 0 0-8 0v2H7a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-8a2 2 0 0 0-2-2zm-7-2a2 2 0 1 1 4 0v2h-4V7z" />
+              </svg></span>
+            <span>UNLOCK SECRET DRIVER</span>
+          </div>
+          <button id="char-unlock-close" class="settings-close-btn" type="button" aria-label="Close Unlock">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round">
+              <line x1="18" y1="6" x2="6" y2="18" />
+              <line x1="6" y1="6" x2="18" y2="18" />
+            </svg>
+          </button>
+        </div>
+        <p class="char-unlock-desc">This driver is locked. Enter the password to unlock and view on your screen.</p>
+        <input id="char-unlock-input" class="char-unlock-input" type="password" placeholder="Enter Password"
+          autocomplete="off" />
+        <div id="char-unlock-error" class="char-unlock-error hidden">Incorrect password. Try again.</div>
+        <div class="settings-modal-footer">
+          <button id="char-unlock-cancel" class="settings-audio-btn" type="button">CANCEL</button>
+          <button id="char-unlock-submit" class="settings-done-btn" type="button">UNLOCK DRIVER</button>
         </div>
       </div>
     </div>

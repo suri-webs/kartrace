@@ -677,10 +677,11 @@ export class CarPhysics {
       }
     } else if (!isFlipped && !isAirborne && this.gear >= 1) {
       const boostMul = boostOn && forwardSpeed > 2 ? (carPhys.boostMul ?? 1.28) : 1.0;
+      const maxKmhCapMs = carPhys.maxSpeedKmh > 0 ? carPhys.maxSpeedKmh / (3.6 * SPEED_DISPLAY_SCALE) : Infinity;
       if (throttle || (boostOn && !brakeInput)) {
         const maxGearSpd = GEAR_MAX_SPEEDS[this.gear] * speedScale;
-        const topLimit = (boostOn ? 61.0 : 53.6) * speedScale;
-        const speedRatio = THREE.MathUtils.clamp(forwardSpeed / Math.max(10, 53.6 * speedScale), 0, 1);
+        const topLimit = Math.min((boostOn ? 61.0 : 53.6) * speedScale, maxKmhCapMs * 0.996);
+        const speedRatio = THREE.MathUtils.clamp(forwardSpeed / Math.max(10, Math.min(53.6 * speedScale, maxKmhCapMs)), 0, 1);
         const pedalMul = boostOn ? 1.0 : this.throttleLevel * throttle;
         const clutchMul = this.shiftCutTimer > 0 ? 0.28 : 1.0;
         const accelPower =
@@ -1115,10 +1116,24 @@ export class CarPhysics {
       this.pendingEjection = null;
     }
 
+    const rawDisplayKmh = Math.round(speedMag * 3.6 * SPEED_DISPLAY_SCALE);
     const t = this._telem;
-    t.speedKmh = Math.round(speedMag * 3.6 * SPEED_DISPLAY_SCALE);
+    t.speedKmh = carPhys.maxSpeedKmh > 0 ? Math.min(carPhys.maxSpeedKmh, rawDisplayKmh) : rawDisplayKmh;
+    if (carPhys.maxSpeedKmh > 0) {
+      const maxCapMs = carPhys.maxSpeedKmh / (3.6 * SPEED_DISPLAY_SCALE);
+      if (speedMag > maxCapMs) {
+        const sScale = maxCapMs / speedMag;
+        this.velocity.x *= sScale;
+        this.velocity.z *= sScale;
+        newForward *= sScale;
+        t.speedMs = maxCapMs;
+      } else {
+        t.speedMs = speedMag;
+      }
+    } else {
+      t.speedMs = speedMag;
+    }
     t.signedSpeedMs = newForward;
-    t.speedMs = speedMag;
     t.gear = this.gear;
     t.rpm = this.rpm;
     t.surface = this.surface;
