@@ -20,6 +20,79 @@ let sharedFlameTex = null;
 let sharedCoreTex = null;
 let sharedNozzleGlowTex = null;
 let sharedBrakeGlowTex = null;
+let sharedHeadlightGlowTex = null;
+let sharedHeadlightBeamTex = null;
+
+function getSharedHeadlightGlowTexture() {
+  if (sharedHeadlightGlowTex) return sharedHeadlightGlowTex;
+  const c = document.createElement('canvas');
+  c.width = 64;
+  c.height = 64;
+  const ctx = c.getContext('2d');
+  const g = ctx.createRadialGradient(32, 32, 2, 32, 32, 30);
+  g.addColorStop(0.0, 'rgba(255, 254, 240, 1.0)');
+  g.addColorStop(0.28, 'rgba(225, 242, 255, 0.85)');
+  g.addColorStop(0.62, 'rgba(180, 218, 255, 0.25)');
+  g.addColorStop(1.0, 'rgba(150, 200, 255, 0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 64, 64);
+  sharedHeadlightGlowTex = new THREE.CanvasTexture(c);
+  sharedHeadlightGlowTex.colorSpace = THREE.SRGBColorSpace;
+  return sharedHeadlightGlowTex;
+}
+
+function getSharedHeadlightBeamTexture() {
+  if (sharedHeadlightBeamTex) return sharedHeadlightBeamTex;
+  const W = 256;
+  const H = 256;
+  const c = document.createElement('canvas');
+  c.width = W;
+  c.height = H;
+  const ctx = c.getContext('2d');
+  ctx.clearRect(0, 0, W, H);
+
+  // Soft, realistic feathered twin-headlight road pool (zero hard quad edges!)
+  const drawBeamPool = (cx, cy, rx, ry, alpha) => {
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale(1, ry / rx);
+    const g = ctx.createRadialGradient(0, 0, 2, 0, 0, rx);
+    g.addColorStop(0.0, `rgba(255, 250, 228, ${alpha})`);
+    g.addColorStop(0.28, `rgba(235, 242, 255, ${alpha * 0.58})`);
+    g.addColorStop(0.60, `rgba(185, 214, 255, ${alpha * 0.20})`);
+    g.addColorStop(1.0, 'rgba(150, 190, 255, 0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(0, 0, rx, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  };
+
+  // Left & right main low-beam feathered pools extending forward (y=256 is bumper, y=0 is far road)
+  drawBeamPool(W * 0.36, H * 0.56, 62, 108, 0.72);
+  drawBeamPool(W * 0.64, H * 0.56, 62, 108, 0.72);
+  // Blended warm center throw right ahead of the hood
+  drawBeamPool(W * 0.50, H * 0.72, 74, 68, 0.52);
+  // Subtle hot spots just in front of each headlight lens
+  drawBeamPool(W * 0.34, H * 0.84, 30, 32, 0.78);
+  drawBeamPool(W * 0.66, H * 0.84, 30, 32, 0.78);
+
+  // Smooth bottom/edge mask so nothing ever clips against the plane border
+  ctx.globalCompositeOperation = 'destination-in';
+  const mask = ctx.createRadialGradient(W * 0.5, H * 0.62, 14, W * 0.5, H * 0.56, W * 0.48);
+  mask.addColorStop(0.0, 'rgba(255, 255, 255, 1.0)');
+  mask.addColorStop(0.65, 'rgba(255, 255, 255, 0.85)');
+  mask.addColorStop(1.0, 'rgba(255, 255, 255, 0)');
+  ctx.fillStyle = mask;
+  ctx.fillRect(0, 0, W, H);
+  ctx.globalCompositeOperation = 'source-over';
+
+  sharedHeadlightBeamTex = new THREE.CanvasTexture(c);
+  sharedHeadlightBeamTex.colorSpace = THREE.SRGBColorSpace;
+  sharedHeadlightBeamTex.minFilter = THREE.LinearMipmapLinearFilter;
+  sharedHeadlightBeamTex.magFilter = THREE.LinearFilter;
+  return sharedHeadlightBeamTex;
+}
 let sharedUnitPanelGeo = null;
 const sharedPanelMatCache = new Map();
 let sharedIceMat = null;
@@ -85,78 +158,174 @@ function getSharedBrakeGlowTexture() {
 
 function getSharedFlameTexture() {
   if (sharedFlameTex) return sharedFlameTex;
+  const W = 256;
+  const H = 512;
   const c = document.createElement('canvas');
-  c.width = 128;
-  c.height = 256;
+  c.width = W;
+  c.height = H;
   const ctx = c.getContext('2d');
-  ctx.clearRect(0, 0, 128, 256);
+  ctx.clearRect(0, 0, W, H);
 
-  // Soft outer turbulent orange-amber plume (base at top y=12, tip fades smoothly to y=248)
-  const drawLobe = (cx, cy, rx, ry, innerCol, outerCol) => {
-    ctx.save();
-    ctx.translate(cx, cy);
-    ctx.scale(rx / 64, ry / 128);
-    const g = ctx.createRadialGradient(0, 0, 2, 0, 0, 128);
-    g.addColorStop(0, innerCol);
-    g.addColorStop(0.45, outerCol);
-    g.addColorStop(1, 'rgba(255,40,0,0)');
-    ctx.fillStyle = g;
+  // Crisp outer roaring flame silhouette (sharp tapered tongues, no muddy radial blur)
+  const outerPath = new Path2D();
+  outerPath.moveTo(W * 0.50, 12);
+  outerPath.bezierCurveTo(W * 0.78, 48, W * 0.86, 138, W * 0.74, 248);
+  outerPath.quadraticCurveTo(W * 0.67, 326, W * 0.57, 412);
+  outerPath.quadraticCurveTo(W * 0.53, 466, W * 0.50, 496);
+  outerPath.quadraticCurveTo(W * 0.46, 456, W * 0.42, 404);
+  outerPath.quadraticCurveTo(W * 0.32, 320, W * 0.26, 242);
+  outerPath.bezierCurveTo(W * 0.14, 138, W * 0.22, 48, W * 0.50, 12);
+  outerPath.closePath();
+
+  const outerGrad = ctx.createLinearGradient(0, 14, 0, 496);
+  outerGrad.addColorStop(0.0, 'rgba(130, 215, 255, 0.98)');
+  outerGrad.addColorStop(0.08, 'rgba(255, 242, 170, 0.98)');
+  outerGrad.addColorStop(0.28, 'rgba(255, 160, 28, 0.96)');
+  outerGrad.addColorStop(0.60, 'rgba(255, 78, 12, 0.88)');
+  outerGrad.addColorStop(0.86, 'rgba(215, 32, 4, 0.55)');
+  outerGrad.addColorStop(1.0, 'rgba(180, 18, 0, 0)');
+  ctx.fillStyle = outerGrad;
+  ctx.fill(outerPath);
+
+  // Side flame flicks for crisp realistic jet breakup
+  const drawTongue = (x0, y0, cx, cy, x1, y1, width, alpha) => {
     ctx.beginPath();
-    ctx.arc(0, 0, 128, 0, Math.PI * 2);
+    ctx.moveTo(x0 - width, y0);
+    ctx.quadraticCurveTo(cx, cy, x1, y1);
+    ctx.quadraticCurveTo(cx + width * 0.45, cy, x0 + width, y0);
+    ctx.closePath();
+    const g = ctx.createLinearGradient(0, y0, 0, y1);
+    g.addColorStop(0, `rgba(255, 185, 50, ${alpha})`);
+    g.addColorStop(0.55, `rgba(255, 76, 10, ${alpha * 0.82})`);
+    g.addColorStop(1, 'rgba(200, 24, 0, 0)');
+    ctx.fillStyle = g;
     ctx.fill();
-    ctx.restore();
   };
+  drawTongue(W * 0.36, 150, W * 0.19, 255, W * 0.30, 385, 20, 0.78);
+  drawTongue(W * 0.64, 156, W * 0.81, 260, W * 0.70, 396, 19, 0.78);
 
-  drawLobe(64, 108, 42, 118, 'rgba(255, 195, 70, 0.92)', 'rgba(255, 75, 0, 0.55)');
-  drawLobe(56, 138, 30, 96, 'rgba(255, 150, 35, 0.78)', 'rgba(255, 50, 0, 0.42)');
-  drawLobe(73, 146, 26, 92, 'rgba(255, 130, 25, 0.72)', 'rgba(235, 40, 0, 0.35)');
-  drawLobe(64, 62, 34, 52, 'rgba(255, 245, 190, 0.95)', 'rgba(255, 130, 20, 0.65)');
-  // Feathered blue-violet combustion collar right at tailpipe exit
-  drawLobe(64, 24, 32, 22, 'rgba(210, 245, 255, 0.92)', 'rgba(85, 175, 255, 0.48)');
+  // Crisp bright golden-white inner combustion cone
+  const innerPath = new Path2D();
+  innerPath.moveTo(W * 0.50, 20);
+  innerPath.bezierCurveTo(W * 0.68, 66, W * 0.70, 154, W * 0.61, 256);
+  innerPath.quadraticCurveTo(W * 0.54, 336, W * 0.50, 396);
+  innerPath.quadraticCurveTo(W * 0.46, 336, W * 0.39, 256);
+  innerPath.bezierCurveTo(W * 0.30, 154, W * 0.32, 66, W * 0.50, 20);
+  innerPath.closePath();
+
+  const innerGrad = ctx.createLinearGradient(0, 20, 0, 396);
+  innerGrad.addColorStop(0.0, 'rgba(235, 250, 255, 1.0)');
+  innerGrad.addColorStop(0.14, 'rgba(255, 255, 220, 1.0)');
+  innerGrad.addColorStop(0.45, 'rgba(255, 212, 82, 0.96)');
+  innerGrad.addColorStop(0.82, 'rgba(255, 118, 22, 0.68)');
+  innerGrad.addColorStop(1.0, 'rgba(255, 60, 0, 0)');
+  ctx.fillStyle = innerGrad;
+  ctx.fill(innerPath);
+
+  // Crisp sharp Mach shock diamonds along jet spine
+  const drawDiamond = (cx, cy, dw, dh, colTop, colBot) => {
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - dh);
+    ctx.lineTo(cx + dw, cy);
+    ctx.lineTo(cx, cy + dh);
+    ctx.lineTo(cx - dw, cy);
+    ctx.closePath();
+    const g = ctx.createLinearGradient(0, cy - dh, 0, cy + dh);
+    g.addColorStop(0, colTop);
+    g.addColorStop(1, colBot);
+    ctx.fillStyle = g;
+    ctx.fill();
+  };
+  drawDiamond(W * 0.50, 118, 26, 46, 'rgba(255, 255, 255, 0.98)', 'rgba(255, 232, 145, 0.85)');
+  drawDiamond(W * 0.50, 218, 20, 38, 'rgba(255, 250, 220, 0.92)', 'rgba(255, 175, 60, 0.72)');
+  drawDiamond(W * 0.50, 308, 13, 28, 'rgba(255, 230, 150, 0.78)', 'rgba(255, 120, 20, 0.35)');
+
+  // Sharp oxygen-rich electric blue collar right at silencer exit
+  const collar = ctx.createLinearGradient(0, 10, 0, 74);
+  collar.addColorStop(0.0, 'rgba(215, 245, 255, 0.98)');
+  collar.addColorStop(0.45, 'rgba(85, 185, 255, 0.88)');
+  collar.addColorStop(1.0, 'rgba(55, 125, 255, 0)');
+  ctx.fillStyle = collar;
+  ctx.beginPath();
+  ctx.moveTo(W * 0.50, 8);
+  ctx.quadraticCurveTo(W * 0.74, 24, W * 0.64, 72);
+  ctx.lineTo(W * 0.36, 72);
+  ctx.quadraticCurveTo(W * 0.26, 24, W * 0.50, 8);
+  ctx.closePath();
+  ctx.fill();
 
   sharedFlameTex = new THREE.CanvasTexture(c);
   sharedFlameTex.colorSpace = THREE.SRGBColorSpace;
+  sharedFlameTex.minFilter = THREE.LinearMipmapLinearFilter;
+  sharedFlameTex.magFilter = THREE.LinearFilter;
+  sharedFlameTex.anisotropy = 4;
   return sharedFlameTex;
 }
 
 function getSharedCoreTexture() {
   if (sharedCoreTex) return sharedCoreTex;
+  const W = 192;
+  const H = 384;
   const c = document.createElement('canvas');
-  c.width = 96;
-  c.height = 192;
+  c.width = W;
+  c.height = H;
   const ctx = c.getContext('2d');
-  ctx.clearRect(0, 0, 96, 192);
-  ctx.save();
-  ctx.translate(48, 72);
-  ctx.scale(0.62, 1.35);
-  const g = ctx.createRadialGradient(0, 0, 2, 0, 0, 62);
-  g.addColorStop(0, 'rgba(255, 255, 255, 1.0)');
-  g.addColorStop(0.32, 'rgba(215, 245, 255, 0.92)');
-  g.addColorStop(0.68, 'rgba(110, 195, 255, 0.55)');
-  g.addColorStop(1, 'rgba(70, 130, 255, 0)');
-  ctx.fillStyle = g;
+  ctx.clearRect(0, 0, W, H);
+
+  // Sharp supersonic inner jet needle
   ctx.beginPath();
-  ctx.arc(0, 0, 62, 0, Math.PI * 2);
+  ctx.moveTo(W * 0.50, 14);
+  ctx.quadraticCurveTo(W * 0.72, 68, W * 0.60, 170);
+  ctx.lineTo(W * 0.50, 326);
+  ctx.lineTo(W * 0.40, 170);
+  ctx.quadraticCurveTo(W * 0.28, 68, W * 0.50, 14);
+  ctx.closePath();
+  const spineGrad = ctx.createLinearGradient(0, 14, 0, 326);
+  spineGrad.addColorStop(0.0, 'rgba(255, 255, 255, 1.0)');
+  spineGrad.addColorStop(0.35, 'rgba(220, 245, 255, 0.96)');
+  spineGrad.addColorStop(0.75, 'rgba(130, 210, 255, 0.68)');
+  spineGrad.addColorStop(1.0, 'rgba(70, 150, 255, 0)');
+  ctx.fillStyle = spineGrad;
   ctx.fill();
-  ctx.restore();
+
+  // Crisp Mach diamond highlights
+  const diamonds = [
+    [92, 26, 44, 1.0],
+    [182, 19, 34, 0.92],
+    [258, 12, 24, 0.76]
+  ];
+  for (const [cy, dw, dh, a] of diamonds) {
+    ctx.beginPath();
+    ctx.moveTo(W * 0.50, cy - dh);
+    ctx.lineTo(W * 0.50 + dw, cy);
+    ctx.lineTo(W * 0.50, cy + dh);
+    ctx.lineTo(W * 0.50 - dw, cy);
+    ctx.closePath();
+    ctx.fillStyle = `rgba(255, 255, 255, ${a})`;
+    ctx.fill();
+  }
+
   sharedCoreTex = new THREE.CanvasTexture(c);
   sharedCoreTex.colorSpace = THREE.SRGBColorSpace;
+  sharedCoreTex.minFilter = THREE.LinearMipmapLinearFilter;
+  sharedCoreTex.magFilter = THREE.LinearFilter;
+  sharedCoreTex.anisotropy = 4;
   return sharedCoreTex;
 }
 
 function getSharedNozzleGlowTexture() {
   if (sharedNozzleGlowTex) return sharedNozzleGlowTex;
   const c = document.createElement('canvas');
-  c.width = 64;
-  c.height = 64;
+  c.width = 96;
+  c.height = 96;
   const ctx = c.getContext('2d');
-  const g = ctx.createRadialGradient(32, 32, 2, 32, 32, 32);
-  g.addColorStop(0, 'rgba(255, 248, 220, 0.98)');
-  g.addColorStop(0.35, 'rgba(255, 155, 45, 0.72)');
-  g.addColorStop(0.7, 'rgba(255, 70, 0, 0.25)');
-  g.addColorStop(1, 'rgba(255, 40, 0, 0)');
+  const g = ctx.createRadialGradient(48, 48, 4, 48, 48, 46);
+  g.addColorStop(0, 'rgba(255, 255, 240, 1.0)');
+  g.addColorStop(0.28, 'rgba(195, 232, 255, 0.82)');
+  g.addColorStop(0.58, 'rgba(255, 145, 35, 0.34)');
+  g.addColorStop(1, 'rgba(255, 50, 0, 0)');
   ctx.fillStyle = g;
-  ctx.fillRect(0, 0, 64, 64);
+  ctx.fillRect(0, 0, 96, 96);
   sharedNozzleGlowTex = new THREE.CanvasTexture(c);
   sharedNozzleGlowTex.colorSpace = THREE.SRGBColorSpace;
   return sharedNozzleGlowTex;
@@ -295,186 +464,186 @@ export async function preloadCarModel(carIdOrMeta = 'cartoon_sports', onProgress
       );
     });
 
-  // Restore KHR_materials_pbrSpecularGlossiness colors dropped by Three.js GLTFLoader (e.g. Cartoon GT)
-  const jsonMats = gltf.parser?.json?.materials;
-  if (Array.isArray(jsonMats)) {
-    const specGlossByName = new Map();
-    for (const jm of jsonMats) {
-      const sg = jm?.extensions?.KHR_materials_pbrSpecularGlossiness;
-      if (sg && jm.name) specGlossByName.set(jm.name, sg);
-    }
-    if (specGlossByName.size > 0) {
-      const texTasks = [];
-      const texCache = new Map();
-      const loadSgTex = (texIdx) => {
-        if (!texCache.has(texIdx)) {
-          texCache.set(
-            texIdx,
-            gltf.parser.getDependency('texture', texIdx).then((tex) => {
-              if (tex) tex.colorSpace = THREE.SRGBColorSpace;
-              return tex;
-            })
-          );
-        }
-        return texCache.get(texIdx);
-      };
-      gltf.scene.traverse((obj) => {
-        if (!obj.isMesh || !obj.material) return;
-        const m = obj.material;
-        const sg = specGlossByName.get(m.name);
-        if (!sg) return;
-        if (sg.diffuseTexture && typeof sg.diffuseTexture.index === 'number' && !m.map) {
-          texTasks.push(
-            loadSgTex(sg.diffuseTexture.index).then((tex) => {
-              if (tex) {
-                m.map = tex;
-                m.needsUpdate = true;
-              }
-            })
-          );
-        }
-        if (Array.isArray(sg.diffuseFactor)) {
-          const [r, g, b, a] = sg.diffuseFactor;
-          m.color.setRGB(r, g, b);
-          if (a !== undefined && a < 0.99) {
-            m.transparent = true;
-            m.opacity = a;
-            m.depthWrite = false;
-          }
-        }
-        if (typeof sg.glossinessFactor === 'number') {
-          m.roughness = THREE.MathUtils.clamp(1 - sg.glossinessFactor, 0.12, 0.95);
-          m.metalness = sg.glossinessFactor > 0.5 ? 0.18 : 0.05;
-        }
-        m.needsUpdate = true;
-      });
-      if (texTasks.length) await Promise.all(texTasks);
-    }
-  }
-
-  // Downscale oversized 2K/4K textures (eliminates GPU VRAM stutter) & set anisotropy for crisp angles
-  const hasDomCanvas = typeof document !== 'undefined' && typeof document.createElement === 'function';
-  const resizedTexCache = new Map();
-  const shrinkCarTexture = (tex, maxDim) => {
-    if (!tex || !tex.image || !hasDomCanvas) return tex;
-    const w = tex.image.width || 0;
-    const h = tex.image.height || 0;
-    if (w <= maxDim && h <= maxDim) {
-      tex.anisotropy = carTextureAnisotropy;
-      tex.needsUpdate = true;
-      return tex;
-    }
-    const cacheKey = `${tex.uuid}_${maxDim}`;
-    if (resizedTexCache.has(cacheKey)) return resizedTexCache.get(cacheKey);
-    try {
-      const scale = maxDim / Math.max(w, h);
-      const nw = Math.max(16, Math.round(w * scale));
-      const nh = Math.max(16, Math.round(h * scale));
-      const c = document.createElement('canvas');
-      c.width = nw;
-      c.height = nh;
-      const ctx = c.getContext('2d');
-      if (!ctx) return tex;
-      ctx.drawImage(tex.image, 0, 0, nw, nh);
-      const out = new THREE.CanvasTexture(c);
-      out.colorSpace = tex.colorSpace;
-      out.wrapS = tex.wrapS;
-      out.wrapT = tex.wrapT;
-      out.flipY = tex.flipY;
-      out.anisotropy = carTextureAnisotropy;
-      out.needsUpdate = true;
-      resizedTexCache.set(cacheKey, out);
-      tex.dispose();
-      return out;
-    } catch {
-      return tex;
-    }
-  };
-
-  gltf.scene.traverse((obj) => {
-    if (!obj.isMesh || !obj.material) return;
-    const m = obj.material;
-    if (m.map) m.map = shrinkCarTexture(m.map, 1024);
-    if (m.emissiveMap) m.emissiveMap = shrinkCarTexture(m.emissiveMap, 1024);
-    for (const pbrKey of ['roughnessMap', 'metalnessMap', 'normalMap', 'aoMap']) {
-      if (m[pbrKey]) m[pbrKey] = shrinkCarTexture(m[pbrKey], 512);
-    }
-    m.needsUpdate = true;
-  });
-
-  // Compute raw scale so we can decimate ultra-dense meshes cleanly ONCE at load time
-  const prevSceneRotY = gltf.scene.rotation.y;
-  if (meta.modelRotY) gltf.scene.rotation.y = meta.modelRotY;
-  gltf.scene.updateMatrixWorld(true);
-  const rawBox = computeVisibleBox(gltf.scene, meta.hideAlwaysMats);
-  const rawSize = new THREE.Vector3();
-  rawBox.getSize(rawSize);
-  const rawLength = rawSize.z;
-  const normScale = meta.targetLength / (rawLength || 1);
-  if (meta.modelRotY) {
-    gltf.scene.rotation.y = prevSceneRotY;
-    gltf.scene.updateMatrixWorld(true);
-  }
-
-  if (meta.decimateCell > 0) {
-    const rawCell = meta.decimateCell / normScale;
-    const worldScale = new THREE.Vector3();
-    if (meta.smoothDecimate) {
-      // Merge multi-chunk Sketchfab sculpts (e.g. Moonlace Carriage) before watertight decimation so zero seam cracks appear
-      const mergeMeshes = [];
-      let hostMesh = null;
-      gltf.scene.traverse((obj) => {
-        if (!obj.isMesh || !obj.geometry?.attributes?.position) return;
-        mergeMeshes.push(obj);
-        if (!hostMesh) hostMesh = obj;
-      });
-      if (hostMesh && mergeMeshes.length > 0) {
-        const invHost = new THREE.Matrix4().copy(hostMesh.matrixWorld).invert();
-        const baked = mergeMeshes.map((m) => {
-          const g = m.geometry.clone();
-          if (m !== hostMesh) {
-            const rel = new THREE.Matrix4().multiplyMatrices(invHost, m.matrixWorld);
-            g.applyMatrix4(rel);
-          }
-          return g;
-        });
-        const merged = mergeIndexedGeometries(baked);
-        for (const g of baked) {
-          if (g !== merged) g.dispose?.();
-        }
-        if (merged) {
-          hostMesh.matrixWorld.decompose(new THREE.Vector3(), new THREE.Quaternion(), worldScale);
-          const nodeScale = Math.max(Math.abs(worldScale.x), Math.abs(worldScale.y), Math.abs(worldScale.z)) || 1;
-          hostMesh.geometry.dispose?.();
-          hostMesh.geometry = decimateGeometry(merged, rawCell / nodeScale, { smoothSculpt: true });
-          for (let i = 1; i < mergeMeshes.length; i++) {
-            const extra = mergeMeshes[i];
-            extra.geometry?.dispose?.();
-            extra.removeFromParent();
-          }
-        }
+    // Restore KHR_materials_pbrSpecularGlossiness colors dropped by Three.js GLTFLoader (e.g. Cartoon GT)
+    const jsonMats = gltf.parser?.json?.materials;
+    if (Array.isArray(jsonMats)) {
+      const specGlossByName = new Map();
+      for (const jm of jsonMats) {
+        const sg = jm?.extensions?.KHR_materials_pbrSpecularGlossiness;
+        if (sg && jm.name) specGlossByName.set(jm.name, sg);
       }
-    } else {
-      const exhaustKey = meta.exhaustNode ? meta.exhaustNode.toLowerCase() : '';
-      gltf.scene.traverse((obj) => {
-        if (!obj.isMesh || !obj.geometry) return;
-        const cleanN = (obj.name || '').toLowerCase();
-        const matN = (obj.material?.name || '').toLowerCase();
-        if (exhaustKey && (cleanN.includes(exhaustKey) || matN.includes(exhaustKey))) return;
-        const triCount = obj.geometry.index
-          ? obj.geometry.index.count / 3
-          : obj.geometry.attributes.position.count / 3;
-        if (triCount > 5000) {
-          obj.matrixWorld.decompose(new THREE.Vector3(), new THREE.Quaternion(), worldScale);
-          const nodeScale = Math.max(Math.abs(worldScale.x), Math.abs(worldScale.y), Math.abs(worldScale.z)) || 1;
-          obj.geometry = decimateGeometry(obj.geometry, rawCell / nodeScale, { smoothSculpt: false });
-        }
-      });
+      if (specGlossByName.size > 0) {
+        const texTasks = [];
+        const texCache = new Map();
+        const loadSgTex = (texIdx) => {
+          if (!texCache.has(texIdx)) {
+            texCache.set(
+              texIdx,
+              gltf.parser.getDependency('texture', texIdx).then((tex) => {
+                if (tex) tex.colorSpace = THREE.SRGBColorSpace;
+                return tex;
+              })
+            );
+          }
+          return texCache.get(texIdx);
+        };
+        gltf.scene.traverse((obj) => {
+          if (!obj.isMesh || !obj.material) return;
+          const m = obj.material;
+          const sg = specGlossByName.get(m.name);
+          if (!sg) return;
+          if (sg.diffuseTexture && typeof sg.diffuseTexture.index === 'number' && !m.map) {
+            texTasks.push(
+              loadSgTex(sg.diffuseTexture.index).then((tex) => {
+                if (tex) {
+                  m.map = tex;
+                  m.needsUpdate = true;
+                }
+              })
+            );
+          }
+          if (Array.isArray(sg.diffuseFactor)) {
+            const [r, g, b, a] = sg.diffuseFactor;
+            m.color.setRGB(r, g, b);
+            if (a !== undefined && a < 0.99) {
+              m.transparent = true;
+              m.opacity = a;
+              m.depthWrite = false;
+            }
+          }
+          if (typeof sg.glossinessFactor === 'number') {
+            m.roughness = THREE.MathUtils.clamp(1 - sg.glossinessFactor, 0.12, 0.95);
+            m.metalness = sg.glossinessFactor > 0.5 ? 0.18 : 0.05;
+          }
+          m.needsUpdate = true;
+        });
+        if (texTasks.length) await Promise.all(texTasks);
+      }
     }
-  }
 
-  cachedCars.set(meta.id, gltf);
-  return gltf;
+    // Downscale oversized 2K/4K textures (eliminates GPU VRAM stutter) & set anisotropy for crisp angles
+    const hasDomCanvas = typeof document !== 'undefined' && typeof document.createElement === 'function';
+    const resizedTexCache = new Map();
+    const shrinkCarTexture = (tex, maxDim) => {
+      if (!tex || !tex.image || !hasDomCanvas) return tex;
+      const w = tex.image.width || 0;
+      const h = tex.image.height || 0;
+      if (w <= maxDim && h <= maxDim) {
+        tex.anisotropy = carTextureAnisotropy;
+        tex.needsUpdate = true;
+        return tex;
+      }
+      const cacheKey = `${tex.uuid}_${maxDim}`;
+      if (resizedTexCache.has(cacheKey)) return resizedTexCache.get(cacheKey);
+      try {
+        const scale = maxDim / Math.max(w, h);
+        const nw = Math.max(16, Math.round(w * scale));
+        const nh = Math.max(16, Math.round(h * scale));
+        const c = document.createElement('canvas');
+        c.width = nw;
+        c.height = nh;
+        const ctx = c.getContext('2d');
+        if (!ctx) return tex;
+        ctx.drawImage(tex.image, 0, 0, nw, nh);
+        const out = new THREE.CanvasTexture(c);
+        out.colorSpace = tex.colorSpace;
+        out.wrapS = tex.wrapS;
+        out.wrapT = tex.wrapT;
+        out.flipY = tex.flipY;
+        out.anisotropy = carTextureAnisotropy;
+        out.needsUpdate = true;
+        resizedTexCache.set(cacheKey, out);
+        tex.dispose();
+        return out;
+      } catch {
+        return tex;
+      }
+    };
+
+    gltf.scene.traverse((obj) => {
+      if (!obj.isMesh || !obj.material) return;
+      const m = obj.material;
+      if (m.map) m.map = shrinkCarTexture(m.map, 1024);
+      if (m.emissiveMap) m.emissiveMap = shrinkCarTexture(m.emissiveMap, 1024);
+      for (const pbrKey of ['roughnessMap', 'metalnessMap', 'normalMap', 'aoMap']) {
+        if (m[pbrKey]) m[pbrKey] = shrinkCarTexture(m[pbrKey], 512);
+      }
+      m.needsUpdate = true;
+    });
+
+    // Compute raw scale so we can decimate ultra-dense meshes cleanly ONCE at load time
+    const prevSceneRotY = gltf.scene.rotation.y;
+    if (meta.modelRotY) gltf.scene.rotation.y = meta.modelRotY;
+    gltf.scene.updateMatrixWorld(true);
+    const rawBox = computeVisibleBox(gltf.scene, meta.hideAlwaysMats);
+    const rawSize = new THREE.Vector3();
+    rawBox.getSize(rawSize);
+    const rawLength = rawSize.z;
+    const normScale = meta.targetLength / (rawLength || 1);
+    if (meta.modelRotY) {
+      gltf.scene.rotation.y = prevSceneRotY;
+      gltf.scene.updateMatrixWorld(true);
+    }
+
+    if (meta.decimateCell > 0) {
+      const rawCell = meta.decimateCell / normScale;
+      const worldScale = new THREE.Vector3();
+      if (meta.smoothDecimate) {
+        // Merge multi-chunk Sketchfab sculpts (e.g. Moonlace Carriage) before watertight decimation so zero seam cracks appear
+        const mergeMeshes = [];
+        let hostMesh = null;
+        gltf.scene.traverse((obj) => {
+          if (!obj.isMesh || !obj.geometry?.attributes?.position) return;
+          mergeMeshes.push(obj);
+          if (!hostMesh) hostMesh = obj;
+        });
+        if (hostMesh && mergeMeshes.length > 0) {
+          const invHost = new THREE.Matrix4().copy(hostMesh.matrixWorld).invert();
+          const baked = mergeMeshes.map((m) => {
+            const g = m.geometry.clone();
+            if (m !== hostMesh) {
+              const rel = new THREE.Matrix4().multiplyMatrices(invHost, m.matrixWorld);
+              g.applyMatrix4(rel);
+            }
+            return g;
+          });
+          const merged = mergeIndexedGeometries(baked);
+          for (const g of baked) {
+            if (g !== merged) g.dispose?.();
+          }
+          if (merged) {
+            hostMesh.matrixWorld.decompose(new THREE.Vector3(), new THREE.Quaternion(), worldScale);
+            const nodeScale = Math.max(Math.abs(worldScale.x), Math.abs(worldScale.y), Math.abs(worldScale.z)) || 1;
+            hostMesh.geometry.dispose?.();
+            hostMesh.geometry = decimateGeometry(merged, rawCell / nodeScale, { smoothSculpt: true });
+            for (let i = 1; i < mergeMeshes.length; i++) {
+              const extra = mergeMeshes[i];
+              extra.geometry?.dispose?.();
+              extra.removeFromParent();
+            }
+          }
+        }
+      } else {
+        const exhaustKey = meta.exhaustNode ? meta.exhaustNode.toLowerCase() : '';
+        gltf.scene.traverse((obj) => {
+          if (!obj.isMesh || !obj.geometry) return;
+          const cleanN = (obj.name || '').toLowerCase();
+          const matN = (obj.material?.name || '').toLowerCase();
+          if (exhaustKey && (cleanN.includes(exhaustKey) || matN.includes(exhaustKey))) return;
+          const triCount = obj.geometry.index
+            ? obj.geometry.index.count / 3
+            : obj.geometry.attributes.position.count / 3;
+          if (triCount > 5000) {
+            obj.matrixWorld.decompose(new THREE.Vector3(), new THREE.Quaternion(), worldScale);
+            const nodeScale = Math.max(Math.abs(worldScale.x), Math.abs(worldScale.y), Math.abs(worldScale.z)) || 1;
+            obj.geometry = decimateGeometry(obj.geometry, rawCell / nodeScale, { smoothSculpt: false });
+          }
+        });
+      }
+    }
+
+    cachedCars.set(meta.id, gltf);
+    return gltf;
   })();
 
   pendingCarLoads.set(meta.id, loadPromise);
@@ -1409,12 +1578,12 @@ export function createCarInstance({ carId = 'cartoon_sports', liveryColor = null
   // Plane lies along -Z (from z=0 at pipe exit to z=-0.82 backward) and rotates cleanly into 4 intersecting fins
   const buildStarFlameGeo = (width, length) => {
     const finGeos = [];
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < 3; i++) {
       const p = new THREE.PlaneGeometry(width, length);
-      // Map top of canvas texture (uv.y=1, hot nozzle base) to z~0 at pipe exit and bottom (uv.y=0, faded tip) to z=-length
+      // Map top of canvas texture (uv.y=1, hot nozzle base) inside the pipe bore and tail to -Z
       p.rotateX(Math.PI / 2);
-      p.translate(0, 0, -length * 0.48);
-      p.rotateZ((i * Math.PI) / 4);
+      p.translate(0, 0, -length * 0.41);
+      p.rotateZ((i * Math.PI) / 3);
       finGeos.push(p);
     }
     const merged = new THREE.BufferGeometry();
@@ -1436,8 +1605,8 @@ export function createCarInstance({ carId = 'cartoon_sports', liveryColor = null
     return merged;
   };
 
-  const outerGeo = buildStarFlameGeo(0.24, 0.78);
-  const innerGeo = buildStarFlameGeo(0.14, 0.46);
+  const outerGeo = buildStarFlameGeo(0.19, 0.60);
+  const innerGeo = buildStarFlameGeo(0.115, 0.36);
 
   const makePipeFlame = (tip) => {
     const g = new THREE.Group();
@@ -1446,8 +1615,8 @@ export function createCarInstance({ carId = 'cartoon_sports', liveryColor = null
     const outer = new THREE.Mesh(outerGeo, outerFlameMat);
     const inner = new THREE.Mesh(innerGeo, innerFlameMat);
     const glow = new THREE.Sprite(nozzleGlowMat);
-    glow.position.set(0, 0, -0.02);
-    glow.scale.set(0.24, 0.24, 1);
+    glow.position.set(0, 0, 0.01);
+    glow.scale.set(0.125, 0.125, 1);
     g.add(outer, inner, glow);
     g.userData = { outer, inner, glow };
     rollPivot.add(g);
@@ -1489,6 +1658,38 @@ export function createCarInstance({ carId = 'cartoon_sports', liveryColor = null
       brakeLightObjs.push(strip, halo);
     }
   }
+
+  // Collect actual car headlight / taillight materials so they glow natively from inside the lamps (zero floating sprites!)
+  const nightHeadlightMats = [];
+  const nightTaillightMats = [];
+  const seenNightMats = new Set();
+  model?.traverse?.((obj) => {
+    if (!obj.isMesh || !obj.material) return;
+    const objN = (obj.name || '').toLowerCase();
+    const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+    for (const m of mats) {
+      if (!m || seenNightMats.has(m) || !m.emissive) continue;
+      const matN = (m.name || '').toLowerCase();
+      const key = `${objN} ${matN}`;
+      const isHeadlight = /headlight|head_light|front_light|frontlight|fari|phare|farol|hl_|_hl/.test(key);
+      const isTaillight = /taillight|tail_light|rear_light|rearlight|brake|stop_light|stoplight/.test(key);
+      if (isHeadlight || isTaillight) {
+        seenNightMats.add(m);
+        const rec = {
+          mat: m,
+          origEmissive: m.emissive.clone(),
+          origIntensity: m.emissiveIntensity ?? 1
+        };
+        if (isHeadlight) nightHeadlightMats.push(rec);
+        else nightTaillightMats.push(rec);
+      }
+    }
+  });
+
+  // Night mode lights group (real 3D SpotLight handles road lighting; actual lamps glow natively)
+  const nightLightsGroup = new THREE.Group();
+  nightLightsGroup.visible = false;
+  rollPivot.add(nightLightsGroup);
 
   // Roof/Hood Weapon Turret Mount & Recoil Pivot (proportional to each car's body dimensions)
   const weaponScale = meta.weaponScale ?? THREE.MathUtils.clamp((meta.targetLength / 3.2) * 0.65 + (halfW / 0.88) * 0.35, 0.68, 1.15);
@@ -1748,7 +1949,7 @@ export function createCarInstance({ carId = 'cartoon_sports', liveryColor = null
             return (bestR << 16) | (bestG << 8) | bestB;
           }
         }
-      } catch {}
+      } catch { }
     }
     return 0xdc2626;
   };
@@ -1776,6 +1977,28 @@ export function createCarInstance({ carId = 'cartoon_sports', liveryColor = null
     setCockpitView(enabled) {
       cockpitEnabled = Boolean(enabled);
       syncGlassMaterials();
+    },
+    setNightLights(enabled) {
+      const on = Boolean(enabled);
+      nightLightsGroup.visible = on;
+      for (const rec of nightHeadlightMats) {
+        if (on) {
+          rec.mat.emissive.setHex(0xfff4d6);
+          rec.mat.emissiveIntensity = 3.2;
+        } else {
+          rec.mat.emissive.copy(rec.origEmissive);
+          rec.mat.emissiveIntensity = rec.origIntensity;
+        }
+      }
+      for (const rec of nightTaillightMats) {
+        if (on) {
+          rec.mat.emissive.setHex(0xff1e1e);
+          rec.mat.emissiveIntensity = 2.0;
+        } else {
+          rec.mat.emissive.copy(rec.origEmissive);
+          rec.mat.emissiveIntensity = rec.origIntensity;
+        }
+      }
     },
     equipWeapon(weaponObj, muzzleOffset = null) {
       while (weaponSocket.children.length) {
@@ -1970,8 +2193,8 @@ export function createCarInstance({ carId = 'cartoon_sports', liveryColor = null
         const cy = carRoot.position.y;
         const cz = carRoot.position.z;
         const cyaw = carRoot.rotation.y;
-        const posTol = isPlayer ? 0.08 : 0.22;
-        const yawTol = isPlayer ? 0.025 : 0.055;
+        const posTol = isPlayer ? 0.08 : 0.42;
+        const yawTol = isPlayer ? 0.025 : 0.08;
         const moved =
           !Number.isFinite(lastShadowX) ||
           Math.abs(cx - lastShadowX) > posTol ||
@@ -2095,22 +2318,37 @@ export function createCarInstance({ carId = 'cartoon_sports', liveryColor = null
 
       if (fireStrength > 0.02) {
         prevFlameActive = true;
-        const flicker = 0.72 + Math.random() * 0.58;
-        const pulseW = 0.85 + Math.random() * 0.25;
-        outerFlameMat.opacity = Math.min(0.95, fireStrength * (0.82 + Math.random() * 0.22));
-        innerFlameMat.opacity = Math.min(1.0, fireStrength * (0.9 + Math.random() * 0.25));
-        nozzleGlowMat.opacity = Math.min(0.9, fireStrength * 0.85);
-        // Shift hot inner core toward blue-white plasma during full boost
-        innerFlameMat.color.setHex(fireStrength > 0.76 ? 0xdbeafe : 0xfff3c4);
+        const flutter = 0.86 + Math.sin(wheelSpinAccum * 3.7 + fireStrength * 9.0) * 0.14;
+        const flicker = (0.72 + Math.random() * 0.56) * flutter;
+        const pulseW = 0.86 + Math.random() * 0.22;
+        outerFlameMat.opacity = Math.min(0.96, fireStrength * (0.80 + Math.random() * 0.24));
+        innerFlameMat.opacity = Math.min(1.0, fireStrength * (0.92 + Math.random() * 0.22));
+        nozzleGlowMat.opacity = Math.min(0.92, fireStrength * (0.82 + Math.random() * 0.18));
+        // Real exhaust heat-color progression: fiery orange pop -> gold-amber -> electric blue-white boost
+        if (fireStrength > 0.76) {
+          outerFlameMat.color.setHex(0xcbe8ff);
+          innerFlameMat.color.setHex(0x8ed8ff);
+          nozzleGlowMat.color.setHex(0xbae6fd);
+        } else if (fireStrength > 0.45) {
+          outerFlameMat.color.setHex(0xffbe5c);
+          innerFlameMat.color.setHex(0xe8f5ff);
+          nozzleGlowMat.color.setHex(0xffe0a3);
+        } else {
+          outerFlameMat.color.setHex(0xff7a24);
+          innerFlameMat.color.setHex(0xfff1c2);
+          nozzleGlowMat.color.setHex(0xff9b45);
+        }
         const baseSX = meta.exhaustScaleX ?? 1;
         const baseSZ = meta.exhaustScaleZ ?? 1;
-        const xy = (0.72 + fireStrength * 0.42) * pulseW * baseSX;
-        const zLen = (0.55 + fireStrength * 0.92) * flicker * baseSZ;
+        const xy = (0.74 + fireStrength * 0.32) * pulseW * baseSX;
+        const zLen = (0.50 + fireStrength * 0.76) * flicker * baseSZ;
+        const glowSz = (0.16 + fireStrength * 0.12) * pulseW * baseSX;
         for (const pf of pipeFlames) {
           pf.visible = true;
           pf.scale.set(xy, xy, zLen);
-          pf.userData.outer.rotation.z += dt * 19.0;
-          pf.userData.inner.rotation.z -= dt * 24.0;
+          pf.userData.outer.rotation.z += dt * 22.0;
+          pf.userData.inner.rotation.z -= dt * 29.0;
+          pf.userData.glow.scale.set(glowSz, glowSz, 1);
         }
       } else if (prevFlameActive) {
         prevFlameActive = false;

@@ -6,6 +6,7 @@ import {
   buildTangentFilteredBoundaryWalls,
   buildCombinedBarrierWalls
 } from './mapBase.js';
+import { WATER_TIME } from '../game/WaterMaterial.js';
 
 const FOUNTAIN_X = -15.88;
 const FOUNTAIN_Z = -218.06;
@@ -128,6 +129,154 @@ function mergeRawWallGeos(geos) {
   const merged = new THREE.BufferGeometry();
   merged.setAttribute('position', new THREE.Float32BufferAttribute(out, 3));
   return merged;
+}
+
+function buildFountainWaterDecor() {
+  const group = new THREE.Group();
+  group.name = 'sunny_plaza_fountain_water';
+
+  // 1. Silky 360° cascading water curtain tucked neatly under the scalloped bowl lip (zero polka-dot blobs!)
+  const curtainGeo = new THREE.CylinderGeometry(4.38, 5.20, 4.95, 40, 1, true);
+  const curtainMat = new THREE.ShaderMaterial({
+    uniforms: { uTime: WATER_TIME },
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    vertexShader: /* glsl */ `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      varying vec2 vUv;
+      float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+      float vnoise(vec2 p) {
+        vec2 i = floor(p); vec2 f = fract(p);
+        vec2 u = f * f * (3.0 - 2.0 * f);
+        return mix(
+          mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
+          mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x),
+          u.y
+        );
+      }
+      void main() {
+        float t = uTime;
+        // High X frequency / low Y frequency produces crisp silky vertical falling streaks (never dots!)
+        float s1 = vnoise(vec2(vUv.x * 62.0, vUv.y * 1.9 + t * 1.65));
+        float s2 = vnoise(vec2(vUv.x * 112.0 + 4.3, vUv.y * 3.1 + t * 2.55));
+        float s3 = vnoise(vec2(vUv.x * 24.0 - 1.7, vUv.y * 1.2 + t * 1.15));
+        float threads = s1 * 0.46 + s2 * 0.34 + s3 * 0.20;
+        float fineStreak = smoothstep(0.46, 0.80, threads);
+        float glint = smoothstep(0.66, 0.90, s2 * 0.65 + s1 * 0.35);
+
+        // Bright aerated plunge-pool mist band right at basin contact + clean top roll-over fade
+        float bottomMist = (1.0 - smoothstep(0.0, 0.26, vUv.y)) * (0.60 + 0.40 * s1);
+        float topFade = smoothstep(1.0, 0.86, vUv.y);
+        float topLipFoam = smoothstep(0.76, 0.92, vUv.y) * topFade * 0.65;
+
+        // Subtle scalloped horizontal density variation matching the bowl flutes
+        float flute = 0.78 + 0.22 * sin(vUv.x * 6.28318 * 12.0);
+        vec3 deepWater = vec3(0.06, 0.56, 0.78);
+        vec3 brightFoam = vec3(0.94, 0.99, 1.0);
+        vec3 col = mix(deepWater, brightFoam, clamp(fineStreak * 0.68 + glint * 0.42 + bottomMist * 0.82 + topLipFoam, 0.0, 1.0));
+        float alpha = clamp((0.36 + fineStreak * 0.36 + bottomMist * 0.34) * flute * topFade, 0.0, 0.88);
+        gl_FragColor = vec4(col, alpha);
+      }
+    `
+  });
+  const curtain = new THREE.Mesh(curtainGeo, curtainMat);
+  curtain.position.set(FOUNTAIN_X, 26.46, FOUNTAIN_Z);
+  curtain.renderOrder = 2;
+  group.add(curtain);
+
+  // 2. Graceful frothy central fountain plume arcing cleanly from the top crown
+  const jetGeo = new THREE.CylinderGeometry(0.42, 0.62, 3.8, 22, 1, true);
+  const jetMat = new THREE.ShaderMaterial({
+    uniforms: { uTime: WATER_TIME },
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    vertexShader: /* glsl */ `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        vec3 pos = position;
+        // Subtle natural fountain flare near the top crest
+        float flare = sin(vUv.y * 3.14159);
+        pos.x *= mix(0.72, 1.25, flare * 0.55 + vUv.y * 0.35);
+        pos.z *= mix(0.72, 1.25, flare * 0.55 + vUv.y * 0.35);
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      varying vec2 vUv;
+      float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+      float vnoise(vec2 p) {
+        vec2 i = floor(p); vec2 f = fract(p);
+        vec2 u = f * f * (3.0 - 2.0 * f);
+        return mix(
+          mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
+          mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x),
+          u.y
+        );
+      }
+      void main() {
+        float t = uTime;
+        float s = vnoise(vec2(vUv.x * 36.0, vUv.y * 2.4 - t * 3.8));
+        float sFine = vnoise(vec2(vUv.x * 68.0 + 2.1, vUv.y * 4.2 - t * 5.2));
+        float spray = s * 0.55 + sFine * 0.45;
+        float tipFade = 1.0 - smoothstep(0.55, 1.0, vUv.y);
+        float baseFade = smoothstep(0.0, 0.16, vUv.y);
+        vec3 col = mix(vec3(0.42, 0.86, 0.98), vec3(0.97, 0.99, 1.0), smoothstep(0.32, 0.78, spray + vUv.y * 0.32));
+        float alpha = clamp((0.40 + 0.52 * spray) * tipFade * baseFade, 0.0, 0.88);
+        gl_FragColor = vec4(col, alpha);
+      }
+    `
+  });
+  const jet = new THREE.Mesh(jetGeo, jetMat);
+  jet.position.set(FOUNTAIN_X, 31.85, FOUNTAIN_Z);
+  jet.renderOrder = 2;
+  group.add(jet);
+
+  // 3. Expanding foamy splash ring on the lower basin pool surface (y=24.08)
+  const ringGeo = new THREE.RingGeometry(4.6, 6.8, 36);
+  ringGeo.rotateX(-Math.PI / 2);
+  const ringMat = new THREE.ShaderMaterial({
+    uniforms: { uTime: WATER_TIME },
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    vertexShader: /* glsl */ `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      varying vec2 vUv;
+      void main() {
+        vec2 c = vUv - vec2(0.5);
+        float r = length(c) * 2.0;
+        float wave = 0.5 + 0.5 * sin(r * 22.0 - uTime * 5.2);
+        float mask = smoothstep(0.62, 0.78, r) * (1.0 - smoothstep(0.86, 1.0, r));
+        vec3 col = mix(vec3(0.55, 0.90, 0.98), vec3(0.98, 1.0, 1.0), wave);
+        float alpha = mask * (0.45 + 0.38 * wave);
+        gl_FragColor = vec4(col, alpha);
+      }
+    `
+  });
+  const ring = new THREE.Mesh(ringGeo, ringMat);
+  ring.position.set(FOUNTAIN_X, 24.08, FOUNTAIN_Z);
+  ring.renderOrder = 2;
+  group.add(ring);
+
+  return group;
 }
 
 export const SUNNY_PLAZA_MAP = createStandardMapConfig({
@@ -286,5 +435,8 @@ export const SUNNY_PLAZA_MAP = createStandardMapConfig({
     fogNear: 240,
     fogFar: 720,
     sunIntensity: 1.65
+  },
+  decorateTrack(root) {
+    root.add(buildFountainWaterDecor());
   }
 });

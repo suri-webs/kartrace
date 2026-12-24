@@ -1,3 +1,19 @@
+import cidLeLeSfx from '../audio/cid-le-le-mc.mp3';
+import oyeMummyReSfx from '../audio/oye-mummy-re.mp3';
+import enterCarSfx from '../audio/teri-maa-ki-teri-behen-ki-haath-be.mp3';
+import evilCatLaughSfx from '../audio/evil-cat-laugh.mp3';
+import tehelkaOmletteSfx from '../audio/tehelka-omlette.mp3';
+import chalooSfx from '../audio/chaloo.mp3';
+
+const CUSTOM_SFX_URLS = {
+  attackHit: cidLeLeSfx,
+  carExplode: oyeMummyReSfx,
+  enterCar: enterCarSfx,
+  flipRival: evilCatLaughSfx,
+  collision: tehelkaOmletteSfx,
+  raceStart: chalooSfx
+};
+
 function makeSaturationCurve(amount = 14) {
   const n = 256;
   const curve = new Float32Array(n);
@@ -499,11 +515,11 @@ export class AudioEngine {
       this._rampGain(this.master?.gain, 0, 0.04);
       this._fanfareTimer = setTimeout(() => {
         if (!this.active && this.ctx && this.ctx.state === 'running') {
-          this.ctx.suspend().catch(() => {});
+          this.ctx.suspend().catch(() => { });
         }
       }, 65);
     } else if (!this.muted) {
-      if (this.ctx.state === 'suspended') this.ctx.resume().catch(() => {});
+      if (this.ctx.state === 'suspended') this.ctx.resume().catch(() => { });
       this._rampGain(this.master?.gain, 0.32, 0.05);
       const noMotor = Boolean(this.profile?.silentDrive || this.profile?.noEngine);
       this._rampGain(this.engineGain?.gain, noMotor ? 0 : 0.06, 0.08);
@@ -518,11 +534,11 @@ export class AudioEngine {
       this._rampGain(this.master?.gain, 0, 0.04);
       setTimeout(() => {
         if (this.muted && this.ctx && this.ctx.state === 'running') {
-          this.ctx.suspend().catch(() => {});
+          this.ctx.suspend().catch(() => { });
         }
       }, 70);
     } else if (this.active) {
-      if (this.ctx.state === 'suspended') this.ctx.resume().catch(() => {});
+      if (this.ctx.state === 'suspended') this.ctx.resume().catch(() => { });
       this._rampGain(this.master?.gain, 0.32, 0.05);
     }
   }
@@ -650,6 +666,7 @@ export class AudioEngine {
 
   playImpact(strength) {
     if (!this.started || !this.ctx || this.muted || !this.active || this.profile?.silentDrive) return;
+    if (this._activeCustomEl && !this._activeCustomEl.paused && !this._activeCustomEl.ended) return;
     const now = this.ctx.currentTime;
     const isStone = Boolean(this.profile?.isStoneRoller);
     const isWood = Boolean(this.profile?.isWoodCar);
@@ -856,7 +873,7 @@ export class AudioEngine {
 
     // Immediately zero out continuous engine & tire screech loops
     this.silenceDriveLoops();
-    if (this.ctx.state === 'suspended') this.ctx.resume().catch(() => {});
+    if (this.ctx.state === 'suspended') this.ctx.resume().catch(() => { });
     this._rampGain(this.master?.gain, 0.32, 0.02);
 
     const notes = isWinner
@@ -885,10 +902,95 @@ export class AudioEngine {
         this._rampGain(this.master?.gain, 0, 0.06);
         setTimeout(() => {
           if (!this.active && this.ctx && this.ctx.state === 'running') {
-            this.ctx.suspend().catch(() => {});
+            this.ctx.suspend().catch(() => { });
           }
         }, 80);
       }
     }, 1050);
+  }
+
+  _playCustomSfx(key, volume = 0.85, cooldownMs = 700, priority = 1, maxDurationMs = 0) {
+    if (this.muted || typeof Audio === 'undefined') return;
+    const url = CUSTOM_SFX_URLS[key];
+    if (!url) return;
+    if (!this._customSfxCache) this._customSfxCache = new Map();
+    if (!this._customSfxLastAt) this._customSfxLastAt = new Map();
+    const now = performance.now();
+    const last = this._customSfxLastAt.get(key) || 0;
+    if (now - last < cooldownMs) return;
+
+    // Single-voice rule: never let two custom SFX clips play over each other.
+    if (this._activeCustomEl && !this._activeCustomEl.paused && !this._activeCustomEl.ended) {
+      if (priority < (this._activeCustomPriority || 0)) return;
+      try {
+        this._activeCustomEl.pause();
+        this._activeCustomEl.currentTime = 0;
+      } catch {
+        // Ignore pause errors
+      }
+    }
+    if (this._activeCustomStopTimer) {
+      clearTimeout(this._activeCustomStopTimer);
+      this._activeCustomStopTimer = null;
+    }
+
+    this._customSfxLastAt.set(key, now);
+
+    let el = this._customSfxCache.get(key);
+    if (!el) {
+      el = new Audio(url);
+      el.preload = 'auto';
+      this._customSfxCache.set(key, el);
+    }
+    this._activeCustomEl = el;
+    this._activeCustomPriority = priority;
+    try {
+      el.pause();
+      el.currentTime = 0;
+      el.volume = Math.max(0, Math.min(1, volume));
+      const p = el.play();
+      if (p && typeof p.catch === 'function') p.catch(() => { });
+      if (maxDurationMs > 0) {
+        this._activeCustomStopTimer = setTimeout(() => {
+          this._activeCustomStopTimer = null;
+          if (this._activeCustomEl === el) {
+            try {
+              el.pause();
+              el.currentTime = 0;
+            } catch {
+              // Ignore pause errors
+            }
+          }
+        }, maxDurationMs);
+      }
+    } catch {
+      // Ignore autoplay errors before user gesture
+    }
+  }
+
+  playAttackHitSfx() {
+    this._playCustomSfx('attackHit', 0.9, 650, 3);
+  }
+
+  playCarExplodeSfx() {
+    // Stop around ~1.35s
+    this._playCustomSfx('carExplode', 0.95, 1550, 5, 1350);
+  }
+
+  playEnterCarSfx() {
+    this._playCustomSfx('enterCar', 0.85, 1200, 2);
+  }
+
+  playFlipRivalSfx() {
+    // Play once for 2 seconds when player flips a rival car
+    this._playCustomSfx('flipRival', 0.95, 2200, 4, 2000);
+  }
+
+  playCollisionSfx() {
+    this._playCustomSfx('collision', 0.9, 1400, 1);
+  }
+
+  playRaceStartSfx() {
+    this._playCustomSfx('raceStart', 0.95, 1500, 2);
   }
 }

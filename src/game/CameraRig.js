@@ -34,6 +34,9 @@ export class CameraRig {
     this.targetWallZoomFrac = 1;
     this.airCamBlend = 0;
     this.cockpit = { x: 0, y: 0.96, z: -0.24, lookHeight: 0.89 };
+    this.carDistBias = 0;
+    this.carHeightBias = 0;
+    this.carFovBias = 0;
     this._upVec = new THREE.Vector3(0, 1, 0);
     this._sideAxis = new THREE.Vector3();
     this._ejectBlend = 0;
@@ -112,6 +115,15 @@ export class CameraRig {
         lookHeight: cockpit.lookHeight ?? ((cockpit.y ?? 0.96) - 0.07)
       };
     }
+  }
+
+  setCarChaseConfig({ halfW = 0.85, halfL = 1.6, halfH = 0.65, topSpeedScale = 1.0 } = {}) {
+    // Scale chase framing cleanly for each car's body size and top-speed tier
+    const sizeDelta = THREE.MathUtils.clamp((halfL - 1.55) * 0.95 + (halfW - 0.82) * 0.65, -0.35, 1.15);
+    const speedDelta = THREE.MathUtils.clamp((topSpeedScale - 1.0) * 1.4, -0.20, 0.55);
+    this.carDistBias = sizeDelta + speedDelta;
+    this.carHeightBias = THREE.MathUtils.clamp((halfH - 0.62) * 0.85, -0.18, 0.52);
+    this.carFovBias = THREE.MathUtils.clamp((topSpeedScale - 1.0) * 4.5, -2.0, 2.0);
   }
 
   cycleMode() {
@@ -266,22 +278,22 @@ export class CameraRig {
     let yawDiff = targetYaw - this.camYaw;
     while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
     while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
-    // Calm deadzone (~3 deg on foot); smooth directional follow without whipping 360 degrees
-    const turnMag = Math.min(1, Math.max(0, (Math.abs(yawDiff) - 0.06) / 0.50));
+    // Smooth, weighted racing chase-cam follow — calm & steady on left/right turns (never whips!)
+    const turnMag = Math.min(1, Math.max(0, (Math.abs(yawDiff) - 0.06) / 0.55));
     const yawFollowRate = isFootFollow
       ? footFollowRate
-      : (isEjected ? 2.2 : THREE.MathUtils.lerp(0.85, 2.8, turnMag));
+      : (isEjected ? 2.2 : THREE.MathUtils.lerp(1.65, 3.35, turnMag));
     this.camYaw += yawDiff * (1 - Math.exp(-yawFollowRate * dt));
 
-    // Keep horizon view calmly anchored to camYaw without swinging with car nose twitch
+    // Keep horizon view calmly anchored to camYaw without snapping left/right with car nose
     let bodyOffset = yaw - this.camYaw;
     while (bodyOffset > Math.PI) bodyOffset -= Math.PI * 2;
     while (bodyOffset < -Math.PI) bodyOffset += Math.PI * 2;
-    const desiredLookYaw = isEjected ? this.camYaw : this.camYaw + THREE.MathUtils.clamp(bodyOffset, -0.35, 0.35) * 0.10;
+    const desiredLookYaw = isEjected ? this.camYaw : this.camYaw + THREE.MathUtils.clamp(bodyOffset, -0.22, 0.22) * 0.08;
     let lookYawDiff = desiredLookYaw - this.lookYaw;
     while (lookYawDiff > Math.PI) lookYawDiff -= Math.PI * 2;
     while (lookYawDiff < -Math.PI) lookYawDiff += Math.PI * 2;
-    this.lookYaw += lookYawDiff * (1 - Math.exp(-(isFootFollow ? 7.5 : 4.2) * dt));
+    this.lookYaw += lookYawDiff * (1 - Math.exp(-(isFootFollow ? 7.5 : 3.8) * dt));
 
     const effCamYaw = this.camYaw + this.userYawOffset;
     const effLookYaw = this.lookYaw + this.userYawOffset;
@@ -290,9 +302,10 @@ export class CameraRig {
     const lfx = this.modeIdx === 3 && this.airCamBlend < 0.02 ? Math.sin(yaw + this.userYawOffset) : Math.sin(effLookYaw);
     const lfz = this.modeIdx === 3 && this.airCamBlend < 0.02 ? Math.cos(yaw + this.userYawOffset) : Math.cos(effLookYaw);
 
-    const speedRatio = THREE.MathUtils.clamp(speedMs / 70, 0, 1);
-    const baseDist = this.modeIdx < 3 ? mode.dist - speedRatio * 0.28 : mode.dist;
-    const baseHeight = this.modeIdx < 3 ? mode.height - speedRatio * 0.14 : mode.height;
+    const speedRatio = THREE.MathUtils.clamp(speedMs / 75, 0, 1);
+    // Pull slightly BACK at high speed (never squash/warp into the bumper!) + apply per-car size/speed framing
+    const baseDist = this.modeIdx < 3 ? mode.dist + this.carDistBias + speedRatio * 0.58 : mode.dist;
+    const baseHeight = this.modeIdx < 3 ? mode.height + this.carHeightBias + speedRatio * 0.12 : mode.height;
     const ejectW = this._ejectBlend;
     const jumpDist = THREE.MathUtils.lerp(Math.max(baseDist + 1.8, 6.2), 3.45, ejectW);
     const jumpHeight = THREE.MathUtils.lerp(Math.max(baseHeight + 1.15, 2.75), 1.62, ejectW);
@@ -388,7 +401,7 @@ export class CameraRig {
         THREE.MathUtils.lerp(carLookZ, tpLookZ, ejectFocusW)
       );
 
-      this.wallCheckFrame = (this.wallCheckFrame + 1) & 1;
+      this.wallCheckFrame = (this.wallCheckFrame + 1) % 6;
       this._focusPos.set(focusX + lx * lat, focusY + 1.15, focusZ + lz * lat);
       if (resolveCameraPos && this.wallCheckFrame === 0) {
         let nextZoom = 1;
@@ -399,13 +412,13 @@ export class CameraRig {
         const fullHoriz = Math.hypot(fullDx, fullDz);
         if (fullHoriz > 0.5) {
           const clampHoriz = Math.hypot(this._clampedPos.x - this._focusPos.x, this._clampedPos.z - this._focusPos.z);
-          nextZoom = THREE.MathUtils.clamp(clampHoriz / fullHoriz, 0.25, 1);
+          nextZoom = THREE.MathUtils.clamp(clampHoriz / fullHoriz, 0.55, 1);
         }
         this.targetWallZoomFrac = nextZoom;
       } else if (!resolveCameraPos) {
         this.targetWallZoomFrac = 1;
       }
-      const zoomRate = this.targetWallZoomFrac < this.wallZoomFrac ? 12.0 : 4.5;
+      const zoomRate = this.targetWallZoomFrac < this.wallZoomFrac ? 5.5 : 3.2;
       this.wallZoomFrac = THREE.MathUtils.lerp(this.wallZoomFrac, this.targetWallZoomFrac, 1 - Math.exp(-zoomRate * dt));
 
       this.smoothPos.set(
@@ -435,13 +448,13 @@ export class CameraRig {
     }
     this.camera.lookAt(this.smoothLook);
 
-    // Smooth dynamic FOV expansion (+4.5 deg jump punch, plus aspect-ratio compensation in vertical split-screen)
-    const baseTargetFov = mode.baseFov + Math.pow(speedRatio, 1.1) * 9 + this.airCamBlend * 4.5;
+    // Smooth, natural FOV expansion tailored to each car's speed tier (no distorted warp on fast cars)
+    const baseTargetFov = mode.baseFov + this.carFovBias + Math.pow(speedRatio, 1.15) * 6.5 + this.airCamBlend * 4.0;
     const aspectScale = this.camera.aspect < 1.25
       ? Math.min(1.26, 1.28 / Math.max(0.76, this.camera.aspect))
       : 1.0;
     const targetFov = THREE.MathUtils.clamp(baseTargetFov * aspectScale, 54, 84);
-    if (Math.abs(this.camera.fov - targetFov) > 0.1) {
+    if (Math.abs(this.camera.fov - targetFov) > 0.35) {
       this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, targetFov, 1 - Math.exp(-3.5 * dt));
       this.camera.updateProjectionMatrix();
     }

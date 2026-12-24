@@ -1,7 +1,12 @@
 import * as THREE from 'three';
 
-// Shared clock uniform: every water material in every loaded map reads the same time.
+// Shared clock & night uniforms: every water material in every loaded map reads these directly.
 export const WATER_TIME = { value: 0 };
+export const WATER_NIGHT = { value: 0 };
+
+export function setWaterNightMode(isNight) {
+  WATER_NIGHT.value = isNight ? 1.0 : 0.0;
+}
 
 const _sunDir = new THREE.Vector3(0.45, 0.8, 0.35).normalize();
 
@@ -18,6 +23,7 @@ export function createWaterMaterial(srcMat, { opacity = 0.8, shallow = 0x5fd8dc,
     THREE.UniformsLib.fog,
     {
       uTime: WATER_TIME,
+      uNight: WATER_NIGHT,
       uMap: { value: map },
       uHasMap: { value: map ? 1.0 : 0.0 },
       uShallow: { value: new THREE.Color(shallow) },
@@ -29,6 +35,7 @@ export function createWaterMaterial(srcMat, { opacity = 0.8, shallow = 0x5fd8dc,
   ]);
   // THREE.UniformsUtils.merge clones values; re-point shared ones
   uniforms.uTime = WATER_TIME;
+  uniforms.uNight = WATER_NIGHT;
   uniforms.uSunDir.value = _sunDir;
 
   const mat = new THREE.ShaderMaterial({
@@ -54,6 +61,7 @@ export function createWaterMaterial(srcMat, { opacity = 0.8, shallow = 0x5fd8dc,
     `,
     fragmentShader: /* glsl */ `
       uniform float uTime;
+      uniform float uNight;
       uniform sampler2D uMap;
       uniform float uHasMap;
       uniform vec3 uShallow;
@@ -88,7 +96,7 @@ export function createWaterMaterial(srcMat, { opacity = 0.8, shallow = 0x5fd8dc,
       const mat2 ROT1 = mat2(0.80, -0.60, 0.60, 0.80);
       const mat2 ROT2 = mat2(-0.48, -0.88, 0.88, -0.48);
 
-      float waterHeight(vec2 p, float t) {
+      float waterHeight(vec2 p, float t, bool farLod) {
         float h = 0.0;
         vec2 p1 = p * 0.42 + vec2(t * 0.14, t * 0.09);
         h += 0.52 * vnoise(p1);
@@ -96,8 +104,10 @@ export function createWaterMaterial(srcMat, { opacity = 0.8, shallow = 0x5fd8dc,
         h += 0.28 * vnoise(p2);
         vec2 p3 = ROT2 * (p * 1.78) + vec2(t * 0.26, -t * 0.17);
         h += 0.14 * vnoise(p3);
-        vec2 p4 = ROT1 * (p * 3.45) + vec2(-t * 0.31, -t * 0.22);
-        h += 0.06 * vnoise(p4);
+        if (!farLod) {
+          vec2 p4 = ROT1 * (p * 3.45) + vec2(-t * 0.31, -t * 0.22);
+          h += 0.06 * vnoise(p4);
+        }
         return h;
       }
 
@@ -137,7 +147,9 @@ export function createWaterMaterial(srcMat, { opacity = 0.8, shallow = 0x5fd8dc,
           float plungeFoam = baseMist * (0.55 + 0.45 * mistNoise);
 
           vec3 coreWater = mix(uDeep * 0.85, uShallow * 0.95, 0.35 + 0.45 * silk);
-          vec3 aeratedWhite = vec3(0.92, 0.98, 1.0);
+          vec3 nightCore = mix(vec3(0.02, 0.14, 0.28), vec3(0.14, 0.56, 0.78), 0.35 + 0.45 * silk);
+          coreWater = mix(coreWater, nightCore, uNight);
+          vec3 aeratedWhite = mix(vec3(0.92, 0.98, 1.0), vec3(0.76, 0.95, 1.0), uNight);
           vec3 wfCol = mix(coreWater, aeratedWhite, clamp(threadFoam * 0.72 + fineSpray * 0.35 + plungeFoam * 0.75, 0.0, 1.0));
 
           // Slight translucent outer flow so lighting feels volumetric and alive
@@ -150,31 +162,37 @@ export function createWaterMaterial(srcMat, { opacity = 0.8, shallow = 0x5fd8dc,
         }
 
         // 2. Horizontal ocean / lagoon / fountain water
-        vec2 p = vWorld.xz * max(0.10, uScale * 0.92);
-        float e = 0.065;
-        float h0 = waterHeight(p, t);
-        float hx = waterHeight(p + vec2(e, 0.0), t);
-        float hz = waterHeight(p + vec2(0.0, e), t);
-
-        float normalStrength = 2.85;
-        vec3 n = normalize(vec3(-(hx - h0) * normalStrength, 1.0, -(hz - h0) * normalStrength));
-
         vec3 toCam = cameraPosition - vWorld;
         float viewDist = length(toCam);
         vec3 V = toCam / max(viewDist, 0.001);
         bool underwater = cameraPosition.y < vWorld.y - 0.04;
+        bool farLod = !underwater && viewDist > 120.0;
+
+        vec2 p = vWorld.xz * max(0.10, uScale * 0.92);
+        float e = 0.065;
+        float h0 = waterHeight(p, t, farLod);
+        float hx = waterHeight(p + vec2(e, 0.0), t, farLod);
+        float hz = waterHeight(p + vec2(0.0, e), t, farLod);
+
+        float normalStrength = mix(2.85, 4.45, uNight);
+        vec3 n = normalize(vec3(-(hx - h0) * normalStrength, 1.0, -(hz - h0) * normalStrength));
 
         // Deep rich turquoise-to-sapphire water color with realistic wave-trough absorption (never milky!)
         float depthMacro = vnoise(vWorld.xz * 0.011 + vec2(1.7, -2.3));
         float trough = smoothstep(0.20, 0.78, h0);
         float depthMix = clamp(depthMacro * 0.65 + (1.0 - trough) * 0.35, 0.0, 1.0);
         vec3 waterBody = mix(uShallow * 0.92, uDeep * 0.68, depthMix);
-        // Darken wave troughs slightly for crisp 3D liquid volume
-        waterBody *= mix(0.76, 1.12, trough);
+        vec3 nightShallow = vec3(0.014, 0.088, 0.175);
+        vec3 nightDeep = vec3(0.004, 0.022, 0.068);
+        waterBody = mix(waterBody, mix(nightShallow, nightDeep, depthMix), uNight);
+        // Stronger trough-to-crest contrast at night for crisp 3D liquid volume (never looks like a flat plane!)
+        float volShade = mix(mix(0.76, 1.12, trough), mix(0.42, 1.52, trough), uNight);
+        waterBody *= volShade;
 
-        // Organic dual-layer refracted caustics
-        float caust = causticPattern(vWorld.xz * 0.28, t);
-        waterBody += vec3(0.28, 0.88, 0.96) * caust * (underwater ? 0.36 : 0.26 * (1.0 - depthMix * 0.58));
+        // Organic dual-layer refracted caustics (skipped far from camera where invisible)
+        float caust = (farLod || viewDist > 95.0) ? 0.0 : causticPattern(vWorld.xz * 0.28, t);
+        vec3 caustCol = mix(vec3(0.28, 0.88, 0.96), vec3(0.09, 0.34, 0.52), uNight);
+        waterBody += caustCol * caust * (underwater ? 0.36 : mix(0.26, 0.18, uNight) * (1.0 - depthMix * 0.62));
 
         if (uHasMap > 0.5) {
           vec2 uvFlow = vUv * 3.0 + vec2(t * 0.014, t * 0.009);
@@ -217,21 +235,30 @@ export function createWaterMaterial(srcMat, { opacity = 0.8, shallow = 0x5fd8dc,
 
         vec3 R = reflect(-V, n);
         float skyUp = clamp(R.y, 0.0, 1.0);
-        vec3 horizonSky = vec3(0.36, 0.64, 0.84);
-        vec3 zenithSky = vec3(0.10, 0.34, 0.72);
+        vec3 horizonSky = mix(vec3(0.36, 0.64, 0.84), vec3(0.04, 0.11, 0.24), uNight);
+        vec3 zenithSky = mix(vec3(0.10, 0.34, 0.72), vec3(0.008, 0.028, 0.095), uNight);
         vec3 skyRefl = mix(horizonSky, zenithSky, pow(skyUp, 0.72));
 
         vec3 col = mix(waterBody, skyRefl, fres);
 
-        // Crisp sun specular sparkle + soft sunlight path
-        float sunDot = max(dot(R, sun), 0.0);
-        float specBroad = pow(sunDot, 36.0) * 0.28;
-        float specSharp = pow(sunDot, 260.0) * 1.85;
-        col += vec3(1.0, 0.97, 0.88) * (specBroad + specSharp);
+        // Crisp sun/moon specular sparkle + omnidirectional wave-facet glint at night so water NEVER looks flat!
+        vec3 activeLightDir = normalize(mix(sun, vec3(0.28, 0.34, -0.88), uNight));
+        float sunDot = max(dot(R, activeLightDir), 0.0);
+        float specBroad = pow(sunDot, mix(36.0, 26.0, uNight)) * mix(0.28, 0.32, uNight);
+        float specSharp = pow(sunDot, mix(260.0, 150.0, uNight)) * mix(1.85, 2.05, uNight);
+        // Subtle tilted-ripple glint facing sky/camera at night (reuses h0 — zero extra noise cost!)
+        float slopeAmt = clamp(length(n.xz) * 2.1, 0.0, 1.0);
+        float skySheen = pow(max(dot(R, normalize(vec3(0.0, 0.78, 0.25))), 0.0), 10.0) * slopeAmt;
+        float microGlint = smoothstep(0.68, 0.90, h0) * slopeAmt * (1.0 - smoothstep(65.0, 200.0, viewDist));
+        vec3 specCol = mix(vec3(1.0, 0.97, 0.88), vec3(0.78, 0.90, 1.0), uNight);
+        col += specCol * (specBroad + specSharp);
+        col += vec3(0.26, 0.46, 0.72) * skySheen * 0.36 * uNight;
+        col += vec3(0.72, 0.88, 1.0) * microGlint * 0.28 * uNight;
 
-        // Delicate organic foam on highest ripple crests
-        float waveFoam = smoothstep(0.74, 0.92, h0) * (1.0 - smoothstep(120.0, 380.0, viewDist));
-        col = mix(col, vec3(0.86, 0.95, 1.0), waveFoam * 0.26);
+        // Delicate organic foam on highest ripple crests (subtle cool silver-cyan on dark sea)
+        float waveFoam = smoothstep(mix(0.74, 0.70, uNight), 0.92, h0) * (1.0 - smoothstep(120.0, 380.0, viewDist));
+        vec3 foamCol = mix(vec3(0.86, 0.95, 1.0), vec3(0.46, 0.72, 0.88), uNight);
+        col = mix(col, foamCol, waveFoam * mix(0.26, 0.34, uNight));
 
         // Crystal-clear shallows -> rich translucent deep water
         float a = mix(0.52, 0.84, depthMix) + fres * 0.22 + specSharp * 0.25;

@@ -20,7 +20,7 @@ export const CAR_CATALOG = [
     weaponScale: 1.06,
     detachParts: ['windowstampers', 'windowsnumberplate'],
     exhaustNode: 'exeost',
-    exhaustTips: [[0.355, -0.360, -1.582]],
+    exhaustTips: [[0.355, -0.328, -1.562]],
     exhaustTipYaw: -0.14,
     physics: {
       topSpeedScale: 0.99,
@@ -68,7 +68,7 @@ export const CAR_CATALOG = [
     weaponScale: 1.14,
     detachParts: ['mirrors', 'frontbumper', 'rearbumper', 'sideskirts', 'hood', 'trunk'],
     exhaustNode: 'exhaust',
-    exhaustTips: [[0.322, -0.377, -1.598]],
+    exhaustTips: [[0.330, -0.362, -1.585]],
     exhaustTipYaw: -0.14,
     physics: {
       topSpeedScale: 1.03,
@@ -111,8 +111,8 @@ export const CAR_CATALOG = [
     weaponScale: 0.96,
     detachParts: [],
     exhaustTips: [
-      [0.46, -0.38, -1.55],
-      [-0.46, -0.38, -1.55]
+      [0.425, -0.382, -1.55],
+      [-0.425, -0.382, -1.55]
     ],
     physics: {
       topSpeedScale: 0.98,
@@ -158,8 +158,8 @@ export const CAR_CATALOG = [
     weaponScale: 1.08,
     detachParts: ['mir1l', 'mir2l', 'frontbasel1', 'spoilerl', 'sidespoilerl', 'hoodl', 'bwingl'],
     exhaustTips: [
-      [0.385, -0.264, -1.52],
-      [-0.385, -0.264, -1.52]
+      [0.385, -0.232, -1.50],
+      [-0.385, -0.232, -1.50]
     ],
     physics: {
       topSpeedScale: 1.11,
@@ -202,8 +202,8 @@ export const CAR_CATALOG = [
     weaponScale: 1.06,
     detachParts: ['488blinkersl', '488blinkersr'],
     exhaustTips: [
-      [0.316, -0.224, -1.59],
-      [-0.316, -0.224, -1.59]
+      [0.316, -0.224, -1.525],
+      [-0.316, -0.224, -1.525]
     ],
     physics: {
       topSpeedScale: 1.14,
@@ -252,8 +252,8 @@ export const CAR_CATALOG = [
     exhaustScaleX: 0.56,
     exhaustScaleZ: 0.88,
     exhaustTips: [
-      [-0.402, -0.455, -1.520],
-      [-0.277, -0.455, -1.520]
+      [-0.402, -0.425, -1.500],
+      [-0.277, -0.425, -1.500]
     ],
     physics: {
       topSpeedScale: 0.97,

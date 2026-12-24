@@ -502,10 +502,15 @@ export class CarPhysics {
 
     const mapCfg = this.trackProgress?.mapConfig;
     const hasHazardWater = mapCfg?.hazardWaterY != null;
-    const isOverHazardWater = hasHazardWater && Boolean(
-      this.track.sampleWater &&
-      this.track.sampleWater(this.position.x, this.position.y + 2.5, this.position.z) !== null
-    );
+    // Only raycast hazard water when wheels are actually missing road/curb (zero cost on normal tarmac driving!)
+    const validHitsPrecheck = roadHits + curbHits;
+    const isOverHazardWater =
+      hasHazardWater &&
+      (hits === 0 || validHitsPrecheck <= 2) &&
+      Boolean(
+        this.track.sampleWater &&
+        this.track.sampleWater(this.position.x, this.position.y + 2.5, this.position.z) !== null
+      );
 
     if (hits > 0) {
       // Prefer road/curb height if any wheel is on tarmac/curb so micro-seams never drop car
@@ -719,7 +724,9 @@ export class CarPhysics {
       if (brakeInput > 0) {
         this.braking = true;
         if (forwardSpeed > 0.5) {
-          driveForce -= 32.0 * (carPhys.brakeScale ?? 1.0) * surfaceGrip * brakeInput;
+          // Clamp brake deceleration so slow cars come to a clean stop without reversing in a single frame
+          const maxBrakeAccel = Math.max(4.0, (forwardSpeed / Math.max(0.008, dt)) + Math.max(0, driveForce));
+          driveForce -= Math.min(maxBrakeAccel, 32.0 * (carPhys.brakeScale ?? 1.0) * surfaceGrip * brakeInput);
         } else if (this.gearbox === 'auto') {
           this.gear = -1;
         }
@@ -953,10 +960,13 @@ export class CarPhysics {
     const hwA = this.halfW * 0.94;
     const hlA = this.halfL * 0.94;
 
+    const selfWorldY = this.position.y + this.airHeight;
     for (let ci = 0; ci < aiCars.length; ci++) {
       const ai = aiCars[ci];
       if (!ai || !ai.position) continue;
-      if (Math.abs(this.position.y - ai.position.y) > 2.2) continue;
+      // Use true world Y including jump height so jumping OVER a car never triggers a mid-air ghost hit
+      const aiWorldY = ai.position.y + (ai.airHeight || 0);
+      if (Math.abs(selfWorldY - aiWorldY) > 2.2) continue;
 
       const hwB = (ai.car?.halfW ?? 0.90) * 0.94;
       const hlB = (ai.car?.halfL ?? 1.56) * 0.94;
@@ -1081,6 +1091,9 @@ export class CarPhysics {
       }
       this.flipRoll += this.flipRollVel * dt;
       this.flipPitch += this.flipPitchVel * dt;
+      // Light rotational air drag so flips feel heavy and realistic instead of spinning infinitely in mid-air
+      this.flipRollVel *= Math.exp(-1.15 * dt);
+      this.flipPitchVel *= Math.exp(-1.35 * dt);
     } else {
       this.flipRoll += this.flipRollVel * dt;
       this.flipPitch += this.flipPitchVel * dt;

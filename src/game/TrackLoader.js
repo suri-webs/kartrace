@@ -312,10 +312,65 @@ function createConcreteWallTexture() {
   return tex;
 }
 
+function createAsphaltTexture() {
+  if (typeof document === 'undefined') return null;
+  const c = document.createElement('canvas');
+  c.width = 512;
+  c.height = 512;
+  const ctx = c.getContext('2d');
+  if (!ctx) return null;
+
+  ctx.fillStyle = '#474c54';
+  ctx.fillRect(0, 0, 512, 512);
+
+  // Subtle tonal asphalt patches (weathered aggregate variation)
+  for (let i = 0; i < 90; i++) {
+    const x = (Math.sin(i * 19.31) * 0.5 + 0.5) * 512;
+    const y = (Math.cos(i * 43.77) * 0.5 + 0.5) * 512;
+    const r = 18 + (i % 5) * 14;
+    ctx.fillStyle = (i & 1) ? 'rgba(96, 102, 112, 0.08)' : 'rgba(28, 31, 36, 0.09)';
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Fine crisp tarmac mineral aggregate grain
+  for (let i = 0; i < 16000; i++) {
+    const x = (Math.sin(i * 12.9898 + 0.17) * 43758.5453) % 1;
+    const y = (Math.cos(i * 78.233 + 0.43) * 24634.6345) % 1;
+    const px = Math.abs(x) * 512;
+    const py = Math.abs(y) * 512;
+    const bright = (i * 17) % 100;
+    if (bright > 62) {
+      ctx.fillStyle = 'rgba(135, 142, 152, 0.24)';
+    } else if (bright > 30) {
+      ctx.fillStyle = 'rgba(30, 33, 38, 0.26)';
+    } else {
+      ctx.fillStyle = 'rgba(182, 188, 198, 0.14)';
+    }
+    ctx.fillRect(px, py, (i % 3 === 0) ? 2 : 1, (i % 5 === 0) ? 2 : 1);
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 let sharedSbarreTex = null;
 let sharedMuroTex = null;
+let sharedAsphaltTex = null;
 
 function getSharedWallTexture(kind, anisotropy = 4) {
+  if (kind === 'asfalto') {
+    if (!sharedAsphaltTex) sharedAsphaltTex = createAsphaltTexture();
+    if (sharedAsphaltTex) sharedAsphaltTex.anisotropy = Math.max(sharedAsphaltTex.anisotropy || 1, anisotropy);
+    return sharedAsphaltTex;
+  }
   if (kind === 'sbarre') {
     if (!sharedSbarreTex) sharedSbarreTex = createArmcoBarrierTexture();
     if (sharedSbarreTex) sharedSbarreTex.anisotropy = Math.max(sharedSbarreTex.anisotropy || 1, anisotropy);
@@ -385,6 +440,9 @@ function buildMergedVisualGroup(renderBuckets) {
             const uCoord = -v.x * nVec.z + v.z * nVec.x;
             uvOut[uOff++] = uCoord * 0.16;
             uvOut[uOff++] = v.y * 0.45;
+          } else if (worldUvKind === 'asfalto') {
+            uvOut[uOff++] = v.x * 0.14;
+            uvOut[uOff++] = v.z * 0.14;
           } else if (uvAttr) {
             uvOut[uOff++] = uvAttr.getX(vi);
             uvOut[uOff++] = uvAttr.getY(vi);
@@ -582,7 +640,8 @@ export async function loadRaceTrack(scene, renderer, trackIdOrMeta = 'gp', onPro
 
       let renderMat = mat;
       if (mat.map) {
-        mat.map.anisotropy = (kind === 'road' || kind === 'curb') ? maxAniso : 1;
+        // Apply anisotropic filtering across all map textures (roads, walls, signs, buildings, trees) for crisp grazing-angle sharpness
+        mat.map.anisotropy = maxAniso;
         mat.map.colorSpace = THREE.SRGBColorSpace;
       }
 
@@ -625,6 +684,17 @@ export async function loadRaceTrack(scene, renderer, trackIdOrMeta = 'gp', onPro
           mat._wallStyledMat._worldUvKind = 'muro';
         }
         renderMat = mat._wallStyledMat;
+      } else if (lowerName.includes('asfalto') && !mat.map) {
+        if (!mat._asphaltStyledMat) {
+          const asphaltTex = getSharedWallTexture('asfalto', maxAniso);
+          mat._asphaltStyledMat = new THREE.MeshLambertMaterial({
+            map: asphaltTex,
+            color: 0xb6bcc6,
+            side: mat.side
+          });
+          mat._asphaltStyledMat._worldUvKind = 'asfalto';
+        }
+        renderMat = mat._asphaltStyledMat;
       } else {
         // Fast MeshLambertMaterial across static track geometry avoids slow per-pixel PBR/IBL cubemaps!
         if (!mat._lambertCached) {
@@ -682,7 +752,7 @@ export async function loadRaceTrack(scene, renderer, trackIdOrMeta = 'gp', onPro
         bucket = {
           material: renderMat,
           receiveShadow: kind === 'road' || kind === 'curb' || kind === 'offtrack' || isWallRail || isConcreteWall,
-          decimateCellWorld: isFineSignOrDetail ? 0 : isWallRail ? 0.07 : isConcreteWall ? 0 : isPost ? 0.12 : isDenseProp ? 0.25 : (kind === 'visual' ? 0.28 : 0),
+          decimateCellWorld: isFineSignOrDetail ? 0 : isWallRail ? 0 : isConcreteWall ? 0 : isPost ? 0 : isDenseProp ? 0.16 : (kind === 'visual' ? 0.20 : 0),
           entries: []
         };
         renderBuckets.set(bucketKey, bucket);
@@ -787,6 +857,9 @@ export async function loadRaceTrack(scene, renderer, trackIdOrMeta = 'gp', onPro
     }
 
     setGantryLights(0, true);
+    if (typeof meta.decorateTrack === 'function') {
+      meta.decorateTrack(optimizedTrack);
+    }
 
     const trackObj = {
       id: meta.id,

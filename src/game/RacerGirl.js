@@ -2256,8 +2256,8 @@ export function createRacerGirlInstance({ carModel, characterId = 'racer_girl', 
             if (vault) {
               ej.wallJump = vault;
               ej.jumpVelY = 0;
-              ej.jumpCooldown = 3.0;
-              ej.wallJumpCooldown = 3.0;
+              ej.jumpCooldown = 1.5;
+              ej.wallJumpCooldown = 1.5;
               ej.wasOnGround = false;
               ej.jumpAirAge = 0;
               jumpTakeoffShock = 1.65;
@@ -2309,14 +2309,14 @@ export function createRacerGirlInstance({ carModel, characterId = 'racer_girl', 
               ej.jumpVelY = 0;
               ej.wasOnGround = true;
               ej.wallJump = null;
-              ej.wallJumpCooldown = Math.max(ej.wallJumpCooldown || 0, 3.0);
+              ej.wallJumpCooldown = Math.max(ej.wallJumpCooldown || 0, 1.5);
               wallJumpLandingShock = 1.85;
             }
           } else {
             if (footInput?.jump && ej.jumpCooldown <= 0 && (ej.wasOnGround || ej.pos.y <= floorStandY + 0.06) && ej.jumpVelY <= 0) {
               ej.jumpVelY = isProceduralChar ? 6.1 : 6.4;
-              ej.jumpCooldown = 3.0;
-              ej.wallJumpCooldown = Math.max(ej.wallJumpCooldown || 0, 3.0);
+              ej.jumpCooldown = 1.5;
+              ej.wallJumpCooldown = Math.max(ej.wallJumpCooldown || 0, 1.5);
               ej.wasOnGround = false;
               jumpTakeoffShock = 1.75;
             }

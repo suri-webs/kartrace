@@ -37,8 +37,8 @@ export const COASTAL_HD_MAP = createStandardMapConfig({
   gridFirstBack: 6.5,
   gridRowStep: 6.2,
   bucketCellSize: 180,
-  speedScale: 0.42,
-  accelScale: 0.50,
+  speedScale: 0.44,
+  accelScale: 0.52,
   maxCorridorWidth: 11.2,
   getMaxCorridorWidth(idx) {
     // Allow driving on BOTH the West sand road and East Pirate-Ship road around the Blue Whale split
@@ -47,12 +47,14 @@ export const COASTAL_HD_MAP = createStandardMapConfig({
     if (idx >= 40 && idx <= 74) return 6.4;
     return 11.2;
   },
-  offtrackWallDist: 10.5,
+  offtrackWallDist: 11.2,
   points: COASTAL_HD_POINTS,
   hasGantryLights: false,
   autoBoundaryWalls: true,
   boundarySourceNodes: ['road_hd_001__6'],
-  boundarySourceMats: ['hd_03', 'hd_04', 'hd_06', 'hd_07', 'hd_08', 'hd_09', 'hd_10', 'hd_11', 'ht_08_1'],
+  // Exclude hd_04 (water/waterfall), hd_07 (alpha-cutout grass/seaweed/coral), and hd_11 (flat sand ground)
+  // so cars drive cleanly through foliage and only collide with real road edges, rocks, cliffs, barriers & the Blue Whale.
+  boundarySourceMats: ['hd_03', 'hd_06', 'hd_08', 'hd_09', 'hd_10', 'ht_08_1'],
   boundaryMinTangentDot: 0.58,
   boundaryMinCenterDist: 6.8,
   buildBoundaryWalls(boundaryEntries, trackProgress) {
@@ -86,9 +88,10 @@ export const COASTAL_HD_MAP = createStandardMapConfig({
       // Keep the Blue Whale approach sand ramp (pt77..pt82) completely free of angled ribbon edges
       skipEdge: (mx, _my, mz) => mx >= -186 && mx <= -173 && mz >= -58 && mz <= -28
     });
-    // Only skip downstream-facing backfaces on thin props/arches; solid canyon rocks stay closed on all faces!
+    // Only skip downstream-facing faces on overhead road arches/banners near centerline;
+    // ALL side cliffs, huts, rocks and the Blue Whale stay 100% solid from every angle!
     const skipDownstreamBackface = ({ nr, len, pr }) => {
-      if (!pr || pr.distanceFromCenter >= 38.0) return false;
+      if (!pr || pr.distanceFromCenter >= 7.2) return false;
       const fdot = (nr.x * pr.tangent.x + nr.z * pr.tangent.z) / len;
       return fdot > 0.25;
     };
@@ -97,7 +100,7 @@ export const COASTAL_HD_MAP = createStandardMapConfig({
       ribbonGeo,
       minDy: 0.35,
       maxNormalY: 0.56,
-      minCenterDist: 5.2,
+      minCenterDist: 5.4,
       maxYDiff: 3.4,
       skipTriangle: skipDownstreamBackface
     });
@@ -110,11 +113,10 @@ export const COASTAL_HD_MAP = createStandardMapConfig({
     });
     const whaleGeo = buildCombinedBarrierWalls(whaleEntries, trackProgress, {
       ribbonGeo: rockGeo,
-      minDy: 0.35,
-      maxNormalY: 0.58,
+      minDy: 0.32,
+      maxNormalY: 0.62,
       minCenterDist: 0,
-      maxYDiff: 2.8,
-      skipTriangle: skipDownstreamBackface
+      maxYDiff: 3.2
     });
     if (!whaleGeo) return null;
 

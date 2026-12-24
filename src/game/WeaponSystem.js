@@ -2842,8 +2842,13 @@ export class WeaponSystem {
       }
 
       if (hitLocal) {
-        if (onWeaponImpact && this._localIdSet.has(p.ownerId)) {
-          onWeaponImpact({ shooterId: p.ownerId, targetId: hitLocal.id, weaponId: p.def.id });
+        if (onWeaponImpact) {
+          onWeaponImpact({
+            shooterId: p.ownerId,
+            targetId: hitLocal.id,
+            weaponId: p.def.id,
+            isLocalVictim: p.def.id !== 'snowball'
+          });
         }
         const hitCb = hitLocal.onHit || onHitBanner;
         if (hitLocal.physics.applyWeaponHit) {
@@ -2888,7 +2893,7 @@ export class WeaponSystem {
             this._spawnExplosion(hitCar.position, p.def, true);
             if (hitOk) {
               if (onWeaponImpact && this._localIdSet.has(p.ownerId)) {
-                onWeaponImpact({ shooterId: p.ownerId, targetId: hitCar.id, weaponId: p.def.id });
+                onWeaponImpact({ shooterId: p.ownerId, targetId: hitCar.id, weaponId: p.def.id, flipped: false });
               }
               if (this._localIdSet.has(p.ownerId)) this._addKill(p.ownerId);
               if (this._mp.enabled && hitCar.isRemote && this._mp.onWeaponHit) {
@@ -2919,11 +2924,14 @@ export class WeaponSystem {
                 if (lr.car?.setWrecked) {
                   lr.car.setWrecked(true, this.particles, lp.velocity, lp.position.y);
                 }
+                if (onWeaponImpact) {
+                  onWeaponImpact({ shooterId: p.ownerId, targetId: lr.id, weaponId: p.def.id, isLocalVictim: true });
+                }
               }
             }
             if (hitOk) {
               if (onWeaponImpact && this._localIdSet.has(p.ownerId)) {
-                onWeaponImpact({ shooterId: p.ownerId, targetId: hitCar.id, weaponId: p.def.id });
+                onWeaponImpact({ shooterId: p.ownerId, targetId: hitCar.id, weaponId: p.def.id, flipped: true });
               }
               if (this._localIdSet.has(p.ownerId)) this._addKill(p.ownerId);
               if (this._mp.enabled && hitCar.isRemote && this._mp.onWeaponHit) {
