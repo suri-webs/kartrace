@@ -422,6 +422,18 @@ export class SplitHUD {
       this._trackBgCanvas.height = h;
       const bctx = this._trackBgCtx;
       bctx.clearRect(0, 0, w, h);
+      const strokeSplitPath = () => {
+        bctx.strokeStyle = 'rgba(255,255,255,0.22)';
+        bctx.lineWidth = 7;
+        bctx.lineCap = 'round';
+        bctx.lineJoin = 'round';
+        bctx.stroke();
+
+        bctx.strokeStyle = 'rgba(241,245,249,0.92)';
+        bctx.lineWidth = 3;
+        bctx.stroke();
+      };
+
       bctx.beginPath();
       for (let i = 0; i < this.mapPts.length; i++) {
         const mx = ox + (this.mapPts[i].x - b.minX) * scale;
@@ -430,15 +442,22 @@ export class SplitHUD {
         else bctx.lineTo(mx, mz);
       }
       if (!this.trackProgress?.isPointToPoint) bctx.closePath();
-      bctx.strokeStyle = 'rgba(255,255,255,0.22)';
-      bctx.lineWidth = 7;
-      bctx.lineCap = 'round';
-      bctx.lineJoin = 'round';
-      bctx.stroke();
+      strokeSplitPath();
 
-      bctx.strokeStyle = 'rgba(241,245,249,0.92)';
-      bctx.lineWidth = 3;
-      bctx.stroke();
+      const branches = this.trackProgress?.mapConfig?.minimapBranches;
+      if (Array.isArray(branches)) {
+        for (const branch of branches) {
+          if (!Array.isArray(branch) || branch.length < 2) continue;
+          bctx.beginPath();
+          for (let i = 0; i < branch.length; i++) {
+            const mx = ox + (branch[i][0] - b.minX) * scale;
+            const mz = oz + (branch[i][2] - b.minZ) * scale;
+            if (i === 0) bctx.moveTo(mx, mz);
+            else bctx.lineTo(mx, mz);
+          }
+          strokeSplitPath();
+        }
+      }
     }
 
     ctx.clearRect(0, 0, w, h);

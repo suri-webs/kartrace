@@ -1449,22 +1449,28 @@ export class WeaponSystem {
   }
 
   _pickRandomLootSpot(track, trackProgress, zoneMin, zoneMax) {
-    const progress = zoneMin + Math.random() * (zoneMax - zoneMin);
-    const sample = trackProgress.sampleAtProgress(progress);
-    const laneSpread = Math.min(3.4, trackProgress.laneSpread || 2.2);
-    const lateral = (Math.random() * 2 - 1) * laneSpread * 0.85;
-    const rx = -sample.tangent.z;
-    const rz = sample.tangent.x;
-    const x = sample.pos.x + rx * lateral;
-    const z = sample.pos.z + rz * lateral;
-    let y = sample.pos.y;
-    if (track?.sampleGround) {
-      const g = track.sampleGround(x, sample.pos.y + 4.0, z);
-      if (g && g.y >= sample.pos.y - 3.5) {
-        y = g.y;
+    const isValidFn = track?.meta?.isValidSpawnPoint;
+    let best = null;
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const progress = zoneMin + Math.random() * (zoneMax - zoneMin);
+      const sample = trackProgress.sampleAtProgress(progress);
+      const laneSpread = Math.min(3.4, trackProgress.laneSpread || 2.2);
+      const lateral = (Math.random() * 2 - 1) * laneSpread * 0.85;
+      const rx = -sample.tangent.z;
+      const rz = sample.tangent.x;
+      const x = sample.pos.x + rx * lateral;
+      const z = sample.pos.z + rz * lateral;
+      let y = sample.pos.y;
+      if (track?.sampleGround) {
+        const g = track.sampleGround(x, sample.pos.y + 4.0, z);
+        if (g && g.y >= sample.pos.y - 3.5) {
+          y = g.y;
+        }
       }
+      best = { pos: new THREE.Vector3(x, y, z), zoneMin, zoneMax };
+      if (!isValidFn || isValidFn(x, z)) return best;
     }
-    return { pos: new THREE.Vector3(x, y, z), zoneMin, zoneMax };
+    return best;
   }
 
   spawnLootboxes(track, trackProgress) {

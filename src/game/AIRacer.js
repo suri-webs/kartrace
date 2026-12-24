@@ -619,7 +619,7 @@ export class AIRacer {
     const cornerDrop = effTurn > 0.14
       ? Math.pow(THREE.MathUtils.clamp((effTurn - 0.14) / 1.30, 0, 1), 0.78) * 36.5
       : 0;
-    const cornerSpeed = THREE.MathUtils.clamp(52 - cornerDrop, 12.0, 52) * this.paceFactor * mapSpeedScale;
+    let cornerSpeed = THREE.MathUtils.clamp(52 - cornerDrop, 12.0, 52) * this.paceFactor * mapSpeedScale;
 
     // 2. Smart Overtake & Wall-Aware Bypass Brain (works on straightaways AND 180-degree hairpins!)
     if (this.avoidHoldTimer > 0) this.avoidHoldTimer = Math.max(0, this.avoidHoldTimer - dt);
@@ -751,6 +751,30 @@ export class AIRacer {
       aimZ = targetZ + this._right.z * holdLane;
     } else {
       this.avoidLatTarget = null;
+    }
+
+    if (typeof mapCfg?.getAiAimOverride === 'function') {
+      const ov = mapCfg.getAiAimOverride({
+        selfPos: this.position,
+        proj,
+        aimX,
+        aimZ,
+        lookDist,
+        gridSlot: this.gridSlot,
+        laneOffset: this.laneOffset
+      });
+      if (ov) {
+        aimX = ov.aimX;
+        aimZ = ov.aimZ;
+        if (ov.maxCornerSpeedMul) cornerSpeed *= ov.maxCornerSpeedMul;
+      }
+    }
+    if (typeof mapCfg?.clampAiTarget === 'function') {
+      const clampedAim = mapCfg.clampAiTarget(aimX, aimZ, this.gridSlot);
+      if (clampedAim) {
+        aimX = clampedAim.x;
+        aimZ = clampedAim.z;
+      }
     }
 
     const desiredYaw = Math.atan2(aimX - this.position.x, aimZ - this.position.z);

@@ -102,6 +102,17 @@ export class HUD {
     const bctx = this.trackBg.getContext('2d');
     bctx.clearRect(0, 0, this.trackBg.width, this.trackBg.height);
     const pts = this.trackProgress.points;
+    const strokeTrackPath = () => {
+      bctx.lineCap = 'round';
+      bctx.lineJoin = 'round';
+      bctx.lineWidth = 8.5;
+      bctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+      bctx.stroke();
+      bctx.lineWidth = 4.6;
+      bctx.strokeStyle = '#ffffff';
+      bctx.stroke();
+    };
+
     bctx.beginPath();
     for (let i = 0; i < pts.length; i++) {
       const [mx, my] = this.toMap(pts[i].x, pts[i].z);
@@ -109,14 +120,21 @@ export class HUD {
       else bctx.lineTo(mx, my);
     }
     if (!this.trackProgress.isPointToPoint) bctx.closePath();
-    bctx.lineCap = 'round';
-    bctx.lineJoin = 'round';
-    bctx.lineWidth = 8.5;
-    bctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
-    bctx.stroke();
-    bctx.lineWidth = 4.6;
-    bctx.strokeStyle = '#ffffff';
-    bctx.stroke();
+    strokeTrackPath();
+
+    const branches = this.trackProgress.mapConfig?.minimapBranches;
+    if (Array.isArray(branches)) {
+      for (const branch of branches) {
+        if (!Array.isArray(branch) || branch.length < 2) continue;
+        bctx.beginPath();
+        for (let i = 0; i < branch.length; i++) {
+          const [bx, by] = this.toMap(branch[i][0], branch[i][2]);
+          if (i === 0) bctx.moveTo(bx, by);
+          else bctx.lineTo(bx, by);
+        }
+        strokeTrackPath();
+      }
+    }
 
     // Start/finish checkered flag cleanly beside start line
     const [sx, sy] = this.toMap(pts[0].x, pts[0].z);
