@@ -3,12 +3,6 @@ import { SURFACE } from './TrackLoader.js';
 
 // Realistic 6-speed gearbox ratios calibrated for progressive real-car acceleration through every gear
 const GEAR_MAX_SPEEDS = [0, 11.5, 20.5, 29.5, 38.5, 46.5, 54.0];
-const WHEEL_OFFSETS = [
-  [0.82, 1.5],
-  [-0.82, 1.5],
-  [0.82, -1.2],
-  [-0.82, -1.2]
-];
 // Car length is 3.2m; display scale maps controllable track speed to sporty km/h readout
 export const SPEED_DISPLAY_SCALE = 1.85;
 
@@ -354,10 +348,6 @@ export class CarPhysics {
     }
 
     if (spd >= 10.5 && this.airHeight < 0.25) {
-      const fx = Math.sin(this.yaw);
-      const fz = Math.cos(this.yaw);
-      const rx = fz;
-      const rz = -fx;
       const fwdDot = rxN * fx + rzN * fz;
       const sideSign = (rxN * rx + rzN * rz) >= 0 ? -1 : 1;
       const sev = THREE.MathUtils.clamp((spd - 10.5) / 34, 0.2, 1.0);
@@ -437,13 +427,19 @@ export class CarPhysics {
     let curbHits = 0;
     let offHits = 0;
 
+    const wOffX = Math.max(0.62, this.halfW * 0.88);
+    const wOffFront = Math.max(0.95, this.halfL * 0.82);
+    const wOffRear = -Math.max(0.85, this.halfL * 0.72);
+    const wheelSpanX = wOffX * 2;
+    const wheelSpanZ = wOffFront - wOffRear;
+
     if (useAltAiSample) {
       this._groundTick = (this._groundTick + 1) & 1;
       for (let i = 0; i < 4; i++) {
         const doSample = (i === 0 || i === 3) ? this._groundTick === 0 : this._groundTick === 1;
         if (doSample) {
-          const wxLocal = WHEEL_OFFSETS[i][0];
-          const wzLocal = WHEEL_OFFSETS[i][1];
+          const wxLocal = (i % 2 === 0 ? wOffX : -wOffX);
+          const wzLocal = (i < 2 ? wOffFront : wOffRear);
           const wx = this.position.x + this._right.x * wxLocal + this._forward.x * wzLocal;
           const wz = this.position.z + this._right.z * wxLocal + this._forward.z * wzLocal;
           const g = this.track.sampleGround(wx, rayStartY, wz);
@@ -478,8 +474,8 @@ export class CarPhysics {
       wheelY[3] = roadRefY;
 
       for (let i = 0; i < 4; i++) {
-        const wxLocal = WHEEL_OFFSETS[i][0];
-        const wzLocal = WHEEL_OFFSETS[i][1];
+        const wxLocal = (i % 2 === 0 ? wOffX : -wOffX);
+        const wzLocal = (i < 2 ? wOffFront : wOffRear);
         const wx = this.position.x + this._right.x * wxLocal + this._forward.x * wzLocal;
         const wz = this.position.z + this._right.z * wxLocal + this._forward.z * wzLocal;
         const g = this.track.sampleGround(wx, rayStartY, wz);
@@ -505,22 +501,42 @@ export class CarPhysics {
     }
 
     const mapCfg = this.trackProgress?.mapConfig;
+    const hasHazardWater = mapCfg?.hazardWaterY != null;
+    const isOverHazardWater = hasHazardWater && Boolean(
+      this.track.sampleWater &&
+      this.track.sampleWater(this.position.x, this.position.y + 2.5, this.position.z) !== null
+    );
 
     if (hits > 0) {
       // Prefer road/curb height if any wheel is on tarmac/curb so micro-seams never drop car
       const validSurfaceHits = roadHits + curbHits;
       avgY = validSurfaceHits > 0 ? roadSumY / validSurfaceHits : avgY / hits;
-      // Only sample center chassis height when fewer than 4 wheels hit valid road/curb surface
-      if (validSurfaceHits < 4) {
-        const centerG = this.track.sampleGround(this.position.x, rayStartY, this.position.z);
-        if (centerG && centerG.y >= roadRefY - 5.2 && (centerG.surface === SURFACE.ROAD || centerG.surface === SURFACE.CURB)) {
+      const centerG = (validSurfaceHits < 4)
+        ? this.track.sampleGround(this.position.x, rayStartY, this.position.z)
+        : null;
+      const centerOnRoad = Boolean(
+        centerG &&
+        centerG.y >= roadRefY - 5.2 &&
+        (centerG.surface === SURFACE.ROAD || centerG.surface === SURFACE.CURB)
+      );
+
+      // Over a bridge/hazard pond: if the car's center is off the road edge over water, drop immediately!
+      if (isOverHazardWater && !centerOnRoad && validSurfaceHits <= 2) {
+        const fallFloor = mapCfg.hazardWaterY - 0.65;
+        const worldYBefore = this.position.y + this.airHeight;
+        this.position.y = fallFloor;
+        this.airHeight = Math.max(0.08, worldYBefore - fallFloor);
+        this.prevGroundY = fallFloor;
+        offHits = 4;
+      } else {
+        // Only sample center chassis height when fewer than 4 wheels hit valid road/curb surface
+        if (centerOnRoad) {
           avgY = Math.max(avgY, centerG.y);
         }
-      }
-      // Only rescue from genuine under-world gaps, never override valid banked road/curb raycasts
-      if (validSurfaceHits === 0 && curProj.distanceFromCenter < 24 && avgY < roadRefY - 4.8) {
-        avgY = roadRefY;
-      }
+        // Only rescue from genuine under-world gaps, never override valid banked road/curb raycasts or hazard water drops
+        if (validSurfaceHits === 0 && !isOverHazardWater && curProj.distanceFromCenter < 24 && avgY < roadRefY - 4.8) {
+          avgY = roadRefY;
+        }
 
       const prevUpVel = this.groundVertVel || 0;
       if (this.prevGroundY === null) this.prevGroundY = avgY;
@@ -534,21 +550,21 @@ export class CarPhysics {
       const worldYBefore = this.position.y + this.airHeight;
       const diff = avgY - this.position.y;
       const launchUpVel = Math.max(prevUpVel, -(this.slopePitch || 0) * forwardSpeed);
-      const projectedWorldY = worldYBefore + Math.max(0, launchUpVel) * clampedDt - 10.0 * clampedDt * clampedDt;
-      const isLedgeDrop = diff < -0.55 && forwardSpeed > 1.5;
-      const isCrestPop = forwardSpeed > 13 && projectedWorldY - avgY > 0.36 && launchUpVel > 4.5;
+      const projectedWorldY = worldYBefore + Math.max(0, launchUpVel) * clampedDt - 8.75 * clampedDt * clampedDt;
+      const isLedgeDrop = diff < -0.50 && forwardSpeed > 1.2;
+      const isCrestPop = forwardSpeed > 11.5 && projectedWorldY - avgY > 0.30 && launchUpVel > 3.6;
       const crestLaunch =
         this.airHeight <= 0.02 &&
-        Math.abs(this.flipRoll) < 0.5 &&
+        Math.abs(this.flipRoll) < 0.55 &&
         (isCrestPop || isLedgeDrop);
 
       if (crestLaunch) {
-        // Ballistic ramp/crest/cliff launch preserving upward & forward ramp momentum at all speeds
-        this.airHeight = Math.max(0.08, worldYBefore - avgY);
-        const minRampPop = diff < -2.0 && forwardSpeed > 7.5
-          ? THREE.MathUtils.clamp(forwardSpeed * 0.22, 1.8, 5.2)
-          : (isCrestPop ? 2.2 : 0.0);
-        this.airVelY = THREE.MathUtils.clamp(Math.max(launchUpVel, minRampPop), -1.5, 8.5);
+        // Realistic ballistic ramp/bridge launch preserving upward & forward momentum smoothly
+        this.airHeight = Math.max(0.10, worldYBefore - avgY);
+        const minRampPop = diff < -1.8 && forwardSpeed > 7.5
+          ? THREE.MathUtils.clamp(forwardSpeed * 0.16, 1.2, 3.8)
+          : (isCrestPop ? 1.8 : 0.0);
+        this.airVelY = THREE.MathUtils.clamp(Math.max(launchUpVel, minRampPop), -2.5, 9.5);
         this.position.y = avgY;
       } else if (Math.abs(diff) < 1.8) {
         this.position.y = THREE.MathUtils.lerp(this.position.y, avgY, 1 - Math.exp(-32 * dt));
@@ -570,17 +586,23 @@ export class CarPhysics {
 
       const targetSlopePitch =
         this.airHeight > 0.22
-          ? THREE.MathUtils.clamp(Math.atan2(-this.airVelY, Math.max(8, Math.abs(forwardSpeed))), -0.32, 0.22)
-          : THREE.MathUtils.clamp(Math.atan2(rearY - frontY, 2.7), -0.30, 0.30);
+          ? THREE.MathUtils.clamp(-this.airVelY * 0.032, -0.34, 0.26)
+          : THREE.MathUtils.clamp(Math.atan2(rearY - frontY, wheelSpanZ), -0.30, 0.30);
       const targetSlopeRoll =
         this.airHeight > 0.22
           ? 0
-          : THREE.MathUtils.clamp(Math.atan2(leftY - rightY, 1.64), -0.32, 0.32);
+          : THREE.MathUtils.clamp(Math.atan2(leftY - rightY, wheelSpanX), -0.32, 0.32);
       const attitudeRate = this.airHeight > 0.22 ? 5.5 : 14.0;
       this.slopePitch = THREE.MathUtils.lerp(this.slopePitch || 0, targetSlopePitch, 1 - Math.exp(-attitudeRate * dt));
       this.slopeRoll = THREE.MathUtils.lerp(this.slopeRoll || 0, targetSlopeRoll, 1 - Math.exp(-attitudeRate * dt));
+        this.groundNormal.set(
+          -Math.sin(this.slopeRoll) * this._right.x + Math.sin(this.slopePitch) * this._forward.x,
+          Math.cos(this.slopeRoll) * Math.cos(this.slopePitch),
+          -Math.sin(this.slopeRoll) * this._right.z + Math.sin(this.slopePitch) * this._forward.z
+        ).normalize();
+      }
     } else {
-      if (mapCfg?.hazardWaterY != null && (this.position.y <= mapCfg.hazardWaterY + 2.5 || curProj.distanceFromCenter > 16)) {
+      if (hasHazardWater && (isOverHazardWater || this.position.y <= mapCfg.hazardWaterY + 2.5 || curProj.distanceFromCenter > 16)) {
         // Open water / abyss off bridge: let gravity pull the car down into the pond before respawning
         const fallFloor = mapCfg.hazardWaterY - 0.65;
         const worldYBefore = this.position.y + this.airHeight;
@@ -667,12 +689,12 @@ export class CarPhysics {
       }
     } else if (!isFlipped && !isAirborne && this.gear === -1) {
       const reverseLimit = -10.5 * speedScale;
-      if (brakeInput) {
+      if (brakeInput > 0) {
         if (forwardSpeed > reverseLimit) {
-          driveForce = -9.5 * accelScale;
+          driveForce = -9.5 * accelScale * brakeInput;
         }
       } else if (throttle && forwardSpeed < -0.4) {
-        driveForce = 20.0 * accelScale;
+        driveForce = 20.0 * accelScale * throttle;
         this.braking = true;
       }
     } else if (!isFlipped && !isAirborne && this.gear >= 1) {
@@ -800,12 +822,12 @@ export class CarPhysics {
 
         const yawAccel = (fyF * Lf - fyR * Lr) / Iz;
         this.angularVel += yawAccel * subDt;
-        // Responsive yaw damping + true self-aligning caster torque (deep fast drifts without 180° spinouts)
+        // Responsive yaw damping + true self-aligning caster torque (forward motion only so reverse never spins out!)
         const driftAngle = Math.atan2(vLat, absFwd);
         const baseYawDamp = THREE.MathUtils.lerp(2.1, 3.5, speedNorm);
         const yawDamp = handbrake || Math.abs(driftAngle) > 0.22 ? THREE.MathUtils.lerp(2.6, 3.3, speedNorm) : baseYawDamp;
         this.angularVel *= Math.exp(-yawDamp * subDt);
-        if (Math.abs(driftAngle) > 0.48) {
+        if (vFwd > 3.0 && Math.abs(driftAngle) > 0.48) {
           this.angularVel += Math.sign(driftAngle) * (Math.abs(driftAngle) - 0.48) * (handbrake ? 18.5 : 10.5) * subDt;
         }
 
@@ -832,8 +854,6 @@ export class CarPhysics {
           }
         }
         if (!handbrake && Math.abs(steerInput) < 0.08 && Math.abs(vLat) < 3.5) {
-          const mFx = Math.sin(midYaw);
-          const mFz = Math.cos(midYaw);
           const curFwd2 = this.velocity.x * mFx + this.velocity.z * mFz;
           const curLat2 = (this.velocity.x * mLx + this.velocity.z * mLz) * Math.exp(-2.2 * subDt);
           this.velocity.x = mFx * curFwd2 + mLx * curLat2;
@@ -854,7 +874,16 @@ export class CarPhysics {
       this.angularVel *= 0.5;
     }
 
-    const postSpd = Math.hypot(postFwd, postLat);
+    const maxCapMs = carPhys.maxSpeedKmh > 0 ? carPhys.maxSpeedKmh / (3.6 * SPEED_DISPLAY_SCALE) : Infinity;
+    const postSpdPreCap = Math.hypot(postFwd, postLat);
+    if (postSpdPreCap > maxCapMs) {
+      const capScale = maxCapMs / postSpdPreCap;
+      this.velocity.x *= capScale;
+      this.velocity.z *= capScale;
+      newForward *= capScale;
+    }
+
+    const postSpd = Math.min(postSpdPreCap, maxCapMs);
     const slipRatio = Math.abs(postLat) / Math.max(5.5, postSpd);
     this.slipAmount = THREE.MathUtils.clamp(
       slipRatio * 2.1 + (handbrake && postSpd > 5 ? 0.42 : 0),
@@ -1030,18 +1059,18 @@ export class CarPhysics {
     this.pitch = (this.slopePitch || 0) + THREE.MathUtils.clamp(dynamicPitch, -0.065, 0.085);
     this.roll = (this.slopeRoll || 0) + THREE.MathUtils.clamp(dynamicRoll, -0.075, 0.075);
 
-    // Step realistic gravity, ground bounce & roof-scrape rollover physics
+    // Step realistic gravity, weighted suspension landing & roof-scrape rollover physics
     if (this.airHeight > 0 || this.airVelY > 0) {
-      this.airVelY -= 20.0 * dt;
+      this.airVelY -= 17.5 * dt;
       this.airHeight += this.airVelY * dt;
       if (this.airHeight <= 0) {
         const preLandVelY = this.airVelY;
         this.airHeight = 0;
-        this.landingPitchKick = THREE.MathUtils.clamp(-preLandVelY * 0.011, 0.015, 0.09);
-        if (preLandVelY < -4.2) {
-          this.airVelY = -preLandVelY * 0.22; // Heavy realistic chassis bounce
-          if (preLandVelY < -10.5) {
-            this.lastWallImpact = Math.max(this.lastWallImpact, Math.min(0.65, -preLandVelY / 20));
+        this.landingPitchKick = THREE.MathUtils.clamp(-preLandVelY * 0.012, 0.018, 0.095);
+        if (preLandVelY < -6.2) {
+          this.airVelY = -preLandVelY * 0.16; // Weighted realistic suspension rebound
+          if (preLandVelY < -11.0) {
+            this.lastWallImpact = Math.max(this.lastWallImpact, Math.min(0.65, -preLandVelY / 22));
           }
           // Scrub angular spin on tarmac hit
           this.flipRollVel *= 0.65;
@@ -1091,7 +1120,11 @@ export class CarPhysics {
       }
     }
 
-    if (mapCfg?.hazardWaterY != null && hits === 0 && (this.position.y + this.airHeight) <= mapCfg.hazardWaterY + 0.12) {
+    if (
+      mapCfg?.hazardWaterY != null &&
+      (this.position.y + this.airHeight) <= mapCfg.hazardWaterY + 0.12 &&
+      (hits === 0 || this.position.y <= mapCfg.hazardWaterY + 0.05)
+    ) {
       this._hazardPos.copy(this.position).setY(mapCfg.hazardWaterY + 0.12);
       const count = this.trackProgress.count;
       const backSteps = mapCfg.hazardRespawnBack ?? 10;

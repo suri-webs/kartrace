@@ -53,14 +53,15 @@ export const STUNT_CIRCUIT_MAP = createStandardMapConfig({
   collisionOnlyMats: ['road_xs_001__0'],
   roadPatterns: ['road_xs_001__0', 'road_xs02_06', 'road_xs_03'],
   curbPatterns: ['road_xs02_07'],
-  offtrackPatterns: ['xs02_08', 'xs02_11', 'xs02_water'],
+  offtrackPatterns: ['xs02_08', 'xs02_11'],
   waterMats: ['xs02_water', 'xs02_water_1'],
-  waterStyle: { opacity: 0.85, shallow: 0x22b8dc, deep: 0x0f5fae, rippleScale: 0.3 },
+  waterStyle: { opacity: 0.82, shallow: 0x0ea4b5, deep: 0x064380, rippleScale: 0.36 },
   wallPatterns: ['xs02_02', 'xs02_03', 'xs02_04', 'xs02_05', 'xs02_09', 'xs02_10'],
   classifyObject(objName, matName) {
     const o = (objName || '').toLowerCase();
     const m = (matName || '').toLowerCase();
     if (o.startsWith('daoju_')) return 'visual';
+    if (m.includes('xs02_water')) return 'visual';
     // Only actual road_xs_* meshes / road textures form drivable asphalt
     if (o.startsWith('road_xs_')) return 'road';
     if (m.includes('road_xs_001') || m.includes('road_xs02_06') || m.includes('road_xs_03')) return 'road';

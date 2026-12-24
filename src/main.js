@@ -3394,8 +3394,8 @@ function emitWaterSplash(carModel, physics, dt) {
   for (let i = 0; i < _splashContacts.length; i++) {
     const c = _splashContacts[i];
     const wy = track.sampleWater(c.x, c.y + 2.5, c.z);
-    // Wheel must actually be in/under the water surface (small tolerance above it)
-    if (wy === null || wy < c.y - 0.25 || wy > c.y + 2.0) continue;
+    // Wheel must actually be submerged in water (never fire spray over dry sand slightly above sea level)
+    if (wy === null || wy < c.y + 0.02 || wy > c.y + 1.4) continue;
     _splashPos.set(c.x, wy + 0.03, c.z);
     const side = (i % 2 === 0 ? 1 : -1);
     _splashSprayOpts.baseVelX = -dx * speed * 0.18 - dz * side * (1.0 + spdFrac * 2.2);

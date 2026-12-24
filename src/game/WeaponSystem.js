@@ -2016,9 +2016,14 @@ export class WeaponSystem {
           const t = Math.min(1, st.animAge / 0.42);
           const kick = Math.sin(t * Math.PI) * (1 - t * 0.35);
           st.group.rotation.x = -kick * 0.18;
-          if (t >= 1) st.fireAnimPlaying = false;
+          if (t >= 1) {
+            st.fireAnimPlaying = false;
+            st.group.rotation.x = 0;
+          }
         } else {
-          st.group.rotation.x = Math.sin(st.animAge * 3.5) * 0.025;
+          st.group.rotation.x = 0;
+          st.group.position.y = 0;
+          st.group.position.z = 0;
         }
       }
     } else if (st.group) {
@@ -2027,10 +2032,16 @@ export class WeaponSystem {
         const kick = Math.sin(t * Math.PI) * (1 - t * 0.3);
         st.group.rotation.x = -kick * 0.28;
         st.group.position.z = -kick * 0.18;
-        if (t >= 1) st.fireAnimPlaying = false;
+        st.group.position.y = 0;
+        if (t >= 1) {
+          st.fireAnimPlaying = false;
+          st.group.rotation.x = 0;
+          st.group.position.z = 0;
+        }
       } else {
-        st.group.rotation.x = -0.04 + Math.sin(st.animAge * 3.8) * 0.035;
-        st.group.position.y = Math.sin(st.animAge * 5.0) * 0.014;
+        st.group.rotation.x = 0;
+        st.group.position.y = 0;
+        st.group.position.z = 0;
       }
     }
 

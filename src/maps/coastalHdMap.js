@@ -43,6 +43,8 @@ export const COASTAL_HD_MAP = createStandardMapConfig({
   getMaxCorridorWidth(idx) {
     // Allow driving on BOTH the West sand road and East Pirate-Ship road around the Blue Whale split
     if (idx >= 82 && idx <= 95) return 56.0;
+    // Keep cars cleanly off overhanging underwater canyon rocks (pt40..pt74)
+    if (idx >= 40 && idx <= 74) return 6.4;
     return 11.2;
   },
   offtrackWallDist: 10.5,
@@ -51,7 +53,7 @@ export const COASTAL_HD_MAP = createStandardMapConfig({
   autoBoundaryWalls: true,
   boundarySourceNodes: ['road_hd_001__6'],
   boundarySourceMats: ['hd_03', 'hd_04', 'hd_06', 'hd_07', 'hd_08', 'hd_09', 'hd_10', 'hd_11', 'ht_08_1'],
-  boundaryMinTangentDot: 0.62,
+  boundaryMinTangentDot: 0.58,
   boundaryMinCenterDist: 6.8,
   buildBoundaryWalls(boundaryEntries, trackProgress) {
     const ribbonEntries = boundaryEntries.filter((e) => e.matName && e.matName.includes('road_hd_001'));
@@ -62,27 +64,29 @@ export const COASTAL_HD_MAP = createStandardMapConfig({
       (e) =>
         e.objName &&
         !e.objName.includes('hd_09_05') &&
-        (e.objName.includes('hd_09_02') ||
-          e.objName.includes('hd_09_03') ||
-          e.objName.includes('hd_06_01'))
+        (e.objName.includes('hd_09_') ||
+          e.objName.includes('hd_08_') ||
+          e.objName.includes('hd_06_'))
     );
     const envEntries = boundaryEntries.filter(
       (e) =>
         e.matName &&
         !e.matName.includes('road_hd_001') &&
         !e.matName.includes('hd_04_1') &&
+        !e.matName.includes('cw_noise10') &&
         !(e.objName && e.objName.includes('hd_pb')) &&
         !whaleEntries.includes(e) &&
         !rockEntries.includes(e)
     );
 
     const ribbonGeo = buildTangentFilteredBoundaryWalls(ribbonEntries, trackProgress, {
-      minTangentDot: this.boundaryMinTangentDot ?? 0.62,
+      minTangentDot: this.boundaryMinTangentDot ?? 0.58,
       minCenterDist: this.boundaryMinCenterDist ?? 6.8,
-      maxYDelta: 7.5
+      maxYDelta: 7.5,
+      // Keep the Blue Whale approach sand ramp (pt77..pt82) completely free of angled ribbon edges
+      skipEdge: (mx, _my, mz) => mx >= -186 && mx <= -173 && mz >= -58 && mz <= -28
     });
-    // Skip downstream-facing exit/backface triangles near road/split lanes
-    // (prevents invisible backface traps when driving beside arches or the Blue Whale).
+    // Only skip downstream-facing backfaces on thin props/arches; solid canyon rocks stay closed on all faces!
     const skipDownstreamBackface = ({ nr, len, pr }) => {
       if (!pr || pr.distanceFromCenter >= 38.0) return false;
       const fdot = (nr.x * pr.tangent.x + nr.z * pr.tangent.z) / len;
@@ -93,17 +97,16 @@ export const COASTAL_HD_MAP = createStandardMapConfig({
       ribbonGeo,
       minDy: 0.35,
       maxNormalY: 0.56,
-      minCenterDist: 4.8,
+      minCenterDist: 5.2,
       maxYDiff: 3.4,
       skipTriangle: skipDownstreamBackface
     });
     const rockGeo = buildCombinedBarrierWalls(rockEntries, trackProgress, {
       ribbonGeo: envGeo,
-      minDy: 0.35,
-      maxNormalY: 0.58,
-      minCenterDist: 3.2,
-      maxYDiff: 2.8,
-      skipTriangle: skipDownstreamBackface
+      minDy: 0.30,
+      maxNormalY: 0.72,
+      minCenterDist: 5.8,
+      maxYDiff: 4.5
     });
     const whaleGeo = buildCombinedBarrierWalls(whaleEntries, trackProgress, {
       ribbonGeo: rockGeo,
@@ -158,8 +161,8 @@ export const COASTAL_HD_MAP = createStandardMapConfig({
   roadPatterns: ['road_hd_001__6', 'road_hd_01', 'road_hd_05', 'hd_15'],
   curbPatterns: [],
   offtrackPatterns: ['hd_02', 'hd_11'],
-  waterMats: ['hd_04', 'hd_04_2'],
-  waterStyle: { opacity: 0.8, shallow: 0x1fd3c6, deep: 0x0b63a8, rippleScale: 0.3 },
+  waterMats: ['hd_04', 'hd_04_2', 'cw_noise10_zj2'],
+  waterStyle: { opacity: 0.8, shallow: 0x0ea4b5, deep: 0x064178, rippleScale: 0.34 },
   wallPatterns: [],
   environment: {
     skyColor: 0x7bc2f5,

@@ -41,8 +41,8 @@ function buildSolidFenceWalls(entries, trackProgress) {
 
       mid.set((a.x + b.x + c.x) / 3, (a.y + b.y + c.y) / 3, (a.z + b.z + c.z) / 3);
       const pr = trackProgress.project(mid, -1);
-      if (pr.distanceFromCenter < 4.2 || pr.distanceFromCenter > 22.5) continue;
-      if (mid.y < pr.roadRefY - 0.6 || mid.y > pr.roadRefY + 2.5) continue;
+      if (pr.distanceFromCenter < 3.0 || pr.distanceFromCenter > 22.5) continue;
+      if (mid.y < pr.roadRefY - 0.6 || mid.y > pr.roadRefY + 2.8) continue;
 
       // Pick the widest horizontal edge of this fence triangle to span rail gaps solidly
       const dab = Math.hypot(b.x - a.x, b.z - a.z);
@@ -64,7 +64,7 @@ function buildSolidFenceWalls(entries, trackProgress) {
       if (best < 0.08) continue;
 
       const botY = Math.min(a.y, b.y, c.y, pr.roadRefY) - 0.8;
-      const topY = Math.max(a.y, b.y, c.y, pr.roadRefY + 1.5) + 0.6;
+      const topY = Math.max(a.y, b.y, c.y, pr.roadRefY + 2.6) + 1.2;
       wallVerts.push(
         p0.x, botY, p0.z,
         p1.x, botY, p1.z,
@@ -97,7 +97,7 @@ export const CITY_SPEEDWAY_MAP = createStandardMapConfig({
   accelScale: 0.50,
   maxCorridorWidth: 21.5,
   offtrackWallDist: 0,
-  hazardWaterY: 1.75,
+  hazardWaterY: 1.68,
   hazardRespawnBack: 10,
   points: rotateLoopPoints(EXTRACTED_TRACK_PATHS.map_slsg.pts, 12),
   hasGantryLights: false,
@@ -125,10 +125,14 @@ export const CITY_SPEEDWAY_MAP = createStandardMapConfig({
   roadPatterns: ['road_slsg_001__0', 'road_slsg_01', 'road_slsg_02', 'road_slsg_03'],
   curbPatterns: [],
   offtrackPatterns: ['slsg_01', 'slsg_03', 'slsg_07'],
+  waterMats: ['slsg_05', 'slsg_05_a'],
+  waterStyle: { opacity: 0.78, shallow: 0x3eb89a, deep: 0x155d6e, rippleScale: 0.42 },
   wallPatterns: [],
   classifyObject(objName, matName) {
     const o = (objName || '').toLowerCase();
     const m = (matName || '').toLowerCase();
+    // Lotus leaves/pond collision decor must not act as drivable road
+    if (o.includes('heye')) return 'visual';
     if (o.startsWith('road_') || matchesAny(m, this.roadPatterns)) return 'road';
     if (matchesAny(m, this.wallPatterns)) return 'wall';
     if (matchesAny(m, this.curbPatterns)) return 'curb';

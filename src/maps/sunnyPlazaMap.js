@@ -246,14 +246,16 @@ export const SUNNY_PLAZA_MAP = createStandardMapConfig({
   collisionOnlyMats: ['road_xszy_001__0'],
   roadPatterns: ['road_xszy_001__0', 'road_xszy3_01', 'road_xszy3_06', 'road_xszy3_06_1', 'road_xszy3_08', 'xszy3_09', 'xszy3_05'],
   curbPatterns: ['xszy3_07'],
-  offtrackPatterns: ['xszy3_03', 'xszy3_4'],
+  offtrackPatterns: ['xszy3_03'],
   waterMats: ['xszy3_4', 'xszy3_4_1'],
-  waterStyle: { opacity: 0.8, shallow: 0x2cc7d0, deep: 0x1a6fb4, rippleScale: 0.3 },
+  waterStyle: { opacity: 0.78, shallow: 0x0d9ca8, deep: 0x064178, rippleScale: 0.36 },
   wallPatterns: ['xszy3_10', 'xszy3_12', 'xszy3_13', 'xszy3_14'],
   classifyObject(objName, matName) {
     const o = (objName || '').toLowerCase();
     const m = (matName || '').toLowerCase();
     if (o.startsWith('daoju_')) return 'visual';
+    // Water surface meshes are visual-only so cars splash INTO the water and hit the real submerged ramp/lakebed below
+    if (m.includes('xszy3_4') || o.includes('xszy3_04_shui') || o.includes('shuibo')) return 'visual';
     // Solid walls, fences, buildings, flower planters & center fountain pedestal (so cars slide cleanly around left/right instead of climbing the steep fountain cone)
     if (
       o.includes('_hulan') ||

@@ -420,6 +420,7 @@ function buildMergedVisualGroup(renderBuckets) {
     const mesh = new THREE.Mesh(cg, material);
     mesh.receiveShadow = receiveShadow;
     mesh.castShadow = false;
+    if (material?._isWater) mesh.renderOrder = 1;
     mesh.frustumCulled = true;
     mesh.matrixAutoUpdate = false;
     mesh.updateMatrix();
@@ -574,7 +575,10 @@ export async function loadRaceTrack(scene, renderer, trackIdOrMeta = 'gp', onPro
       }
 
       const isWaterMat = Boolean(meta.waterMats && meta.waterMats.includes(lowerName));
-      if (isWaterMat) waterEntries.push({ geometry: obj.geometry, matrixWorld: obj.matrixWorld, surfaceTag: 0 });
+      const isWaterfallNode = objLower.includes('hd_pb');
+      if (isWaterMat && !isWaterfallNode) {
+        waterEntries.push({ geometry: obj.geometry, matrixWorld: obj.matrixWorld, surfaceTag: 0 });
+      }
 
       let renderMat = mat;
       if (mat.map) {
