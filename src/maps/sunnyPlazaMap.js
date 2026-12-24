@@ -247,6 +247,8 @@ export const SUNNY_PLAZA_MAP = createStandardMapConfig({
   roadPatterns: ['road_xszy_001__0', 'road_xszy3_01', 'road_xszy3_06', 'road_xszy3_06_1', 'road_xszy3_08', 'xszy3_09', 'xszy3_05'],
   curbPatterns: ['xszy3_07'],
   offtrackPatterns: ['xszy3_03', 'xszy3_4'],
+  waterMats: ['xszy3_4', 'xszy3_4_1'],
+  waterStyle: { opacity: 0.8, shallow: 0x2cc7d0, deep: 0x1a6fb4, rippleScale: 0.3 },
   wallPatterns: ['xszy3_10', 'xszy3_12', 'xszy3_13', 'xszy3_14'],
   classifyObject(objName, matName) {
     const o = (objName || '').toLowerCase();

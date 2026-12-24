@@ -7,6 +7,7 @@ THREE.Mesh.prototype.raycast = acceleratedRaycast;
 import { decimateGeometry } from './GeometryOptimizer.js';
 import { getTrackMeta } from '../data/trackCatalog.js';
 import { TrackProgress } from './TrackProgress.js';
+import { createWaterMaterial, updateWaterClock } from './WaterMaterial.js';
 import { matchesAny, buildTangentFilteredBoundaryWalls } from '../maps/mapBase.js';
 
 export const SURFACE = {
@@ -514,6 +515,7 @@ export async function loadRaceTrack(scene, renderer, trackIdOrMeta = 'gp', onPro
     const surfaceEntries = [];
     const wallEntries = [];
     const boundaryEntries = [];
+    const waterEntries = [];
     const renderBuckets = new Map();
     const gantryLights = { red: null, yellow: null, green: null };
 
@@ -571,13 +573,19 @@ export async function loadRaceTrack(scene, renderer, trackIdOrMeta = 'gp', onPro
         return;
       }
 
+      const isWaterMat = Boolean(meta.waterMats && meta.waterMats.includes(lowerName));
+      if (isWaterMat) waterEntries.push({ geometry: obj.geometry, matrixWorld: obj.matrixWorld, surfaceTag: 0 });
+
       let renderMat = mat;
       if (mat.map) {
         mat.map.anisotropy = (kind === 'road' || kind === 'curb') ? maxAniso : 1;
         mat.map.colorSpace = THREE.SRGBColorSpace;
       }
 
-      if (meta.hasGantryLights && (lowerName === 'red_light' || lowerName === 'yellow_light' || lowerName === 'green_light')) {
+      if (isWaterMat) {
+        if (!mat._waterMat) mat._waterMat = createWaterMaterial(mat, meta.waterStyle || {});
+        renderMat = mat._waterMat;
+      } else if (meta.hasGantryLights && (lowerName === 'red_light' || lowerName === 'yellow_light' || lowerName === 'green_light')) {
         if (!mat._gantryLightMat) {
           mat._gantryLightMat = new THREE.MeshBasicMaterial({ color: 0x1e2024, toneMapped: false });
         }
@@ -700,6 +708,22 @@ export async function loadRaceTrack(scene, renderer, trackIdOrMeta = 'gp', onPro
     const surfaceData = mergeGeometriesForBVH(surfaceEntries);
     const wallData = mergeGeometriesForBVH(wallEntries, extraWallGeo ? [extraWallGeo] : []);
 
+    const waterData = waterEntries.length ? mergeGeometriesForBVH(waterEntries) : null;
+    const waterRaycaster = new THREE.Raycaster();
+    waterRaycaster.firstHitOnly = true;
+    const _waterOrigin = new THREE.Vector3();
+    const _waterDown = new THREE.Vector3(0, -1, 0);
+    // Water surface Y directly below (x, yAbove, z), or null when not over water
+    function sampleWater(x, yAbove, z) {
+      if (!waterData) return null;
+      _waterOrigin.set(x, yAbove, z);
+      waterRaycaster.set(_waterOrigin, _waterDown);
+      waterRaycaster.near = 0;
+      waterRaycaster.far = 12;
+      const hits = waterRaycaster.intersectObject(waterData.mesh, false);
+      return hits.length ? hits[0].point.y : null;
+    }
+
     const raycaster = new THREE.Raycaster();
     raycaster.firstHitOnly = true;
     const downVec = new THREE.Vector3(0, -1, 0);
@@ -768,7 +792,10 @@ export async function loadRaceTrack(scene, renderer, trackIdOrMeta = 'gp', onPro
       sampleGround,
       probeWall,
       resolveCameraPos,
-      setGantryLights
+      setGantryLights,
+      hasWater: Boolean(waterData),
+      sampleWater,
+      updateWater: updateWaterClock
     };
     loadedTracksCache.set(meta.id, trackObj);
     return trackObj;

@@ -54,6 +54,8 @@ export const STUNT_CIRCUIT_MAP = createStandardMapConfig({
   roadPatterns: ['road_xs_001__0', 'road_xs02_06', 'road_xs_03'],
   curbPatterns: ['road_xs02_07'],
   offtrackPatterns: ['xs02_08', 'xs02_11', 'xs02_water'],
+  waterMats: ['xs02_water', 'xs02_water_1'],
+  waterStyle: { opacity: 0.85, shallow: 0x22b8dc, deep: 0x0f5fae, rippleScale: 0.3 },
   wallPatterns: ['xs02_02', 'xs02_03', 'xs02_04', 'xs02_05', 'xs02_09', 'xs02_10'],
   classifyObject(objName, matName) {
     const o = (objName || '').toLowerCase();

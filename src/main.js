@@ -3368,6 +3368,47 @@ let _splitMapFrame = 0;
 const _splitBotBlocker = { id: 'player', position: null, velocity: null, yaw: 0, car: null, destroyed: false, frozen: false };
 let _splitMenuPollAccum = 0;
 let _tireFxAccum = 0;
+// --- Water splash / wake spray (cars driving through map water) ---
+const _splashContacts = [];
+const _splashPos = new THREE.Vector3();
+const _splashSprayOpts = { scaleStart: 0.16, scaleEnd: 0.55, upMin: 2.2, upMax: 5.2, gravity: 11.0, maxLife: 0.55, yOffset: 0.0, posJitter: 0.5, opacity: 0.85, baseVelX: 0, baseVelZ: 0, floorY: null };
+const _splashMistOpts = { scaleStart: 0.45, scaleEnd: 1.9, upMin: 0.3, upMax: 1.1, gravity: 0, maxLife: 0.7, yOffset: 0.0, posJitter: 0.8, opacity: 0.38, baseVelX: 0, baseVelZ: 0, floorY: null };
+const _splashAccum = new WeakMap();
+function emitWaterSplash(carModel, physics, dt) {
+  if (!track?.hasWater || !carModel || !physics) return;
+  const speed = Math.hypot(physics.velocity.x, physics.velocity.z);
+  if (speed < 2.5) return;
+  const acc = (_splashAccum.get(physics) || 0) + dt;
+  if (acc < 0.03) {
+    _splashAccum.set(physics, acc);
+    return;
+  }
+  _splashAccum.set(physics, 0);
+  carModel.getTireContactPositions(_splashContacts, false);
+  const spdFrac = THREE.MathUtils.clamp(speed / 30, 0.1, 1);
+  const vx = physics.velocity.x;
+  const vz = physics.velocity.z;
+  const inv = 1 / speed;
+  const dx = vx * inv;
+  const dz = vz * inv;
+  for (let i = 0; i < _splashContacts.length; i++) {
+    const c = _splashContacts[i];
+    const wy = track.sampleWater(c.x, c.y + 2.5, c.z);
+    // Wheel must actually be in/under the water surface (small tolerance above it)
+    if (wy === null || wy < c.y - 0.25 || wy > c.y + 2.0) continue;
+    _splashPos.set(c.x, wy + 0.03, c.z);
+    const side = (i % 2 === 0 ? 1 : -1);
+    _splashSprayOpts.baseVelX = -dx * speed * 0.18 - dz * side * (1.0 + spdFrac * 2.2);
+    _splashSprayOpts.baseVelZ = -dz * speed * 0.18 + dx * side * (1.0 + spdFrac * 2.2);
+    _splashSprayOpts.upMax = 2.6 + spdFrac * 4.2;
+    _splashSprayOpts.floorY = wy;
+    particles.emit(_splashPos, 0xdff6ff, 2, 1.8 + spdFrac * 1.6, _splashSprayOpts);
+    _splashMistOpts.baseVelX = -dx * speed * 0.10;
+    _splashMistOpts.baseVelZ = -dz * speed * 0.10;
+    _splashMistOpts.floorY = wy;
+    if (Math.random() < 0.5) particles.emit(_splashPos, 0xcfeffa, 1, 1.0, _splashMistOpts);
+  }
+}
 let _aiGirlFrame = 0;
 let _aiGirlAccumDt = 0;
 
@@ -4507,6 +4548,7 @@ function animate(now) {
   const rawDt = Math.min(0.033, Math.max(0.002, (now - prevTime) / 1000));
   prevTime = now;
   const dt = rawDt;
+  track?.updateWater?.(now * 0.001);
 
   gamepadManager.pollFrame(isSplitRace ? splitConfig.playerCount : 1, !isSplitRace);
   const menuPad = gamepadManager.getMenuActions();
@@ -5139,6 +5181,11 @@ function animate(now) {
       },
       onWeaponImpact: () => triggerWeaponImpactHaptic()
     });
+    emitWaterSplash(playerCar, playerPhysics, dt);
+    for (let i = 0; i < aiRacers.length; i++) {
+      const ai = aiRacers[i];
+      if (ai && !ai.destroyed && ai.car && ai.physics) emitWaterSplash(ai.car, ai.physics, dt);
+    }
     particles.update(dt);
     gamepadManager.flushHaptics(dt);
 

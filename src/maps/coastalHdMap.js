@@ -158,6 +158,8 @@ export const COASTAL_HD_MAP = createStandardMapConfig({
   roadPatterns: ['road_hd_001__6', 'road_hd_01', 'road_hd_05', 'hd_15'],
   curbPatterns: [],
   offtrackPatterns: ['hd_02', 'hd_11'],
+  waterMats: ['hd_04', 'hd_04_2'],
+  waterStyle: { opacity: 0.8, shallow: 0x1fd3c6, deep: 0x0b63a8, rippleScale: 0.3 },
   wallPatterns: [],
   environment: {
     skyColor: 0x7bc2f5,
