@@ -314,42 +314,74 @@ function createConcreteWallTexture() {
 
 function createAsphaltTexture() {
   if (typeof document === 'undefined') return null;
+  const W = 512;
   const c = document.createElement('canvas');
-  c.width = 512;
-  c.height = 512;
+  c.width = W;
+  c.height = W;
   const ctx = c.getContext('2d');
   if (!ctx) return null;
 
-  ctx.fillStyle = '#474c54';
-  ctx.fillRect(0, 0, 512, 512);
+  const imgData = ctx.createImageData(W, W);
+  const d = imgData.data;
 
-  // Subtle tonal asphalt patches (weathered aggregate variation)
-  for (let i = 0; i < 90; i++) {
-    const x = (Math.sin(i * 19.31) * 0.5 + 0.5) * 512;
-    const y = (Math.cos(i * 43.77) * 0.5 + 0.5) * 512;
-    const r = 18 + (i % 5) * 14;
-    ctx.fillStyle = (i & 1) ? 'rgba(96, 102, 112, 0.08)' : 'rgba(28, 31, 36, 0.09)';
-    ctx.beginPath();
-    ctx.arc(x, y, r, 0, Math.PI * 2);
-    ctx.fill();
-  }
+  // Periodic integer lattice hash (100% seamless tile boundary at x/y mod W)
+  const hash = (ix, iy, salt) => {
+    const x = ix & 511;
+    const y = iy & 511;
+    let h = Math.imul(x * 374761393 + y * 668265263 + salt * 1442695041, 1274126177);
+    h ^= h >>> 16;
+    h = Math.imul(h, 2246822519);
+    return ((h ^ (h >>> 13)) >>> 0) / 4294967296;
+  };
 
-  // Fine crisp tarmac mineral aggregate grain
-  for (let i = 0; i < 16000; i++) {
-    const x = (Math.sin(i * 12.9898 + 0.17) * 43758.5453) % 1;
-    const y = (Math.cos(i * 78.233 + 0.43) * 24634.6345) % 1;
-    const px = Math.abs(x) * 512;
-    const py = Math.abs(y) * 512;
-    const bright = (i * 17) % 100;
-    if (bright > 62) {
-      ctx.fillStyle = 'rgba(135, 142, 152, 0.24)';
-    } else if (bright > 30) {
-      ctx.fillStyle = 'rgba(30, 33, 38, 0.26)';
-    } else {
-      ctx.fillStyle = 'rgba(182, 188, 198, 0.14)';
+  // Smooth periodic value noise for natural tarmac variation (zero circular blotches)
+  const tileNoise = (x, y, freq, salt) => {
+    const mask = freq - 1;
+    const fx = (x / W) * freq;
+    const fy = (y / W) * freq;
+    const x0 = Math.floor(fx);
+    const y0 = Math.floor(fy);
+    const tx = fx - x0;
+    const ty = fy - y0;
+    const ux = tx * tx * (3 - 2 * tx);
+    const uy = ty * ty * (3 - 2 * ty);
+    const x0w = x0 & mask;
+    const y0w = y0 & mask;
+    const x1w = (x0 + 1) & mask;
+    const y1w = (y0 + 1) & mask;
+    const a = hash(x0w, y0w, salt);
+    const b = hash(x1w, y0w, salt);
+    const c0 = hash(x0w, y1w, salt);
+    const d0 = hash(x1w, y1w, salt);
+    return (a * (1 - ux) + b * ux) * (1 - uy) + (c0 * (1 - ux) + d0 * ux) * uy;
+  };
+
+  for (let y = 0; y < W; y++) {
+    for (let x = 0; x < W; x++) {
+      // Soft seamless multi-scale bitumen variation (no circles/polka dots)
+      const macro = tileNoise(x, y, 8, 11) * 0.6 + tileNoise(x, y, 16, 23) * 0.4;
+      const micro = tileNoise(x, y, 64, 37);
+
+      // Crisp 1px/2px mineral stone & asphalt aggregate grain
+      const grit1 = hash(x, y, 53);
+      const grit2 = hash(x >> 1, y >> 1, 79);
+
+      let lum = 68 + (macro - 0.5) * 14 + (micro - 0.5) * 10;
+      if (grit1 > 0.87) lum += 18;
+      else if (grit1 < 0.14) lum -= 15;
+      else if (grit2 > 0.82) lum += 7;
+      else if (grit2 < 0.18) lum -= 7;
+
+      const v = Math.max(24, Math.min(130, lum | 0));
+      const idx = (y * W + x) * 4;
+      // Subtle cool charcoal slate balance (warm highlights, cool pores)
+      d[idx] = Math.max(0, v - 1);
+      d[idx + 1] = v;
+      d[idx + 2] = Math.min(255, v + 3);
+      d[idx + 3] = 255;
     }
-    ctx.fillRect(px, py, (i % 3 === 0) ? 2 : 1, (i % 5 === 0) ? 2 : 1);
   }
+  ctx.putImageData(imgData, 0, 0);
 
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -441,8 +473,8 @@ function buildMergedVisualGroup(renderBuckets) {
             uvOut[uOff++] = uCoord * 0.16;
             uvOut[uOff++] = v.y * 0.45;
           } else if (worldUvKind === 'asfalto') {
-            uvOut[uOff++] = v.x * 0.14;
-            uvOut[uOff++] = v.z * 0.14;
+            uvOut[uOff++] = v.x * 0.38;
+            uvOut[uOff++] = v.z * 0.38;
           } else if (uvAttr) {
             uvOut[uOff++] = uvAttr.getX(vi);
             uvOut[uOff++] = uvAttr.getY(vi);
@@ -689,7 +721,7 @@ export async function loadRaceTrack(scene, renderer, trackIdOrMeta = 'gp', onPro
           const asphaltTex = getSharedWallTexture('asfalto', maxAniso);
           mat._asphaltStyledMat = new THREE.MeshLambertMaterial({
             map: asphaltTex,
-            color: 0xb6bcc6,
+            color: 0xa4acb8,
             side: mat.side
           });
           mat._asphaltStyledMat._worldUvKind = 'asfalto';
@@ -828,7 +860,7 @@ export async function loadRaceTrack(scene, renderer, trackIdOrMeta = 'gp', onPro
     camRaycaster.firstHitOnly = true;
     const _camOrigin = new THREE.Vector3();
     const _camVec = new THREE.Vector3();
-    const _camMeshes = [wallData.mesh, surfaceData.mesh];
+    const _camMeshes = [wallData.mesh];
 
     function resolveCameraPos(carPos, desiredPos) {
       _camOrigin.set(carPos.x, carPos.y + 0.92, carPos.z);

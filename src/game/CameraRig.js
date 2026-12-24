@@ -119,11 +119,11 @@ export class CameraRig {
 
   setCarChaseConfig({ halfW = 0.85, halfL = 1.6, halfH = 0.65, topSpeedScale = 1.0 } = {}) {
     // Scale chase framing cleanly for each car's body size and top-speed tier
-    const sizeDelta = THREE.MathUtils.clamp((halfL - 1.55) * 0.95 + (halfW - 0.82) * 0.65, -0.35, 1.15);
-    const speedDelta = THREE.MathUtils.clamp((topSpeedScale - 1.0) * 1.4, -0.20, 0.55);
+    const sizeDelta = THREE.MathUtils.clamp((halfL - 1.55) * 0.85 + (halfW - 0.82) * 0.55, -0.22, 0.78);
+    const speedDelta = THREE.MathUtils.clamp((topSpeedScale - 1.0) * 1.15, -0.15, 0.42);
     this.carDistBias = sizeDelta + speedDelta;
-    this.carHeightBias = THREE.MathUtils.clamp((halfH - 0.62) * 0.85, -0.18, 0.52);
-    this.carFovBias = THREE.MathUtils.clamp((topSpeedScale - 1.0) * 4.5, -2.0, 2.0);
+    this.carHeightBias = THREE.MathUtils.clamp((halfH - 0.62) * 0.80, -0.15, 0.46);
+    this.carFovBias = THREE.MathUtils.clamp((topSpeedScale - 1.0) * 3.5, -1.5, 1.8);
   }
 
   cycleMode() {
@@ -302,10 +302,10 @@ export class CameraRig {
     const lfx = this.modeIdx === 3 && this.airCamBlend < 0.02 ? Math.sin(yaw + this.userYawOffset) : Math.sin(effLookYaw);
     const lfz = this.modeIdx === 3 && this.airCamBlend < 0.02 ? Math.cos(yaw + this.userYawOffset) : Math.cos(effLookYaw);
 
-    const speedRatio = THREE.MathUtils.clamp(speedMs / 75, 0, 1);
-    // Pull slightly BACK at high speed (never squash/warp into the bumper!) + apply per-car size/speed framing
-    const baseDist = this.modeIdx < 3 ? mode.dist + this.carDistBias + speedRatio * 0.58 : mode.dist;
-    const baseHeight = this.modeIdx < 3 ? mode.height + this.carHeightBias + speedRatio * 0.12 : mode.height;
+    const speedRatio = THREE.MathUtils.clamp(speedMs / 44, 0, 1);
+    // Gentle speed pull-back calibrated to real car top speeds (compensating -0.32 for 44Hz X/Z follow filter)
+    const baseDist = this.modeIdx < 3 ? mode.dist + this.carDistBias - 0.32 + speedRatio * 0.52 : mode.dist;
+    const baseHeight = this.modeIdx < 3 ? mode.height + this.carHeightBias + speedRatio * 0.08 : mode.height;
     const ejectW = this._ejectBlend;
     const jumpDist = THREE.MathUtils.lerp(Math.max(baseDist + 1.8, 6.2), 3.45, ejectW);
     const jumpHeight = THREE.MathUtils.lerp(Math.max(baseHeight + 1.15, 2.75), 1.62, ejectW);
@@ -363,8 +363,16 @@ export class CameraRig {
         ? THREE.MathUtils.lerp(carPos.z, humanCam.humanWorldPos.z, ejectFocusW)
         : carPos.z;
 
-      this.smoothCarX = focusX;
-      this.smoothCarZ = focusZ;
+      // High-rate X/Z filter absorbs 1-frame OBB/wall pushout jerks while keeping tight crisp follow
+      const xzRate = isEjected ? 24.0 : 44.0;
+      const xzAlpha = 1 - Math.exp(-xzRate * dt);
+      if (Math.hypot(focusX - this.smoothCarX, focusZ - this.smoothCarZ) > 6.0) {
+        this.smoothCarX = focusX;
+        this.smoothCarZ = focusZ;
+      } else {
+        this.smoothCarX = THREE.MathUtils.lerp(this.smoothCarX, focusX, xzAlpha);
+        this.smoothCarZ = THREE.MathUtils.lerp(this.smoothCarZ, focusZ, xzAlpha);
+      }
       const yRate = isEjected ? 8.5 : (airHeight > 0.25 ? 9.5 : 10.5);
       this.smoothCarY = THREE.MathUtils.lerp(this.smoothCarY, focusY, 1 - Math.exp(-yRate * dt));
       this.smoothLookY = THREE.MathUtils.lerp(this.smoothLookY, focusY + lookHeight, 1 - Math.exp(-(isEjected ? 9.0 : 9.0) * dt));
@@ -401,7 +409,7 @@ export class CameraRig {
         THREE.MathUtils.lerp(carLookZ, tpLookZ, ejectFocusW)
       );
 
-      this.wallCheckFrame = (this.wallCheckFrame + 1) % 6;
+      this.wallCheckFrame = (this.wallCheckFrame + 1) & 1;
       this._focusPos.set(focusX + lx * lat, focusY + 1.15, focusZ + lz * lat);
       if (resolveCameraPos && this.wallCheckFrame === 0) {
         let nextZoom = 1;
@@ -412,21 +420,25 @@ export class CameraRig {
         const fullHoriz = Math.hypot(fullDx, fullDz);
         if (fullHoriz > 0.5) {
           const clampHoriz = Math.hypot(this._clampedPos.x - this._focusPos.x, this._clampedPos.z - this._focusPos.z);
-          nextZoom = THREE.MathUtils.clamp(clampHoriz / fullHoriz, 0.55, 1);
+          nextZoom = THREE.MathUtils.clamp(clampHoriz / fullHoriz, 0.62, 1);
         }
         this.targetWallZoomFrac = nextZoom;
       } else if (!resolveCameraPos) {
         this.targetWallZoomFrac = 1;
       }
-      const zoomRate = this.targetWallZoomFrac < this.wallZoomFrac ? 5.5 : 3.2;
+      const zoomRate = this.targetWallZoomFrac < this.wallZoomFrac ? 6.0 : 3.2;
       this.wallZoomFrac = THREE.MathUtils.lerp(this.wallZoomFrac, this.targetWallZoomFrac, 1 - Math.exp(-zoomRate * dt));
 
       this.smoothPos.set(
         this._focusPos.x + (this._desiredPos.x - this._focusPos.x) * this.wallZoomFrac,
-        this.smoothCarY + (this._desiredPos.y - this.smoothCarY) * Math.max(0.55, this.wallZoomFrac),
+        this.smoothCarY + (this._desiredPos.y - this.smoothCarY) * Math.max(0.65, this.wallZoomFrac),
         this._focusPos.z + (this._desiredPos.z - this._focusPos.z) * this.wallZoomFrac
       );
-      this.smoothLook.copy(this._desiredLook);
+      if (this.smoothLook.distanceToSquared(this._desiredLook) > 36) {
+        this.smoothLook.copy(this._desiredLook);
+      } else {
+        this.smoothLook.lerp(this._desiredLook, 1 - Math.exp(-22.0 * dt));
+      }
     }
 
     if (wallImpact > 0.12) this.shake = Math.max(this.shake, wallImpact * 0.09);
@@ -448,8 +460,8 @@ export class CameraRig {
     }
     this.camera.lookAt(this.smoothLook);
 
-    // Smooth, natural FOV expansion tailored to each car's speed tier (no distorted warp on fast cars)
-    const baseTargetFov = mode.baseFov + this.carFovBias + Math.pow(speedRatio, 1.15) * 6.5 + this.airCamBlend * 4.0;
+    // Smooth, natural FOV expansion tailored to each car's speed tier (zero distorted warp)
+    const baseTargetFov = mode.baseFov + this.carFovBias + Math.pow(speedRatio, 1.15) * 4.8 + this.airCamBlend * 3.5;
     const aspectScale = this.camera.aspect < 1.25
       ? Math.min(1.26, 1.28 / Math.max(0.76, this.camera.aspect))
       : 1.0;

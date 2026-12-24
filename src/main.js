@@ -59,49 +59,93 @@ function createSkyTexture() {
   c.height = H;
   const ctx = c.getContext('2d');
   const grad = ctx.createLinearGradient(0, 0, 0, H);
-  grad.addColorStop(0.0, '#124696');
-  grad.addColorStop(0.24, '#2d72c2');
-  grad.addColorStop(0.42, '#73ace0');
-  grad.addColorStop(0.52, '#d6e7f7');
-  grad.addColorStop(0.56, '#c2d8ee');
-  grad.addColorStop(1.0, '#7ea8d4');
+  grad.addColorStop(0.0, '#144da3');
+  grad.addColorStop(0.24, '#2f76c7');
+  grad.addColorStop(0.42, '#6ca9e0');
+  grad.addColorStop(0.50, '#c2def4');
+  grad.addColorStop(0.55, '#b6d3ec');
+  grad.addColorStop(1.0, '#78a3d1');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, W, H);
 
   // Subtle sun atmospheric glow
   const sunX = W * 0.68;
   const sunY = H * 0.30;
-  const sunHalo = ctx.createRadialGradient(sunX, sunY, 10, sunX, sunY, 260);
-  sunHalo.addColorStop(0.0, 'rgba(255, 250, 232, 0.72)');
+  const sunHalo = ctx.createRadialGradient(sunX, sunY, 10, sunX, sunY, 240);
+  sunHalo.addColorStop(0.0, 'rgba(255, 252, 236, 0.72)');
   sunHalo.addColorStop(0.28, 'rgba(255, 238, 198, 0.24)');
   sunHalo.addColorStop(1.0, 'rgba(255, 230, 180, 0)');
   ctx.fillStyle = sunHalo;
   ctx.fillRect(0, 0, W, H);
 
-  // Layered realistic cumulus cloud banks (soft sunlit tops + cool undersides)
-  for (let i = 0; i < 95; i++) {
-    const cx = (Math.sin(i * 12.9898 + 0.4) * 0.5 + 0.5) * W;
-    const cy = H * (0.20 + ((Math.cos(i * 78.233) * 0.5 + 0.5) * 0.27));
-    const scale = 0.65 + (i % 5) * 0.28;
-    const puffs = 5 + (i % 4);
+  // Seeded PRNG for natural volumetric cumulus clouds clearly visible across the Day sky
+  let seed = 90210;
+  const rand = () => {
+    seed |= 0;
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+
+  const drawCloudGroup = (cx, cy, scale) => {
+    const puffs = 6 + Math.floor(rand() * 4);
+    const puffList = [];
     for (let p = 0; p < puffs; p++) {
-      const px = cx + (p - puffs * 0.5) * 28 * scale;
-      const py = cy + Math.sin(p * 1.9 + i) * 9 * scale;
-      const rx = (34 + (p % 3) * 18) * scale;
-      const ry = (14 + (p % 2) * 8) * scale;
-      const cg = ctx.createRadialGradient(px, py - ry * 0.3, 2, px, py, Math.max(rx, ry));
-      cg.addColorStop(0.0, 'rgba(255, 255, 255, 0.38)');
-      cg.addColorStop(0.6, 'rgba(232, 240, 250, 0.16)');
-      cg.addColorStop(1.0, 'rgba(195, 214, 238, 0)');
-      ctx.fillStyle = cg;
-      ctx.save();
-      ctx.translate(px, py);
-      ctx.scale(1, ry / rx);
-      ctx.beginPath();
-      ctx.arc(0, 0, rx, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
+      const t = (p / (puffs - 1 || 1)) - 0.5;
+      const arch = 1 - Math.abs(t) * 1.15;
+      puffList.push({
+        ox: t * 145 * scale + (rand() - 0.5) * 18 * scale,
+        oy: -Math.max(0, arch) * 24 * scale + (rand() - 0.5) * 8 * scale,
+        rx: (44 + arch * 36 + rand() * 18) * scale,
+        ry: (24 + arch * 22 + rand() * 10) * scale
+      });
     }
+    for (const wrapOff of [0, cx < 240 ? W : cx > W - 240 ? -W : 99999]) {
+      if (wrapOff === 99999) continue;
+      // Soft cool underside shadow first
+      for (const pf of puffList) {
+        const px = cx + wrapOff + pf.ox;
+        const py = cy + pf.oy + 10 * scale;
+        const bg = ctx.createRadialGradient(px, py, 2, px, py, pf.rx);
+        bg.addColorStop(0.0, 'rgba(182, 206, 232, 0.55)');
+        bg.addColorStop(0.65, 'rgba(170, 198, 228, 0.25)');
+        bg.addColorStop(1.0, 'rgba(165, 195, 226, 0)');
+        ctx.fillStyle = bg;
+        ctx.save();
+        ctx.translate(px, py);
+        ctx.scale(1, pf.ry / pf.rx);
+        ctx.beginPath();
+        ctx.arc(0, 0, pf.rx, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+      // Crisp bright sunlit white puffs on top
+      for (const pf of puffList) {
+        const px = cx + wrapOff + pf.ox;
+        const py = cy + pf.oy;
+        const cg = ctx.createRadialGradient(px, py - pf.ry * 0.22, 2, px, py, pf.rx);
+        cg.addColorStop(0.0, 'rgba(255, 255, 255, 0.90)');
+        cg.addColorStop(0.50, 'rgba(246, 250, 255, 0.68)');
+        cg.addColorStop(0.82, 'rgba(228, 240, 252, 0.24)');
+        cg.addColorStop(1.0, 'rgba(210, 228, 248, 0)');
+        ctx.fillStyle = cg;
+        ctx.save();
+        ctx.translate(px, py);
+        ctx.scale(1, pf.ry / pf.rx);
+        ctx.beginPath();
+        ctx.arc(0, 0, pf.rx, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+  };
+
+  for (let i = 0; i < 42; i++) {
+    const cx = rand() * W;
+    const cy = H * (0.27 + rand() * 0.19);
+    const scale = 0.65 + rand() * 0.75;
+    drawCloudGroup(cx, cy, scale);
   }
 
   const tex = new THREE.CanvasTexture(c);
@@ -352,21 +396,15 @@ let trackProgress = new TrackProgress(initialTrackMeta.points, {
   mapConfig: initialTrackMeta
 });
 
-// Real NFS-style wide 3D headlight SpotLight active ONLY in Night Mode (illuminates road, walls & trees naturally!)
-const playerHeadlight = new THREE.SpotLight(0xfff4de, 18, 68, 0.72, 0.88, 1.35);
-playerHeadlight.position.set(0, 0.82, 1.6);
-playerHeadlight.target.position.set(0, -0.35, 18);
-playerHeadlight.castShadow = false;
-playerHeadlight.visible = false;
+// Fast zero-recompile headlight PointLight placed ahead of bumper (only intensity toggles in Night Mode -> zero shader hitch!)
+const playerHeadlight = new THREE.PointLight(0xfff4de, 0, 56, 1.35);
+playerHeadlight.position.set(0, 1.0, 5.4);
+playerHeadlight.visible = true;
 
 function attachPlayerHeadlight(carRoot) {
   if (playerHeadlight.parent) playerHeadlight.parent.remove(playerHeadlight);
-  if (playerHeadlight.target.parent) playerHeadlight.target.parent.remove(playerHeadlight.target);
-  if (carRoot) {
-    carRoot.add(playerHeadlight);
-    carRoot.add(playerHeadlight.target);
-  }
-  playerHeadlight.visible = config.timeOfDay === 'night';
+  if (carRoot) carRoot.add(playerHeadlight);
+  playerHeadlight.intensity = config.timeOfDay === 'night' ? 14.5 : 0;
 }
 
 function syncAllCarNightLights() {
@@ -398,7 +436,7 @@ function applyMapEnvironment(meta) {
     sunLight.color.setHex(0xc8ddff);
     sunLight.intensity = 1.35;
     renderer.toneMappingExposure = 1.12;
-    playerHeadlight.visible = true;
+    playerHeadlight.intensity = 14.5;
     syncAllCarNightLights();
     return;
   }
@@ -417,7 +455,7 @@ function applyMapEnvironment(meta) {
   sunLight.color.setHex(0xffe9cc);
   sunLight.intensity = 2.5;
   renderer.toneMappingExposure = 1.12;
-  playerHeadlight.visible = false;
+  playerHeadlight.intensity = 0;
   syncAllCarNightLights();
 }
 const hud = new HUD(trackProgress);
@@ -914,14 +952,14 @@ function renderRoomList(rooms = []) {
       const meta = getTrackMeta(r.trackId);
       const trackLabel = meta?.name || r.trackId;
       return `
-        <button type="button" class="mp-room-row" data-room-code="${escapeHtml(r.code)}">
-          <div>
-            <div class="mp-room-title">${escapeHtml(r.hostName)} — <span>${escapeHtml(r.code)}</span></div>
-            <div class="mp-room-meta">${escapeHtml(trackLabel)} | ${r.totalLaps} Laps</div>
-          </div>
-          <span class="mp-room-slots">${r.playerCount}/${r.maxPlayers} JOIN</span>
-        </button>
-      `;
+      <button type="button" class="mp-room-row" data-room-code="${escapeHtml(r.code)}">
+        <div>
+          <div class="mp-room-title">${escapeHtml(r.hostName)} — <span>${escapeHtml(r.code)}</span></div>
+          <div class="mp-room-meta">${escapeHtml(trackLabel)} | ${r.totalLaps} Laps</div>
+        </div>
+        <span class="mp-room-slots">${r.playerCount}/${r.maxPlayers} JOIN</span>
+      </button>
+    `;
     })
     .join('');
 }
@@ -970,15 +1008,15 @@ function renderRoomLobby(room) {
             ? '<span class="mp-badge mp-badge-ready">READY</span>'
             : '<span class="mp-badge">WAIT</span>';
         return `
-          <div class="mp-roster-row${isMe ? ' is-me' : ''}">
-            <span class="mp-color-dot" style="background:${colHex}"></span>
-            <div class="mp-roster-info">
-              <div class="mp-roster-name">${escapeHtml(p.name)}${isMe ? ' (YOU)' : ''}</div>
-              <div class="mp-roster-car">${escapeHtml(carLabel)}</div>
-            </div>
-            ${micTag}${statusTag}
+        <div class="mp-roster-row${isMe ? ' is-me' : ''}">
+          <span class="mp-color-dot" style="background:${colHex}"></span>
+          <div class="mp-roster-info">
+            <div class="mp-roster-name">${escapeHtml(p.name)}${isMe ? ' (YOU)' : ''}</div>
+            <div class="mp-roster-car">${escapeHtml(carLabel)}</div>
           </div>
-        `;
+          ${micTag}${statusTag}
+        </div>
+      `;
       })
       .join('');
   }
@@ -1228,7 +1266,7 @@ async function switchTrack(trackId) {
     hud.setTrackProgress(trackProgress, meta.tag);
     splitHud.setTrackProgress(trackProgress, meta.name);
     const badgeEl = document.querySelector('#menu-overlay .badge.accent');
-    if (badgeEl) badgeEl.innerHTML = `<img class="badge-flag-img" src="/ui-flag-icon.png" alt="" /> ${meta.tag}`;
+    if (badgeEl) badgeEl.innerHTML = `<img class="badge-flag-img" src="/assets/images/ui/ui-flag-icon.png" alt="" /> ${meta.tag}`;
     if (playerPhysics) playerPhysics.setTrack(track, trackProgress);
     setupGridAndCars();
     populateMenuThumbnails(renderer, scene.environment);
@@ -2497,9 +2535,9 @@ function pauseGame() {
       .join('');
   } else {
     elModalBody.innerHTML = `
-      <div class="modal-stat"><span>Current Lap</span><strong>${lap}</strong></div>
-      <div class="modal-stat"><span>Best Lap</span><strong>${formatTime(bestLapMs)}</strong></div>
-    `;
+    <div class="modal-stat"><span>Current Lap</span><strong>${lap}</strong></div>
+    <div class="modal-stat"><span>Best Lap</span><strong>${formatTime(bestLapMs)}</strong></div>
+  `;
   }
   updateQualityControlUI(config.quality);
   elModalQualityWrap?.classList.remove('hidden');
@@ -2609,11 +2647,11 @@ function finishRace() {
         : `RACE FINISHED — P${pos}`
       : 'SESSION COMPLETE';
     elModalBody.innerHTML = `
-      <div class="modal-stat"><span>Position</span><strong>${isRace ? `P${pos} / ${aiRacers.length + 1}` : 'Time Attack'}</strong></div>
-      <div class="modal-stat"><span>Total Time</span><strong>${formatTime(totalRaceTimeMs)}</strong></div>
-      <div class="modal-stat"><span>Best Lap</span><strong>${formatTime(bestLapMs)}</strong></div>
-      <div class="modal-stat"><span>Last Lap</span><strong>${formatTime(lastLapMs)}</strong></div>
-    `;
+    <div class="modal-stat"><span>Position</span><strong>${isRace ? `P${pos} / ${aiRacers.length + 1}` : 'Time Attack'}</strong></div>
+    <div class="modal-stat"><span>Total Time</span><strong>${formatTime(totalRaceTimeMs)}</strong></div>
+    <div class="modal-stat"><span>Best Lap</span><strong>${formatTime(bestLapMs)}</strong></div>
+    <div class="modal-stat"><span>Last Lap</span><strong>${formatTime(lastLapMs)}</strong></div>
+  `;
     elModalQualityWrap?.classList.add('hidden');
     elBtnResume.classList.add('hidden');
     elModalOverlay.classList.remove('hidden');
@@ -3622,6 +3660,7 @@ window.addEventListener('resize', () => {
 
 // Main Animation Loop
 let prevTime = performance.now();
+let smoothedFrameDt = 1 / 60;
 let smoothDt = 1 / 60;
 let prevGear = 1;
 let prevThrottle = false;
@@ -3720,7 +3759,7 @@ const _plungeMistOpts = { scaleStart: 0.85, scaleEnd: 3.6, upMin: 1.0, upMax: 2.
 const _splashAccum = new WeakMap();
 const _wasInWater = new WeakMap();
 const _prevCarAir = new WeakMap();
-function emitWaterSplash(carModel, physics, dt) {
+function emitWaterSplash(carModel, physics, dt, minInterval = 0.045) {
   if (!track?.hasWater || !carModel || !physics) return;
   const speed = Math.hypot(physics.velocity.x, physics.velocity.z);
   const airH = physics.airHeight || 0;
@@ -3729,7 +3768,7 @@ function emitWaterSplash(carModel, physics, dt) {
 
   const acc = (_splashAccum.get(physics) || 0) + dt;
   const landedNow = prevAir > 0.22 && airH <= 0.14;
-  if (!landedNow && acc < 0.045) {
+  if (!landedNow && acc < minInterval) {
     _splashAccum.set(physics, acc);
     return;
   }
@@ -4152,11 +4191,11 @@ function finishSplitMatch() {
     elModalTitle.textContent = `${winner?.name || 'PLAYER 1'} WINS!`;
     elModalBody.innerHTML = rows
       .map((r, idx) => `
-        <div class="modal-stat">
-          <span>#${idx + 1} ${r.name}${r.isHuman ? ` (${r.kills} KOs)` : ''}</span>
-          <strong>${r.finishTimeMs > 0 ? formatTime(r.finishTimeMs) : `Lap ${r.lap}`}</strong>
-        </div>
-      `)
+      <div class="modal-stat">
+        <span>#${idx + 1} ${r.name}${r.isHuman ? ` (${r.kills} KOs)` : ''}</span>
+        <strong>${r.finishTimeMs > 0 ? formatTime(r.finishTimeMs) : `Lap ${r.lap}`}</strong>
+      </div>
+    `)
       .join('');
     elModalQualityWrap?.classList.add('hidden');
     elBtnResume.classList.add('hidden');
@@ -4934,9 +4973,12 @@ function stepSplitFinished(dt, now) {
 
 function animate(now) {
   requestAnimationFrame(animate);
-  const rawDt = Math.min(0.033, Math.max(0.002, (now - prevTime) / 1000));
+  const rawDt = Math.min(0.030, Math.max(0.004, (now - prevTime) / 1000));
   prevTime = now;
-  const dt = rawDt;
+  smoothedFrameDt = state === 'racing' || state === 'countdown'
+    ? smoothedFrameDt + (rawDt - smoothedFrameDt) * 0.30
+    : rawDt;
+  const dt = THREE.MathUtils.clamp(smoothedFrameDt, 0.004, 0.030);
   track?.updateWater?.(now * 0.001);
 
   gamepadManager.pollFrame(isSplitRace ? splitConfig.playerCount : 1, !isSplitRace);
@@ -5589,10 +5631,10 @@ function animate(now) {
         else audio.playAttackHitSfx?.();
       }
     });
-    emitWaterSplash(playerCar, playerPhysics, dt);
+    emitWaterSplash(playerCar, playerPhysics, dt, 0.045);
     for (let i = 0; i < aiRacers.length; i++) {
       const ai = aiRacers[i];
-      if (ai && !ai.destroyed && ai.car && ai.physics) emitWaterSplash(ai.car, ai.physics, dt);
+      if (ai && !ai.destroyed && ai.car && ai.physics) emitWaterSplash(ai.car, ai.physics, dt, 0.085);
     }
     particles.update(dt);
     gamepadManager.flushHaptics(dt);

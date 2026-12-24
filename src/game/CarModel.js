@@ -158,174 +158,93 @@ function getSharedBrakeGlowTexture() {
 
 function getSharedFlameTexture() {
   if (sharedFlameTex) return sharedFlameTex;
-  const W = 256;
-  const H = 512;
   const c = document.createElement('canvas');
-  c.width = W;
-  c.height = H;
+  c.width = 128;
+  c.height = 256;
   const ctx = c.getContext('2d');
-  ctx.clearRect(0, 0, W, H);
+  ctx.clearRect(0, 0, 128, 256);
 
-  // Crisp outer roaring flame silhouette (sharp tapered tongues, no muddy radial blur)
-  const outerPath = new Path2D();
-  outerPath.moveTo(W * 0.50, 12);
-  outerPath.bezierCurveTo(W * 0.78, 48, W * 0.86, 138, W * 0.74, 248);
-  outerPath.quadraticCurveTo(W * 0.67, 326, W * 0.57, 412);
-  outerPath.quadraticCurveTo(W * 0.53, 466, W * 0.50, 496);
-  outerPath.quadraticCurveTo(W * 0.46, 456, W * 0.42, 404);
-  outerPath.quadraticCurveTo(W * 0.32, 320, W * 0.26, 242);
-  outerPath.bezierCurveTo(W * 0.14, 138, W * 0.22, 48, W * 0.50, 12);
-  outerPath.closePath();
-
-  const outerGrad = ctx.createLinearGradient(0, 14, 0, 496);
-  outerGrad.addColorStop(0.0, 'rgba(130, 215, 255, 0.98)');
-  outerGrad.addColorStop(0.08, 'rgba(255, 242, 170, 0.98)');
-  outerGrad.addColorStop(0.28, 'rgba(255, 160, 28, 0.96)');
-  outerGrad.addColorStop(0.60, 'rgba(255, 78, 12, 0.88)');
-  outerGrad.addColorStop(0.86, 'rgba(215, 32, 4, 0.55)');
-  outerGrad.addColorStop(1.0, 'rgba(180, 18, 0, 0)');
-  ctx.fillStyle = outerGrad;
-  ctx.fill(outerPath);
-
-  // Side flame flicks for crisp realistic jet breakup
-  const drawTongue = (x0, y0, cx, cy, x1, y1, width, alpha) => {
-    ctx.beginPath();
-    ctx.moveTo(x0 - width, y0);
-    ctx.quadraticCurveTo(cx, cy, x1, y1);
-    ctx.quadraticCurveTo(cx + width * 0.45, cy, x0 + width, y0);
-    ctx.closePath();
-    const g = ctx.createLinearGradient(0, y0, 0, y1);
-    g.addColorStop(0, `rgba(255, 185, 50, ${alpha})`);
-    g.addColorStop(0.55, `rgba(255, 76, 10, ${alpha * 0.82})`);
-    g.addColorStop(1, 'rgba(200, 24, 0, 0)');
+  const drawLobe = (cx, cy, rx, ry, innerCol, midCol, outerCol = 'rgba(255,35,0,0)') => {
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale(rx / 64, ry / 128);
+    const g = ctx.createRadialGradient(0, 0, 1, 0, 0, 128);
+    g.addColorStop(0, innerCol);
+    g.addColorStop(0.42, midCol);
+    g.addColorStop(1, outerCol);
     ctx.fillStyle = g;
-    ctx.fill();
-  };
-  drawTongue(W * 0.36, 150, W * 0.19, 255, W * 0.30, 385, 20, 0.78);
-  drawTongue(W * 0.64, 156, W * 0.81, 260, W * 0.70, 396, 19, 0.78);
-
-  // Crisp bright golden-white inner combustion cone
-  const innerPath = new Path2D();
-  innerPath.moveTo(W * 0.50, 20);
-  innerPath.bezierCurveTo(W * 0.68, 66, W * 0.70, 154, W * 0.61, 256);
-  innerPath.quadraticCurveTo(W * 0.54, 336, W * 0.50, 396);
-  innerPath.quadraticCurveTo(W * 0.46, 336, W * 0.39, 256);
-  innerPath.bezierCurveTo(W * 0.30, 154, W * 0.32, 66, W * 0.50, 20);
-  innerPath.closePath();
-
-  const innerGrad = ctx.createLinearGradient(0, 20, 0, 396);
-  innerGrad.addColorStop(0.0, 'rgba(235, 250, 255, 1.0)');
-  innerGrad.addColorStop(0.14, 'rgba(255, 255, 220, 1.0)');
-  innerGrad.addColorStop(0.45, 'rgba(255, 212, 82, 0.96)');
-  innerGrad.addColorStop(0.82, 'rgba(255, 118, 22, 0.68)');
-  innerGrad.addColorStop(1.0, 'rgba(255, 60, 0, 0)');
-  ctx.fillStyle = innerGrad;
-  ctx.fill(innerPath);
-
-  // Crisp sharp Mach shock diamonds along jet spine
-  const drawDiamond = (cx, cy, dw, dh, colTop, colBot) => {
     ctx.beginPath();
-    ctx.moveTo(cx, cy - dh);
-    ctx.lineTo(cx + dw, cy);
-    ctx.lineTo(cx, cy + dh);
-    ctx.lineTo(cx - dw, cy);
-    ctx.closePath();
-    const g = ctx.createLinearGradient(0, cy - dh, 0, cy + dh);
-    g.addColorStop(0, colTop);
-    g.addColorStop(1, colBot);
-    ctx.fillStyle = g;
+    ctx.arc(0, 0, 128, 0, Math.PI * 2);
     ctx.fill();
+    ctx.restore();
   };
-  drawDiamond(W * 0.50, 118, 26, 46, 'rgba(255, 255, 255, 0.98)', 'rgba(255, 232, 145, 0.85)');
-  drawDiamond(W * 0.50, 218, 20, 38, 'rgba(255, 250, 220, 0.92)', 'rgba(255, 175, 60, 0.72)');
-  drawDiamond(W * 0.50, 308, 13, 28, 'rgba(255, 230, 150, 0.78)', 'rgba(255, 120, 20, 0.35)');
 
-  // Sharp oxygen-rich electric blue collar right at silencer exit
-  const collar = ctx.createLinearGradient(0, 10, 0, 74);
-  collar.addColorStop(0.0, 'rgba(215, 245, 255, 0.98)');
-  collar.addColorStop(0.45, 'rgba(85, 185, 255, 0.88)');
-  collar.addColorStop(1.0, 'rgba(55, 125, 255, 0)');
-  ctx.fillStyle = collar;
-  ctx.beginPath();
-  ctx.moveTo(W * 0.50, 8);
-  ctx.quadraticCurveTo(W * 0.74, 24, W * 0.64, 72);
-  ctx.lineTo(W * 0.36, 72);
-  ctx.quadraticCurveTo(W * 0.26, 24, W * 0.50, 8);
-  ctx.closePath();
-  ctx.fill();
+  // Long turbulent outer amber-crimson tail fading cleanly at tip
+  drawLobe(64, 134, 38, 122, 'rgba(255, 165, 38, 0.85)', 'rgba(255, 62, 0, 0.46)');
+  // Asymmetric wispy outer shear tongues for organic roaring flame shape
+  drawLobe(50, 152, 22, 92, 'rgba(255, 125, 20, 0.68)', 'rgba(220, 32, 0, 0.28)');
+  drawLobe(78, 148, 21, 96, 'rgba(255, 138, 28, 0.66)', 'rgba(225, 36, 0, 0.28)');
+  drawLobe(60, 188, 16, 62, 'rgba(255, 95, 18, 0.52)', 'rgba(185, 22, 0, 0)');
+  drawLobe(69, 198, 13, 52, 'rgba(255, 85, 12, 0.42)', 'rgba(165, 18, 0, 0)');
+  // Intense hot gold-white combustion throat
+  drawLobe(64, 72, 30, 56, 'rgba(255, 248, 195, 0.96)', 'rgba(255, 148, 26, 0.62)');
+  // Shock-diamond bright nodes along jet spine
+  drawLobe(64, 118, 17, 26, 'rgba(255, 240, 175, 0.88)', 'rgba(255, 132, 20, 0.22)');
+  drawLobe(64, 162, 12, 20, 'rgba(255, 210, 120, 0.68)', 'rgba(255, 90, 10, 0.14)');
+  // Electric blue-violet oxygen-rich collar right at the silencer lip
+  drawLobe(64, 24, 30, 22, 'rgba(225, 248, 255, 0.96)', 'rgba(80, 178, 255, 0.56)', 'rgba(60, 110, 255, 0)');
 
   sharedFlameTex = new THREE.CanvasTexture(c);
   sharedFlameTex.colorSpace = THREE.SRGBColorSpace;
-  sharedFlameTex.minFilter = THREE.LinearMipmapLinearFilter;
-  sharedFlameTex.magFilter = THREE.LinearFilter;
-  sharedFlameTex.anisotropy = 4;
   return sharedFlameTex;
 }
 
 function getSharedCoreTexture() {
   if (sharedCoreTex) return sharedCoreTex;
-  const W = 192;
-  const H = 384;
   const c = document.createElement('canvas');
-  c.width = W;
-  c.height = H;
+  c.width = 96;
+  c.height = 192;
   const ctx = c.getContext('2d');
-  ctx.clearRect(0, 0, W, H);
+  ctx.clearRect(0, 0, 96, 192);
 
-  // Sharp supersonic inner jet needle
-  ctx.beginPath();
-  ctx.moveTo(W * 0.50, 14);
-  ctx.quadraticCurveTo(W * 0.72, 68, W * 0.60, 170);
-  ctx.lineTo(W * 0.50, 326);
-  ctx.lineTo(W * 0.40, 170);
-  ctx.quadraticCurveTo(W * 0.28, 68, W * 0.50, 14);
-  ctx.closePath();
-  const spineGrad = ctx.createLinearGradient(0, 14, 0, 326);
-  spineGrad.addColorStop(0.0, 'rgba(255, 255, 255, 1.0)');
-  spineGrad.addColorStop(0.35, 'rgba(220, 245, 255, 0.96)');
-  spineGrad.addColorStop(0.75, 'rgba(130, 210, 255, 0.68)');
-  spineGrad.addColorStop(1.0, 'rgba(70, 150, 255, 0)');
-  ctx.fillStyle = spineGrad;
-  ctx.fill();
-
-  // Crisp Mach diamond highlights
-  const diamonds = [
-    [92, 26, 44, 1.0],
-    [182, 19, 34, 0.92],
-    [258, 12, 24, 0.76]
-  ];
-  for (const [cy, dw, dh, a] of diamonds) {
+  const drawNode = (cx, cy, rx, ry, inner, mid) => {
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale(rx / 48, ry / 96);
+    const g = ctx.createRadialGradient(0, 0, 1, 0, 0, 96);
+    g.addColorStop(0, inner);
+    g.addColorStop(0.36, mid);
+    g.addColorStop(1, 'rgba(70, 145, 255, 0)');
+    ctx.fillStyle = g;
     ctx.beginPath();
-    ctx.moveTo(W * 0.50, cy - dh);
-    ctx.lineTo(W * 0.50 + dw, cy);
-    ctx.lineTo(W * 0.50, cy + dh);
-    ctx.lineTo(W * 0.50 - dw, cy);
-    ctx.closePath();
-    ctx.fillStyle = `rgba(255, 255, 255, ${a})`;
+    ctx.arc(0, 0, 96, 0, Math.PI * 2);
     ctx.fill();
-  }
+    ctx.restore();
+  };
+
+  // Sharp white-cyan supersonic jet spine with crisp Mach shock diamonds
+  drawNode(48, 56, 26, 58, 'rgba(255, 255, 255, 1.0)', 'rgba(185, 236, 255, 0.78)');
+  drawNode(48, 108, 18, 34, 'rgba(255, 255, 255, 0.92)', 'rgba(130, 210, 255, 0.56)');
+  drawNode(48, 146, 12, 24, 'rgba(235, 248, 255, 0.72)', 'rgba(90, 175, 255, 0.28)');
 
   sharedCoreTex = new THREE.CanvasTexture(c);
   sharedCoreTex.colorSpace = THREE.SRGBColorSpace;
-  sharedCoreTex.minFilter = THREE.LinearMipmapLinearFilter;
-  sharedCoreTex.magFilter = THREE.LinearFilter;
-  sharedCoreTex.anisotropy = 4;
   return sharedCoreTex;
 }
 
 function getSharedNozzleGlowTexture() {
   if (sharedNozzleGlowTex) return sharedNozzleGlowTex;
   const c = document.createElement('canvas');
-  c.width = 96;
-  c.height = 96;
+  c.width = 64;
+  c.height = 64;
   const ctx = c.getContext('2d');
-  const g = ctx.createRadialGradient(48, 48, 4, 48, 48, 46);
-  g.addColorStop(0, 'rgba(255, 255, 240, 1.0)');
-  g.addColorStop(0.28, 'rgba(195, 232, 255, 0.82)');
-  g.addColorStop(0.58, 'rgba(255, 145, 35, 0.34)');
-  g.addColorStop(1, 'rgba(255, 50, 0, 0)');
+  const g = ctx.createRadialGradient(32, 32, 2, 32, 32, 32);
+  g.addColorStop(0, 'rgba(255, 248, 220, 0.98)');
+  g.addColorStop(0.35, 'rgba(255, 155, 45, 0.72)');
+  g.addColorStop(0.7, 'rgba(255, 70, 0, 0.25)');
+  g.addColorStop(1, 'rgba(255, 40, 0, 0)');
   ctx.fillStyle = g;
-  ctx.fillRect(0, 0, 96, 96);
+  ctx.fillRect(0, 0, 64, 64);
   sharedNozzleGlowTex = new THREE.CanvasTexture(c);
   sharedNozzleGlowTex.colorSpace = THREE.SRGBColorSpace;
   return sharedNozzleGlowTex;
@@ -1578,12 +1497,12 @@ export function createCarInstance({ carId = 'cartoon_sports', liveryColor = null
   // Plane lies along -Z (from z=0 at pipe exit to z=-0.82 backward) and rotates cleanly into 4 intersecting fins
   const buildStarFlameGeo = (width, length) => {
     const finGeos = [];
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < 4; i++) {
       const p = new THREE.PlaneGeometry(width, length);
       // Map top of canvas texture (uv.y=1, hot nozzle base) inside the pipe bore and tail to -Z
       p.rotateX(Math.PI / 2);
       p.translate(0, 0, -length * 0.41);
-      p.rotateZ((i * Math.PI) / 3);
+      p.rotateZ((i * Math.PI) / 4);
       finGeos.push(p);
     }
     const merged = new THREE.BufferGeometry();
@@ -1616,7 +1535,7 @@ export function createCarInstance({ carId = 'cartoon_sports', liveryColor = null
     const inner = new THREE.Mesh(innerGeo, innerFlameMat);
     const glow = new THREE.Sprite(nozzleGlowMat);
     glow.position.set(0, 0, 0.01);
-    glow.scale.set(0.125, 0.125, 1);
+    glow.scale.set(0.19, 0.19, 1);
     g.add(outer, inner, glow);
     g.userData = { outer, inner, glow };
     rollPivot.add(g);
@@ -2186,23 +2105,23 @@ export function createCarInstance({ carId = 'cartoon_sports', liveryColor = null
         rollPivot.position.y = THREE.MathUtils.lerp(rollPivot.position.y, halfH + tiltLift - dmgDropY + roadBuzz * 0.55, 1 - Math.exp(-16 * dt));
       }
 
-      // Ground-conforming bilinear shadow drape: 9 BVH raycasts on player (vs 63), 5 on AI (vs 30)
+      // Ground-conforming bilinear shadow drape: 9 BVH raycasts on player (vs 63), single center sample + tilt on AI (cuts 12 raycasts/frame!)
       shadowMat.opacity = THREE.MathUtils.clamp(1.0 - airHeight * 0.25, 0.16, 1.0);
       if (track?.sampleGround) {
         const cx = carRoot.position.x;
         const cy = carRoot.position.y;
         const cz = carRoot.position.z;
         const cyaw = carRoot.rotation.y;
-        const posTol = isPlayer ? 0.08 : 0.42;
-        const yawTol = isPlayer ? 0.025 : 0.08;
+        const posTol = isPlayer ? 0.18 : 0.95;
+        const yawTol = isPlayer ? 0.04 : 0.14;
         const moved =
           !Number.isFinite(lastShadowX) ||
           Math.abs(cx - lastShadowX) > posTol ||
-          Math.abs(cy - lastShadowY) > 0.04 ||
+          Math.abs(cy - lastShadowY) > 0.05 ||
           Math.abs(cz - lastShadowZ) > posTol ||
           Math.abs(cyaw - lastShadowYaw) > yawTol ||
-          Math.abs(pitch - lastShadowPitch) > 0.025 ||
-          Math.abs(roll - lastShadowRoll) > 0.025;
+          Math.abs(pitch - lastShadowPitch) > 0.03 ||
+          Math.abs(roll - lastShadowRoll) > 0.03;
         if (moved) {
           lastShadowX = cx;
           lastShadowY = cy;
@@ -2259,11 +2178,13 @@ export function createCarInstance({ carId = 'cartoon_sports', liveryColor = null
               shadowPosAttr.setY(i, THREE.MathUtils.clamp(dy, -2.4, 0.65) + 0.056);
             }
           } else {
-            // 2x2 corner samples anchored at centerDy for fast AI draping
-            shadowSampleDy[0] = samplePointDy(-halfShadowW, -halfShadowL);
-            shadowSampleDy[1] = samplePointDy(halfShadowW, -halfShadowL);
-            shadowSampleDy[2] = samplePointDy(-halfShadowW, halfShadowL);
-            shadowSampleDy[3] = samplePointDy(halfShadowW, halfShadowL);
+            // Fast 1-raycast planar tilt for AI cars using existing chassis pitch/roll
+            const slopeW = halfShadowW * sinRoll;
+            const slopeL = halfShadowL * sinPitch;
+            shadowSampleDy[0] = centerDy - slopeW + slopeL;
+            shadowSampleDy[1] = centerDy + slopeW + slopeL;
+            shadowSampleDy[2] = centerDy - slopeW - slopeL;
+            shadowSampleDy[3] = centerDy + slopeW - slopeL;
 
             for (let i = 0; i < shadowVertCount; i++) {
               const ux = THREE.MathUtils.clamp((shadowBaseX[i] / halfShadowW + 1) * 0.5, 0, 1);

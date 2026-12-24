@@ -572,7 +572,7 @@ export class CarPhysics {
         this.airVelY = THREE.MathUtils.clamp(Math.max(launchUpVel, minRampPop), -2.5, 9.5);
         this.position.y = avgY;
       } else if (Math.abs(diff) < 1.8) {
-        this.position.y = THREE.MathUtils.lerp(this.position.y, avgY, 1 - Math.exp(-32 * dt));
+        this.position.y = THREE.MathUtils.lerp(this.position.y, avgY, 1 - Math.exp(-26 * dt));
         if (this.airHeight > 0.01) {
           this.airHeight = Math.max(0, worldYBefore - this.position.y);
         }
@@ -755,7 +755,7 @@ export class CarPhysics {
 
     // Sub-stepped Real-Car Dynamic Bicycle Model (stable fixed substeps avoid 60Hz jitter oscillation)
     const speedDenom = Math.max(18, 54 * speedScale);
-    const tireSubSteps = dt > 0.028 ? 3 : 2;
+    const tireSubSteps = dt > 0.024 ? 3 : 2;
     const subDt = dt / tireSubSteps;
     const Lf = 1.32;
     const Lr = 1.40;
@@ -1017,7 +1017,7 @@ export class CarPhysics {
         nz = -nz;
       }
 
-      const overlap = Math.min(minOverlap, 1.5);
+      const overlap = Math.min(minOverlap, 0.42);
       const selfShare = ai.isRemote ? 0.55 : 0.50;
       this.position.x += nx * overlap * selfShare;
       this.position.z += nz * overlap * selfShare;

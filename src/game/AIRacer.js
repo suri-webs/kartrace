@@ -50,8 +50,11 @@ export class AIRacer {
     this._whiskerDir = new THREE.Vector3();
     this._recPos = new THREE.Vector3();
     this._whiskerTick = Number(gridSlot) || 0;
+    this._cachedDistL = Infinity;
+    this._cachedDistR = Infinity;
     this._cachedDistWL = Infinity;
     this._cachedDistWR = Infinity;
+    this._cachedDistC = Infinity;
 
     this.lap = 1;
     this.crossedStartLine = false;
@@ -782,7 +785,7 @@ export class AIRacer {
     while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
     while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
 
-    // 3. Always-active 5-ray front wall-whisker shield keeps bots off barriers at any speed
+    // 3. Staggered 5-ray front wall-whisker shield (max 2 BVH raycasts/frame per bot -> 60% less CPU!)
     let wallAvoidSteer = 0;
     let centerWallClose = false;
     if (this.track?.probeWall && fwdSpd >= -0.5) {
@@ -791,16 +794,18 @@ export class AIRacer {
       const centerLen = 4.2 + Math.min(3.0, Math.max(0, fwdSpd) * 0.14);
       this._whiskerOrigin.set(this.position.x, this.position.y + 0.52, this.position.z);
 
-      const angL = this.physics.yaw + 0.38;
-      this._whiskerDir.set(Math.sin(angL), 0, Math.cos(angL));
-      const hitL = this.track.probeWall(this._whiskerOrigin, this._whiskerDir, probeLen);
-
-      const angR = this.physics.yaw - 0.38;
-      this._whiskerDir.set(Math.sin(angR), 0, Math.cos(angR));
-      const hitR = this.track.probeWall(this._whiskerOrigin, this._whiskerDir, probeLen);
-
-      this._whiskerTick = (this._whiskerTick + 1) & 1;
+      this._whiskerTick = (this._whiskerTick + 1) % 3;
       if (this._whiskerTick === 0) {
+        const angL = this.physics.yaw + 0.38;
+        this._whiskerDir.set(Math.sin(angL), 0, Math.cos(angL));
+        const hitL = this.track.probeWall(this._whiskerOrigin, this._whiskerDir, probeLen);
+        this._cachedDistL = hitL ? hitL.distance : Infinity;
+
+        const angR = this.physics.yaw - 0.38;
+        this._whiskerDir.set(Math.sin(angR), 0, Math.cos(angR));
+        const hitR = this.track.probeWall(this._whiskerOrigin, this._whiskerDir, probeLen);
+        this._cachedDistR = hitR ? hitR.distance : Infinity;
+      } else if (this._whiskerTick === 1) {
         const angWL = this.physics.yaw + 0.88;
         this._whiskerDir.set(Math.sin(angWL), 0, Math.cos(angWL));
         const hitWL = this.track.probeWall(this._whiskerOrigin, this._whiskerDir, wideLen);
@@ -810,23 +815,24 @@ export class AIRacer {
         this._whiskerDir.set(Math.sin(angWR), 0, Math.cos(angWR));
         const hitWR = this.track.probeWall(this._whiskerOrigin, this._whiskerDir, wideLen);
         this._cachedDistWR = hitWR ? hitWR.distance : Infinity;
+      } else {
+        this._whiskerDir.set(fx, 0, fz);
+        const hitC = this.track.probeWall(this._whiskerOrigin, this._whiskerDir, centerLen);
+        this._cachedDistC = hitC ? hitC.distance : Infinity;
       }
 
-      this._whiskerDir.set(fx, 0, fz);
-      const hitC = this.track.probeWall(this._whiskerOrigin, this._whiskerDir, centerLen);
-
-      if (hitL && hitL.distance < probeLen) wallAvoidSteer -= (1 - hitL.distance / probeLen) * 0.82;
-      if (hitR && hitR.distance < probeLen) wallAvoidSteer += (1 - hitR.distance / probeLen) * 0.82;
+      if (this._cachedDistL < probeLen) wallAvoidSteer -= (1 - this._cachedDistL / probeLen) * 0.82;
+      if (this._cachedDistR < probeLen) wallAvoidSteer += (1 - this._cachedDistR / probeLen) * 0.82;
       if (this._cachedDistWL < wideLen) wallAvoidSteer -= (1 - this._cachedDistWL / wideLen) * 0.55;
       if (this._cachedDistWR < wideLen) wallAvoidSteer += (1 - this._cachedDistWR / wideLen) * 0.55;
 
-      if (hitC && hitC.distance < 3.4) {
+      if (this._cachedDistC < 3.4) {
         centerWallClose = true;
-        const dLeftOpen = hitL ? hitL.distance : probeLen;
-        const dRightOpen = hitR ? hitR.distance : probeLen;
+        const dLeftOpen = Number.isFinite(this._cachedDistL) ? this._cachedDistL : probeLen;
+        const dRightOpen = Number.isFinite(this._cachedDistR) ? this._cachedDistR : probeLen;
         const awayDir = dLeftOpen >= dRightOpen ? 1 : -1; // +1 = steer Left, -1 = steer Right
-        wallAvoidSteer += awayDir * (1 - hitC.distance / 3.4) * 0.95;
-        if (hitC.distance < 2.35 && fwdSpd < 2.4 && this.reverseAvoidCooldown <= 0 && this.reverseAvoidTimer <= 0) {
+        wallAvoidSteer += awayDir * (1 - this._cachedDistC / 3.4) * 0.95;
+        if (this._cachedDistC < 2.35 && fwdSpd < 2.4 && this.reverseAvoidCooldown <= 0 && this.reverseAvoidTimer <= 0) {
           this.reverseAvoidSide = awayDir >= 0 ? -1 : 1; // positive = want nose right, negative = want nose left
           this.reverseAvoidTimer = 0.72;
           this.reverseAvoidCooldown = 1.4;
