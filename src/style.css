@@ -1858,8 +1858,9 @@ kbd {
 .hud-roster {
   display: flex;
   flex-direction: column;
-  gap: 2.5px;
-  width: 132px;
+  gap: 5px;
+  width: 204px;
+  padding-left: 5px;
   pointer-events: none;
 }
 
@@ -1867,81 +1868,158 @@ kbd {
   position: relative;
   display: flex;
   align-items: center;
-  gap: 4.5px;
-  padding: 2px 4.5px 4px;
-  border-radius: 3.5px 3.5px 2px 2px;
-  background: linear-gradient(90deg, rgba(16, 24, 38, 0.84) 0%, rgba(18, 28, 46, 0.52) 100%);
-  box-shadow: 0 1.5px 5px rgba(0, 0, 0, 0.34);
-  overflow: hidden;
-  transition: background 0.16s ease;
+  justify-content: flex-end;
+  gap: 6px;
+  height: 36px;
+  padding: 2px 10px 4px 10px;
+  transform: skewX(-16deg);
+  border-radius: 5px;
+  border: 1.6px solid rgba(203, 213, 225, 0.72);
+  background: linear-gradient(90deg, rgba(14, 20, 42, 0.90) 0%, rgba(24, 34, 68, 0.78) 65%, rgba(36, 48, 92, 0.58) 100%);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.44), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+  overflow: visible;
+  transition: border-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.squad-row.is-leader {
+  border-color: rgba(232, 121, 249, 0.96);
+  box-shadow: 0 0 12px rgba(217, 70, 239, 0.46), 0 3px 10px rgba(0, 0, 0, 0.45);
 }
 
 .squad-row.is-me {
-  background: linear-gradient(90deg, rgba(22, 42, 74, 0.88) 0%, rgba(18, 28, 46, 0.58) 100%);
+  border-color: rgba(250, 204, 21, 0.94);
+  background: linear-gradient(90deg, rgba(20, 26, 58, 0.94) 0%, rgba(44, 42, 88, 0.80) 70%, rgba(76, 62, 118, 0.60) 100%);
+  box-shadow: 0 0 12px rgba(250, 204, 21, 0.36), 0 3px 10px rgba(0, 0, 0, 0.48);
 }
 
 .squad-row.is-speaking {
-  box-shadow: 0 0 0 1px rgba(74, 222, 128, 0.78), 0 2px 7px rgba(22, 163, 74, 0.36);
+  box-shadow: 0 0 0 1.5px rgba(74, 222, 128, 0.88), 0 2px 9px rgba(22, 163, 74, 0.44);
+}
+
+.squad-portrait-clip {
+  position: absolute;
+  inset: 0;
+  border-radius: 3.5px;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.squad-avatar {
+  position: absolute;
+  left: 2px;
+  top: -5px;
+  width: 68px;
+  height: 48px;
+  object-fit: cover;
+  object-position: 50% 18%;
+  transform: skewX(16deg) scale(1.08);
+  opacity: 0.86;
+  -webkit-mask-image: linear-gradient(90deg, rgba(0, 0, 0, 0.55) 0%, rgba(0, 0, 0, 1) 26%, rgba(0, 0, 0, 0.88) 62%, rgba(0, 0, 0, 0) 100%);
+  mask-image: linear-gradient(90deg, rgba(0, 0, 0, 0.55) 0%, rgba(0, 0, 0, 1) 26%, rgba(0, 0, 0, 0.88) 62%, rgba(0, 0, 0, 0) 100%);
 }
 
 .squad-num {
-  width: 12px;
-  height: 12px;
-  border-radius: 2.5px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+  position: relative;
+  z-index: 2;
+  min-width: 14px;
+  margin-right: auto;
   font-family: 'Orbitron', sans-serif;
-  font-size: 7.5px;
+  font-size: 14px;
   font-weight: 900;
-  color: #0f172a;
+  font-style: italic;
+  line-height: 1;
+  color: #ffffff;
+  text-shadow: 0 2px 4px rgba(0, 0, 0, 0.96), 0 0 8px rgba(15, 23, 42, 0.82);
   flex-shrink: 0;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45);
+  align-self: flex-start;
+  margin-top: 2px;
+  transform: skewX(12deg);
+}
+
+.squad-row.is-me .squad-num {
+  color: #fde047;
+  text-shadow: 0 2px 5px rgba(0, 0, 0, 0.96), 0 0 10px rgba(250, 204, 21, 0.58);
 }
 
 .squad-name {
+  position: relative;
+  z-index: 2;
   flex: 1;
   min-width: 0;
+  max-width: 82px;
+  text-align: right;
   font-family: 'Inter', sans-serif;
-  font-size: 8.5px;
+  font-size: 9.5px;
   font-weight: 700;
   color: #f8fafc;
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.98);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  transform: skewX(16deg);
 }
 
 .squad-tag {
-  font-size: 6.5px;
+  position: relative;
+  z-index: 2;
+  font-family: 'Orbitron', sans-serif;
+  font-size: 9.5px;
   font-weight: 800;
-  letter-spacing: 0.03em;
-  color: #93c5fd;
+  color: #a5f3fc;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.98);
+  letter-spacing: 0.2px;
   flex-shrink: 0;
+  min-width: 32px;
+  text-align: right;
+  transform: skewX(16deg);
+}
+
+.squad-row.is-me .squad-tag {
+  background: rgba(10, 14, 26, 0.96);
+  color: #fde047;
+  min-width: 0;
+  padding: 2px 8px;
+  border-radius: 3.5px;
+  border: 1.4px solid #ef4444;
+  box-shadow: 0 0 8px rgba(239, 68, 68, 0.58);
+  font-size: 9.5px;
+  letter-spacing: 0.5px;
+  transform: skewX(8deg);
 }
 
 .squad-mic {
-  width: 10px;
-  height: 10px;
+  position: absolute;
+  right: -23px;
+  top: 50%;
+  z-index: 3;
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  background: rgba(10, 14, 28, 0.86);
+  border: 1px solid rgba(148, 163, 184, 0.42);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: #64748b;
-  flex-shrink: 0;
+  color: #94a3b8;
+  transform: translateY(-50%) skewX(16deg);
 }
 
 .squad-mic svg {
-  width: 9px;
-  height: 9px;
+  width: 10px;
+  height: 10px;
 }
 
 .squad-mic.is-on {
   color: #38bdf8;
+  border-color: rgba(56, 189, 248, 0.65);
 }
 
 .squad-mic.is-speaking {
   color: #4ade80;
-  filter: drop-shadow(0 0 4px rgba(74, 222, 128, 0.85));
+  border-color: rgba(74, 222, 128, 0.85);
+  filter: drop-shadow(0 0 5px rgba(74, 222, 128, 0.85));
 }
 
 .squad-hp-track {
@@ -2087,7 +2165,7 @@ kbd {
 
 .hud .hud-panel.minimap-panel {
   position: relative;
-  width: 118px;
+  width: 132px;
   padding: 0;
   background: transparent;
   border: none;
@@ -2097,6 +2175,30 @@ kbd {
   box-shadow: none;
   overflow: visible;
   filter: none;
+}
+
+.minimap-lap-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: rgba(11, 16, 28, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #f8fafc;
+  font-family: 'Orbitron', sans-serif;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.4px;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.85);
+}
+
+.minimap-flag-ico {
+  width: 13px;
+  height: 13px;
+  object-fit: contain;
+  display: block;
 }
 
 .minimap-blur {

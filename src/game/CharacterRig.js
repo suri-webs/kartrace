@@ -2534,7 +2534,7 @@ export class HumanPhysicsDriver {
     this.runBlend = THREE.MathUtils.lerp(this.runBlend, targetRun, 1 - Math.exp(-9 * safeDt));
     this.airBlend = THREE.MathUtils.lerp(this.airBlend, inAir ? 1 : 0, 1 - Math.exp(-14 * safeDt));
 
-    const gaitRate = THREE.MathUtils.lerp(6.2, 9.4, this.runBlend) * (0.45 + 0.55 * Math.max(this.moveBlend, this.runBlend));
+    const gaitRate = THREE.MathUtils.lerp(6.2, 11.4, this.runBlend) * (0.45 + 0.55 * Math.max(this.moveBlend, this.runBlend));
     if (this.moveBlend > 0.02 && !isSeated) {
       this.gaitPhase += safeDt * gaitRate;
     }
@@ -2964,8 +2964,8 @@ export function applyProceduralBodyPose({
     const runF = driver ? driver.runBlend : (isRun ? 1 : 0);
     const mF = driver ? driver.moveBlend : 1;
     const catwalkF = mF * (1 - runF);
-    const stride = (isNatural ? (0.26 + 0.15 * runF) : (0.38 + 0.26 * runF)) * mF;
-    const kneeFlex = (isNatural ? 0.44 : 0.72) + (isNatural ? 0.22 : 0.56) * runF * mF;
+    const stride = (isNatural ? (0.26 + 0.26 * runF) : (0.38 + 0.34 * runF)) * mF;
+    const kneeFlex = (isNatural ? 0.44 : 0.72) + (isNatural ? 0.36 : 0.62) * runF * mF;
     const squat = driver ? driver.squatP * 0.45 : 0;
 
     // Mixamo-style asymmetric gait drive (snappy forward leg swing + strong grounded push-off)
@@ -3002,7 +3002,7 @@ export function applyProceduralBodyPose({
     const headInertial = driver ? driver.headPitch : 0;
     const clavBounce = driver ? driver.clavBounce : 0;
     const wristLag = driver ? driver.wristLag : 0;
-    const leanFwd = (isNatural ? 0.025 * catwalkF + 0.095 * runF : 0.020 * catwalkF + 0.16 * runF) + squat * 0.35 + spineInertial;
+    const leanFwd = (isNatural ? 0.025 * catwalkF + 0.16 * runF : 0.020 * catwalkF + 0.20 * runF) + squat * 0.35 + spineInertial;
     const torsoCounterRoll = isNatural ? -hipRollAmt * 0.85 : s * 0.060 * catwalkF;
     bendBoneFn(root, bones.lowerSpine, _charUp, twistTotal * 0.30);
     bendBoneFn(root, bones.lowerSpine, _charRight, leanFwd * 0.35, false);
@@ -3024,8 +3024,8 @@ export function applyProceduralBodyPose({
       const stanceOut = hasSculptLegBias ? THREE.MathUtils.lerp(0.075, 0.092, mF) : THREE.MathUtils.lerp(0.015, 0.025, mF);
       const lCenter = hasSculptLegBias ? THREE.MathUtils.lerp(-0.22, -0.28, mF) : 0;
       const rCenter = hasSculptLegBias ? THREE.MathUtils.lerp(0.16, 0.12, mF) : 0;
-      const strideFwd = (0.26 + 0.16 * runF) * mF;
-      const strideBack = (0.20 + 0.12 * runF) * mF;
+      const strideFwd = (0.26 + 0.26 * runF) * mF;
+      const strideBack = (0.20 + 0.20 * runF) * mF;
       const lSwing = s >= 0 ? s * strideFwd : s * strideBack;
       const rSwing = -s >= 0 ? -s * strideFwd : -s * strideBack;
       bendBoneFn(root, bones.lThigh, _charRight, lCenter - lSwing - squat * 0.45);
@@ -3066,7 +3066,7 @@ export function applyProceduralBodyPose({
     const clavYawAmt = s * (isNatural ? 0.032 : 0.085) * mF;
     setShouldersRest(clavBounce + (isNatural ? shoulderShrug : -shoulderShrug), -clavBounce + (isNatural ? shoulderShrug : -shoulderShrug), clavYawAmt, clavYawAmt);
     const swingOutClear = isNatural ? THREE.MathUtils.lerp(0.045, 0.072 + 0.018 * runF, mF) : (0.06 * mF + 0.04 * runF);
-    const armSwingPitch = (isNatural ? (0.21 + 0.18 * runF) : (0.34 + 0.46 * runF)) * mF;
+    const armSwingPitch = (isNatural ? (0.21 + 0.34 * runF) : (0.34 + 0.52 * runF)) * mF;
     bendBoneFn(root, bones.lUpperArm, _charFwd, -armRestZ + swingOutClear);
     bendBoneFn(root, bones.lUpperArm, _charRight, (isNatural ? s : gaitWave) * armSwingPitch, false);
     bendBoneFn(root, bones.lUpperArm, _charUp, -Math.max(0, -s) * (isNatural ? 0.020 : 0.10) * mF, false);

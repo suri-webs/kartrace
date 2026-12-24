@@ -1,4 +1,5 @@
 import { SURFACE } from '../game/TrackLoader.js';
+import { CHARACTER_AVATARS, getCharacterAvatar } from '../data/characterCatalog.js';
 
 export function formatTime(ms) {
   if (!Number.isFinite(ms) || ms <= 0) return '--:--.---';
@@ -69,11 +70,21 @@ export class HUD {
 
     this.minimap = document.getElementById('minimap-canvas');
     this.mctx = this.minimap.getContext('2d');
+    this.elMinimapLap = document.getElementById('hud-mm-lap');
     this.elTrackTag = document.querySelector('.track-tag');
     this.elTrackTitle = document.getElementById('hud-track-name');
     this.bannerTimer = 0;
     this._minimapFrame = 0;
     this._cache = {};
+
+    // Preload driver portraits once for razor-sharp minimap avatar head markers
+    this._avatarImgs = new Map();
+    for (const [charId, url] of Object.entries(CHARACTER_AVATARS)) {
+      const img = new Image();
+      img.decoding = 'async';
+      img.src = url;
+      this._avatarImgs.set(charId, img);
+    }
 
     this.trackBg = document.createElement('canvas');
     this.trackBg.width = this.minimap.width;
@@ -105,11 +116,11 @@ export class HUD {
     const strokeTrackPath = () => {
       bctx.lineCap = 'round';
       bctx.lineJoin = 'round';
-      bctx.lineWidth = 8.5;
-      bctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+      bctx.lineWidth = 11.5;
+      bctx.strokeStyle = 'rgba(15, 23, 42, 0.58)';
       bctx.stroke();
-      bctx.lineWidth = 4.6;
-      bctx.strokeStyle = '#ffffff';
+      bctx.lineWidth = 8.4;
+      bctx.strokeStyle = '#dbe4ef';
       bctx.stroke();
     };
 
@@ -389,6 +400,7 @@ export class HUD {
     fps,
     pingMs = null,
     roster = null,
+    playerCharacterId = 'racer_girl',
     weapon,
     kills = 0,
     lootboxes = []
@@ -467,6 +479,9 @@ export class HUD {
     if (this._cache.lapText !== lapText) {
       this._cache.lapText = lapText;
       this.elLap.textContent = lapText;
+      if (this.elMinimapLap) {
+        this.elMinimapLap.textContent = isRaceMode ? `${Math.min(lap, totalLaps)}/${totalLaps}` : `${lap}`;
+      }
     }
     if (isRaceMode) {
       const posText = `P${position} / ${totalCars}`;
@@ -554,7 +569,7 @@ export class HUD {
 
     this._minimapFrame = (this._minimapFrame + 1) & 3;
     if (this._minimapFrame === 0) {
-      this.drawMinimap(playerPos, aiCars, lootboxes);
+      this.drawMinimap(playerPos, aiCars, lootboxes, playerCharacterId);
     }
   }
 
@@ -572,12 +587,18 @@ export class HUD {
       this.elRoster.classList.remove('hidden');
     }
 
-    const slotCss = ['#eab308', '#f97316', '#38bdf8', '#22c55e'];
     const micSvg = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a1 1 0 1 0-2 0 3 3 0 0 1-6 0 1 1 0 1 0-2 0 5 5 0 0 0 4 4.9V19H9a1 1 0 1 0 0 2h6a1 1 0 1 0 0-2h-2v-3.1A5 5 0 0 0 17 11z"/></svg>';
 
     while (this._rosterNodes.length < roster.length) {
       const row = document.createElement('div');
       row.className = 'squad-row';
+
+      const portraitClip = document.createElement('div');
+      portraitClip.className = 'squad-portrait-clip';
+      const avatar = document.createElement('img');
+      avatar.className = 'squad-avatar';
+      avatar.alt = '';
+      portraitClip.appendChild(avatar);
 
       const num = document.createElement('span');
       num.className = 'squad-num';
@@ -597,10 +618,11 @@ export class HUD {
       const hpFill = document.createElement('div');
       hpFill.className = 'squad-hp-fill';
       hpTrack.appendChild(hpFill);
+      portraitClip.appendChild(hpTrack);
 
-      row.append(num, name, tag, mic, hpTrack);
+      row.append(portraitClip, num, name, tag, mic);
       this.elRoster.appendChild(row);
-      this._rosterNodes.push({ row, num, name, tag, mic, hpFill, lastKey: '' });
+      this._rosterNodes.push({ row, avatar, num, name, tag, mic, hpFill, lastKey: '' });
     }
 
     for (let i = 0; i < this._rosterNodes.length; i++) {
@@ -613,22 +635,31 @@ export class HUD {
         continue;
       }
       const entry = roster[i];
-      const slot = Math.max(0, Number(entry.slot) || i) % 4;
+      const rankNum = Number(entry.rank) || i + 1;
+      const charId = entry.characterId || 'racer_girl';
+      const avatarSrc = getCharacterAvatar(charId);
       const hp = Math.max(0, Math.min(1, Number.isFinite(entry.hp) ? entry.hp : 1));
       const hpPct = Math.round(hp * 100);
-      const tagStr = entry.isSelf ? 'YOU' : entry.isBot ? 'BOT' : '';
-      const key = `${slot}|${entry.name}|${tagStr}|${hpPct}|${entry.micOn ? 1 : 0}|${entry.speaking ? 1 : 0}|${entry.isSelf ? 1 : 0}`;
+      const gapVal = Number.isFinite(entry.gapMeters) ? Math.max(0, Math.round(entry.gapMeters)) : 0;
+      const tagStr = entry.isSelf ? 'YOU' : `${gapVal}m`;
+      const rawName = String(entry.name || (entry.isSelf ? 'YOU' : `RACER ${rankNum}`)).trim();
+      const showName = entry.isSelf && rawName.toUpperCase() === 'YOU' ? '' : rawName;
+      const key = `${rankNum}|${charId}|${showName}|${tagStr}|${hpPct}|${entry.micOn ? 1 : 0}|${entry.speaking ? 1 : 0}|${entry.isSelf ? 1 : 0}|${entry.isBot ? 1 : 0}`;
       if (node.lastKey === key) continue;
       node.lastKey = key;
 
       node.row.style.display = 'flex';
       node.row.classList.toggle('is-me', Boolean(entry.isSelf));
+      node.row.classList.toggle('is-leader', rankNum === 1 && !entry.isSelf);
       node.row.classList.toggle('is-speaking', Boolean(entry.speaking));
-      node.num.textContent = String(slot + 1);
-      node.num.style.background = slotCss[slot];
-      node.name.textContent = String(entry.name || 'RACER');
+      if (node.avatar.getAttribute('src') !== avatarSrc) {
+        node.avatar.src = avatarSrc;
+      }
+      node.num.textContent = String(rankNum);
+      node.name.textContent = showName;
+      node.name.style.display = showName ? 'block' : 'none';
       node.tag.textContent = tagStr;
-      node.tag.style.display = tagStr ? 'inline' : 'none';
+      node.tag.style.display = 'inline-block';
 
       node.mic.style.display = entry.isBot ? 'none' : 'inline-flex';
       node.mic.classList.toggle('is-on', Boolean(entry.micOn));
@@ -647,7 +678,7 @@ export class HUD {
     ];
   }
 
-  drawMinimap(playerPos, aiCars, lootboxes = []) {
+  drawMinimap(playerPos, aiCars, lootboxes = [], playerCharacterId = 'racer_girl') {
     const ctx = this.mctx;
     ctx.clearRect(0, 0, this.minimap.width, this.minimap.height);
     ctx.drawImage(this.trackBg, 0, 0);
@@ -664,51 +695,77 @@ export class HUD {
       ctx.strokeRect(bx - 3.5, by - 3.5, 7, 7);
     }
 
-    const drawJewelPin = (x, y, fill, rim, glow, radius) => {
-      ctx.globalAlpha = 0.28;
+    const drawDriverHeadPin = (x, y, charId, rimColor, glowColor, radius, dimmed = false) => {
+      const clampedX = Math.max(radius + 3, Math.min(this.minimap.width - radius - 3, x));
+      const clampedY = Math.max(radius + 3, Math.min(this.minimap.height - radius - 3, y));
+      const img = this._avatarImgs.get(charId) || this._avatarImgs.get('racer_girl');
+
+      ctx.save();
+      ctx.shadowColor = glowColor;
+      ctx.shadowBlur = 7;
       ctx.beginPath();
-      ctx.arc(x, y, radius + 3.0, 0, Math.PI * 2);
-      ctx.fillStyle = glow;
+      ctx.arc(clampedX, clampedY, radius + 1.5, 0, Math.PI * 2);
+      ctx.fillStyle = '#0f172a';
       ctx.fill();
-      ctx.globalAlpha = 1;
+      ctx.shadowBlur = 0;
 
       ctx.beginPath();
-      ctx.arc(x, y, radius, 0, Math.PI * 2);
-      ctx.fillStyle = fill;
-      ctx.fill();
-      ctx.lineWidth = 1.6;
-      ctx.strokeStyle = rim;
+      ctx.arc(clampedX, clampedY, radius, 0, Math.PI * 2);
+      ctx.clip();
+
+      if (img && img.complete && img.naturalWidth > 0) {
+        if (dimmed) ctx.globalAlpha = 0.55;
+        // Crop tightly around the driver's head & face inside the square icon
+        const iw = img.naturalWidth;
+        const ih = img.naturalHeight;
+        const cropW = iw * 0.78;
+        const cropH = ih * 0.78;
+        const sx = (iw - cropW) * 0.5;
+        const sy = ih * 0.04;
+        ctx.drawImage(img, sx, sy, cropW, cropH, clampedX - radius, clampedY - radius, radius * 2, radius * 2);
+        ctx.globalAlpha = 1;
+      } else {
+        ctx.fillStyle = rimColor;
+        ctx.fillRect(clampedX - radius, clampedY - radius, radius * 2, radius * 2);
+      }
+      ctx.restore();
+
+      ctx.beginPath();
+      ctx.arc(clampedX, clampedY, radius, 0, Math.PI * 2);
+      ctx.lineWidth = 2.0;
+      ctx.strokeStyle = rimColor;
       ctx.stroke();
-
-      ctx.beginPath();
-      ctx.arc(x, y, radius * 0.34, 0, Math.PI * 2);
-      ctx.fillStyle = '#ffffff';
-      ctx.fill();
     };
 
-    const slotPalette = [
-      { fill: '#eab308', rim: '#fef08a', glow: 'rgba(234, 179, 8, 0.72)' },
-      { fill: '#f97316', rim: '#fed7aa', glow: 'rgba(249, 115, 22, 0.75)' },
-      { fill: '#06b6d4', rim: '#a5f3fc', glow: 'rgba(6, 182, 212, 0.72)' },
-      { fill: '#16c60c', rim: '#86efac', glow: 'rgba(34, 197, 94, 0.78)' }
-    ];
-    // Rival car markers with glowing ring jewel dots
+    const slotRims = ['#e879f9', '#38bdf8', '#fb923c', '#a855f7'];
     for (let i = 0; i < aiCars.length; i++) {
       const ai = aiCars[i];
       const ax = this.mapOffsetX + (ai.position.x - this.trackProgress.minX) * this.mapScale;
       const ay = this.mapOffsetZ + (ai.position.z - this.trackProgress.minZ) * this.mapScale;
       const slot = Math.max(0, Number(ai.gridSlot ?? i) || 0) % 4;
-      const pal = ai.destroyed
-        ? { fill: '#64748b', rim: '#cbd5e1', glow: 'rgba(100, 116, 139, 0.4)' }
-        : ai.frozen
-          ? { fill: '#38bdf8', rim: '#e0f2fe', glow: 'rgba(56, 189, 248, 0.7)' }
-          : slotPalette[slot];
-      drawJewelPin(ax, ay, pal.fill, pal.rim, pal.glow, 6.4);
+      const rim = ai.destroyed ? '#64748b' : ai.frozen ? '#38bdf8' : slotRims[slot];
+      drawDriverHeadPin(
+        ax,
+        ay,
+        ai.characterId || 'racer_girl',
+        rim,
+        'rgba(15, 23, 42, 0.75)',
+        11.5,
+        Boolean(ai.destroyed)
+      );
     }
 
-    // Player marker (vibrant crimson glow jewel pin with white core)
+    // Player head always rendered prominently on top with golden-crimson ring
     const px = this.mapOffsetX + (playerPos.x - this.trackProgress.minX) * this.mapScale;
     const py = this.mapOffsetZ + (playerPos.z - this.trackProgress.minZ) * this.mapScale;
-    drawJewelPin(px, py, '#ff2432', '#ff8b94', 'rgba(255, 36, 50, 0.85)', 7.2);
+    drawDriverHeadPin(
+      px,
+      py,
+      playerCharacterId || 'racer_girl',
+      '#fde047',
+      'rgba(250, 204, 21, 0.85)',
+      14.0,
+      false
+    );
   }
 }

@@ -1561,6 +1561,12 @@ export function createRacerGirlInstance({ carModel, characterId = 'racer_girl', 
   let headBobVel = 0;
   let smoothHeadYaw = 0;
 
+  const trackedIdleNames = new Set(
+    (charData.clips?.idle?.tracks || []).map((t) => String(t.name || '').split('.')[0])
+  );
+  const trackedWalkNames = new Set(
+    (charData.clips?.walk?.tracks || []).map((t) => String(t.name || '').split('.')[0])
+  );
   const poseBones = [
     bones.spine2, bones.head,
     bones.lUpperArm, bones.lForearm,
@@ -1570,9 +1576,11 @@ export function createRacerGirlInstance({ carModel, characterId = 'racer_girl', 
   ];
 
   const resetUntrackedBones = () => {
-    // Always restore Head (un-keyframed in Idle/Walk) so it NEVER accumulates spin frame-to-frame
-    if (bones.head?.userData?.baseQuat) {
-      bones.head.quaternion.copy(bones.head.userData.baseQuat);
+    const curTracked = activeClip === 'walk' ? trackedWalkNames : trackedIdleNames;
+    for (const b of poseBones) {
+      if (b && b.userData?.baseQuat && !curTracked.has(b.name)) {
+        b.quaternion.copy(b.userData.baseQuat);
+      }
     }
   };
 
@@ -2324,15 +2332,15 @@ export function createRacerGirlInstance({ carModel, characterId = 'racer_girl', 
             const absTurn = Math.abs(turnDiff);
             const pivotTurnMul = absTurn > 1.85 ? 0.58 : absTurn > 0.90 ? 0.85 : 1.0;
             const targetSpd = hasMoveInput
-              ? (footInput?.sprint ? 2.35 : 1.45) * pivotTurnMul
+              ? (footInput?.sprint ? 4.40 : 1.55) * pivotTurnMul
               : 0;
             const accelRate = hasMoveInput ? 12.0 : 15.0;
             ej.moveSpeed = THREE.MathUtils.lerp(ej.moveSpeed || 0, targetSpd, 1 - Math.exp(-accelRate * dt));
             if (!hasMoveInput && ej.moveSpeed < 0.04) ej.moveSpeed = 0;
             walkSpd = ej.moveSpeed;
-            clipSpeed = footInput?.sprint
-              ? THREE.MathUtils.clamp(walkSpd / 1.80, 0.90, 1.38)
-              : THREE.MathUtils.clamp(walkSpd / 1.40, 0.72, 1.05);
+            clipSpeed = walkSpd > 1.85
+              ? THREE.MathUtils.clamp(walkSpd / 2.05, 1.15, 2.20)
+              : THREE.MathUtils.clamp(walkSpd / 1.45, 0.72, 1.08);
             ej.pos.x += moveX * walkSpd * dt;
             ej.pos.z += moveZ * walkSpd * dt;
             resolveHumanWalls(ej, 0.48, false);
@@ -2408,9 +2416,9 @@ export function createRacerGirlInstance({ carModel, characterId = 'racer_girl', 
             ej.curInAir = inAirHop;
             ej.tiltX = 0;
             ej.tiltZ = 0;
-            const isFastFwd = walkSpd > 1.75 || (hasMoveInput && footInput?.sprint && walkSpd > 1.50);
+            const isFastFwd = walkSpd > 2.15 || (hasMoveInput && footInput?.sprint && walkSpd > 1.75);
             animModeFoot = inAirHop ? 'air' : walkSpd > 0.14 ? (isFastFwd ? 'run' : 'walk') : 'idle';
-            ej.footPhase = (ej.footPhase || 0) + dt * (walkSpd > 0.08 ? (3.5 + (walkSpd / 2.35) * 6.0) : 1.0);
+            ej.footPhase = (ej.footPhase || 0) + dt * (walkSpd > 0.08 ? (3.5 + (walkSpd / 4.4) * 9.5) : 1.0);
             footPhase = ej.footPhase;
           }
 
@@ -2463,15 +2471,16 @@ export function createRacerGirlInstance({ carModel, characterId = 'racer_girl', 
               bendBoneInCharSpace(girlRoot, bones.rUpperArm, _charFwd, -0.28);
               bendBoneInCharSpace(girlRoot, bones.lForearm, _charRight, -0.85);
               bendBoneInCharSpace(girlRoot, bones.rForearm, _charRight, -0.85);
-            } else if (walkSpd > 0.25) {
-              // Athletic running forward lean & symmetrical arm pump
-              const sprintBias = THREE.MathUtils.clamp((walkSpd - 1.45) / 0.90, 0.15, 1.0);
-              const swing = Math.sin(footPhase * 1.15);
-              bendBoneInCharSpace(girlRoot, bones.spine2, _charRight, 0.12 + 0.14 * sprintBias);
-              bendBoneInCharSpace(girlRoot, bones.lUpperArm, _charRight, -0.35 + swing * (0.45 + 0.35 * sprintBias));
-              bendBoneInCharSpace(girlRoot, bones.rUpperArm, _charRight, -0.35 - swing * (0.45 + 0.35 * sprintBias));
-              bendBoneInCharSpace(girlRoot, bones.lForearm, _charRight, -1.05);
-              bendBoneInCharSpace(girlRoot, bones.rForearm, _charRight, -1.05);
+            } else if (walkSpd > 1.85) {
+              // Clean sprint forward lean & natural elbow tuck only while Shift-sprinting
+              const sprintBias = THREE.MathUtils.clamp((walkSpd - 1.85) / 2.35, 0, 1.0);
+              const swing = Math.sin(footPhase);
+              bendBoneInCharSpace(girlRoot, bones.spine2, _charRight, 0.24 * sprintBias);
+              bendBoneInCharSpace(girlRoot, bones.head, _charRight, -0.15 * sprintBias);
+              bendBoneInCharSpace(girlRoot, bones.lUpperArm, _charRight, (-0.18 + swing * 0.34) * sprintBias);
+              bendBoneInCharSpace(girlRoot, bones.rUpperArm, _charRight, (-0.18 - swing * 0.34) * sprintBias);
+              bendBoneInCharSpace(girlRoot, bones.lForearm, _charRight, -0.45 * sprintBias);
+              bendBoneInCharSpace(girlRoot, bones.rForearm, _charRight, -0.45 * sprintBias);
             }
           }
 

@@ -76,6 +76,19 @@ export const CHARACTER_CATALOG = {
 
 export const CHARACTER_IDS = Object.keys(CHARACTER_CATALOG);
 
+export const CHARACTER_AVATARS = {
+  racer_girl: '/assets/images/drivers/ui-driver-pro.png',
+  hinata_bikini: '/assets/images/drivers/ui-driver-hinata.png',
+  asuka: '/assets/images/drivers/ui-driver-asuka.png',
+  hinata_kimono: '/assets/images/drivers/ui-driver-kimono.png',
+  hooters_ingrid: '/assets/images/drivers/ui-driver-ingrid.png',
+  race_driver: '/assets/images/drivers/ui-driver-moto.png'
+};
+
+export function getCharacterAvatar(characterId) {
+  return CHARACTER_AVATARS[characterId] || CHARACTER_AVATARS.racer_girl;
+}
+
 const UNLOCK_STORAGE_KEY = 'kartrace_unlocked_chars_v1';
 const unlockedCharIds = new Set();
 try {

@@ -801,10 +801,29 @@ function buildRosterSnapshot() {
 
   const allocEntry = (idx) => {
     if (!_rosterPool[idx]) {
-      _rosterPool[idx] = { slot: 0, name: '', hp: 1, micOn: false, speaking: false, isSelf: false, isBot: false };
+      _rosterPool[idx] = {
+        slot: 0,
+        rank: 1,
+        name: '',
+        characterId: 'racer_girl',
+        gapMeters: 0,
+        totalProg: -1,
+        finished: false,
+        hp: 1,
+        micOn: false,
+        speaking: false,
+        isSelf: false,
+        isBot: false
+      };
     }
     return _rosterPool[idx];
   };
+
+  const trackLen = trackProgress?.totalLength || 600;
+  const selfProj = playerPhysics ? trackProgress.project(playerPhysics.position, hintIndex) : null;
+  const selfProg = state === 'finished'
+    ? config.totalLaps + 1.5
+    : (crossedStartLine ? lap - 1 : -1) + (selfProj ? selfProj.progress : 0);
 
   const selfHp = playerPhysics?.ejectedTimer > 0
     ? 0
@@ -812,6 +831,10 @@ function buildRosterSnapshot() {
   const selfEntry = allocEntry(0);
   selfEntry.slot = playerSlotIndex;
   selfEntry.name = getDisplayPlayerName();
+  selfEntry.characterId = config.characterId || 'racer_girl';
+  selfEntry.totalProg = selfProg;
+  selfEntry.finished = state === 'finished';
+  selfEntry.gapMeters = 0;
   selfEntry.hp = selfHp;
   selfEntry.micOn = isMultiplayerRace && voiceChat.micEnabled;
   selfEntry.speaking = isMultiplayerRace && voiceChat.localSpeaking;
@@ -824,9 +847,16 @@ function buildRosterSnapshot() {
     if (!ai) continue;
     const isBot = !ai.isRemote || String(ai.id).startsWith('bot_');
     const hp = ai.destroyed ? 0 : Math.max(0, 1 - (ai.damage || ai.physics?.damage || 0));
+    const aiProg = ai.finished
+      ? config.totalLaps + 1 + Math.max(0, 1 - (ai.finishTimeMs || 999999) * 1e-6)
+      : (ai.totalProgress ?? -1);
     const entry = allocEntry(_rosterScratch.length);
     entry.slot = Number(ai.gridSlot ?? i) || 0;
     entry.name = ai.name || `RACER ${i + 1}`;
+    entry.characterId = ai.characterId || 'racer_girl';
+    entry.totalProg = aiProg;
+    entry.finished = Boolean(ai.finished);
+    entry.gapMeters = Math.round(Math.abs(aiProg - selfProg) * trackLen);
     entry.hp = hp;
     entry.micOn = !isBot && voiceChat.isPeerMicOn(ai.id);
     entry.speaking = !isBot && voiceChat.isPeerSpeaking(ai.id);
@@ -835,7 +865,13 @@ function buildRosterSnapshot() {
     _rosterScratch.push(entry);
   }
 
-  _rosterScratch.sort((a, b) => a.slot - b.slot);
+  _rosterScratch.sort((a, b) => {
+    if (a.finished !== b.finished) return a.finished ? -1 : 1;
+    return b.totalProg - a.totalProg;
+  });
+  for (let i = 0; i < _rosterScratch.length; i++) {
+    _rosterScratch[i].rank = i + 1;
+  }
   return _rosterScratch;
 }
 
@@ -2675,6 +2711,7 @@ function makeSplitPeerAdapter(slotObj) {
   return {
     get id() { return slotObj.id; },
     get name() { return slotObj.name; },
+    get characterId() { return slotObj.characterId; },
     get position() { return slotObj.physics.position; },
     get velocity() { return slotObj.physics.velocity; },
     get yaw() { return slotObj.physics.yaw; },
@@ -3894,14 +3931,19 @@ function getSplitViewportRect(slotIdx, playerCount, layout2P, W, H) {
 const _singleHudRoster = [];
 function fillSingleHudRoster(standings) {
   _singleHudRoster.length = 0;
+  const trackLen = trackProgress?.totalLength || 600;
+  const p0Prog = splitSlots[0]?.totalProgress ?? -1;
   for (let i = 0; i < standings.length; i++) {
     const r = standings[i];
     if (!_rosterPool[i]) {
-      _rosterPool[i] = { slot: 0, name: '', hp: 1, micOn: false, speaking: false, isSelf: false, isBot: false };
+      _rosterPool[i] = { slot: 0, rank: 1, name: '', characterId: 'racer_girl', gapMeters: 0, hp: 1, micOn: false, speaking: false, isSelf: false, isBot: false };
     }
     const e = _rosterPool[i];
     e.slot = i;
+    e.rank = i + 1;
     e.name = r.name;
+    e.characterId = r.characterId || 'racer_girl';
+    e.gapMeters = Math.round(Math.abs((r.totalProgress ?? -1) - p0Prog) * trackLen);
     e.hp = r.hp;
     e.micOn = false;
     e.speaking = false;
@@ -4098,6 +4140,7 @@ function computeSplitSortedStandings() {
     _splitStandings.push({
       id: s.id,
       name: s.name,
+      characterId: s.characterId || 'racer_girl',
       isHuman: true,
       slotIdx: i,
       colorHex: s.colorHex,
@@ -4117,6 +4160,7 @@ function computeSplitSortedStandings() {
     _splitStandings.push({
       id: ai.id,
       name: ai.name,
+      characterId: ai.characterId || 'racer_girl',
       isHuman: false,
       slotIdx: -1,
       colorHex: '#' + new THREE.Color(ai.liveryColor ?? 0x94a3b8).getHexString(),
@@ -4315,6 +4359,7 @@ function stepSplitCountdown(dt, now) {
       aiCars: mapPeers,
       fps: currentFps,
       roster: fillSingleHudRoster(standings),
+      playerCharacterId: p0.characterId,
       weapon: null,
       kills: 0,
       lootboxes: weapons.lootboxes
@@ -4323,7 +4368,7 @@ function stepSplitCountdown(dt, now) {
     splitHud.updateQuadBoard(standings, weapons.lootboxes);
     if (splitConfig.playerCount === 2) {
       const mapPeers = splitSlots.slice(1).map((s) => s.asPeer).concat(aiRacers);
-      hud.drawMinimap(splitSlots[0].physics.position, mapPeers, weapons.lootboxes);
+      hud.drawMinimap(splitSlots[0].physics.position, mapPeers, weapons.lootboxes, splitSlots[0].characterId);
     }
   }
   renderSplitViewports();
@@ -4884,6 +4929,7 @@ function stepSplitRacing(dt, now) {
       aiCars: _splitMapPeers,
       fps: currentFps,
       roster: fillSingleHudRoster(standings),
+      playerCharacterId: p0.characterId,
       weapon: null,
       kills: weapons.getLocalKills(p0.id),
       lootboxes: weapons.lootboxes
@@ -4896,7 +4942,7 @@ function stepSplitRacing(dt, now) {
         _splitMapPeers.length = 0;
         for (let i = 1; i < splitSlots.length; i++) _splitMapPeers.push(splitSlots[i].asPeer);
         for (let i = 0; i < aiRacers.length; i++) _splitMapPeers.push(aiRacers[i]);
-        hud.drawMinimap(splitSlots[0].physics.position, _splitMapPeers, weapons.lootboxes);
+        hud.drawMinimap(splitSlots[0].physics.position, _splitMapPeers, weapons.lootboxes, splitSlots[0].characterId);
       }
     }
   }
@@ -5170,6 +5216,7 @@ function animate(now) {
       fps: currentFps,
       pingMs: isMultiplayerRace ? socketClient.rttMs : null,
       roster: config.mode === 'race' || isMultiplayerRace ? cdRoster : null,
+      playerCharacterId: config.characterId,
       weapon: weapons.getLocalWeapon(),
       kills: weapons.getLocalKills(),
       lootboxes: weapons.lootboxes
@@ -5760,6 +5807,7 @@ function animate(now) {
       fps: currentFps,
       pingMs: isMultiplayerRace ? socketClient.rttMs : null,
       roster: config.mode === 'race' || isMultiplayerRace ? liveRoster : null,
+      playerCharacterId: config.characterId,
       weapon: weapons.getLocalWeapon(),
       kills: weapons.getLocalKills(),
       lootboxes: weapons.lootboxes
@@ -5905,6 +5953,7 @@ function animate(now) {
         fps: currentFps,
         pingMs: isMultiplayerRace ? socketClient.rttMs : null,
         roster: finRoster,
+        playerCharacterId: config.characterId,
         weapon: null,
         kills: weapons.getLocalKills(),
         lootboxes: []
