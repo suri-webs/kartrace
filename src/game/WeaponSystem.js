@@ -3,6 +3,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { decimateGeometry, mergeIndexedGeometries } from './GeometryOptimizer.js';
+import { WORLD_KIND } from './TrackLoader.js';
 
 export const WEAPON_DEFS = [
   {
@@ -728,6 +729,13 @@ export class WeaponSystem {
     this._tmpVentPos = new THREE.Vector3();
     this._tmpSpawnPos = new THREE.Vector3();
     this._tmpRemoteVel = new THREE.Vector3();
+    this._hitNormal = new THREE.Vector3();
+    this._waterHitPos = new THREE.Vector3();
+    this._upVec = new THREE.Vector3(0, 1, 0);
+    this._downVec = new THREE.Vector3(0, -1, 0);
+    this._gravLookPt = new THREE.Vector3();
+    this._track = null;
+    this._trackProgress = null;
     this._rocketSmokeOpts = {
       scaleStart: 0.24,
       scaleEnd: 0.92,
@@ -1220,40 +1228,73 @@ export class WeaponSystem {
     });
   }
 
-  warmUpShaders(renderer, camera) {
-    if (!renderer || !camera || !this.scene || this._shadersWarmed) return;
-    this._shadersWarmed = true;
+  warmUpShaders(renderer, camera, { deferred = false, asyncCompile = false } = {}) {
+    if (!renderer || !camera || !this.scene) return null;
+    const toggled = [];
+    const dummyGroup = new THREE.Group();
+    dummyGroup.position.set(0, -5000, 0);
+    let addedAnything = false;
+
+    const cleanup = () => {
+      try {
+        if (dummyGroup.parent) this.scene.remove(dummyGroup);
+        for (const m of toggled) m.visible = false;
+      } catch {
+        // Ignore in non-WebGL test environments
+      }
+    };
     try {
-      const toggled = [];
-      const showTemp = (m) => {
-        if (m && !m.visible) {
-          m.visible = true;
-          toggled.push(m);
+      if (!this._poolsWarmed) {
+        this._poolsWarmed = true;
+        addedAnything = true;
+        const showTemp = (m) => {
+          if (m && !m.visible) {
+            m.visible = true;
+            toggled.push(m);
+          }
+        };
+        showTemp(this._beamPool[0]?.mesh);
+        showTemp(this._explPool[0]);
+        showTemp(this._swPool[0]);
+        showTemp(this._iceSpikePool[0]);
+        showTemp(this._plasmaRingPool[0]);
+        showTemp(this._plasmaArcPool[0]);
+
+        const mSnow = new THREE.Mesh(this._projGeos.snowball, this._projMats.snowball);
+        const mEner = new THREE.Mesh(this._projGeos.energy, this._projMats.energy);
+        mSnow.frustumCulled = false;
+        mEner.frustumCulled = false;
+        dummyGroup.add(mSnow, mEner);
+      }
+
+      if (this.lootboxTemplate && !this._lootboxCompiled) {
+        this._lootboxCompiled = true;
+        addedAnything = true;
+        dummyGroup.add(this.lootboxTemplate.clone(true));
+      }
+      for (const def of WEAPON_DEFS) {
+        if (def._shaderCompiled) continue;
+        const norm = this.weaponTemplates.get(def.id);
+        if (norm?.group) {
+          def._shaderCompiled = true;
+          addedAnything = true;
+          dummyGroup.add(norm.group.clone(true));
         }
-      };
-      showTemp(this._beamPool[0]?.mesh);
-      showTemp(this._explPool[0]);
-      showTemp(this._swPool[0]);
-      showTemp(this._iceSpikePool[0]);
-      showTemp(this._plasmaRingPool[0]);
-      showTemp(this._plasmaArcPool[0]);
+      }
 
-      const dummyGroup = new THREE.Group();
-      dummyGroup.position.set(0, -5000, 0);
-      const mSnow = new THREE.Mesh(this._projGeos.snowball, this._projMats.snowball);
-      const mEner = new THREE.Mesh(this._projGeos.energy, this._projMats.energy);
-      mSnow.frustumCulled = false;
-      mEner.frustumCulled = false;
-      dummyGroup.add(mSnow, mEner);
+      if (!addedAnything) return null;
       this.scene.add(dummyGroup);
-
+      if (deferred) return cleanup;
+      if (asyncCompile && typeof renderer.compileAsync === 'function') {
+        renderer.compileAsync(this.scene, camera).catch(() => { }).finally(cleanup);
+        return null;
+      }
       renderer.compile(this.scene, camera);
-
-      this.scene.remove(dummyGroup);
-      for (const m of toggled) m.visible = false;
+      cleanup();
     } catch {
-      // Ignore in non-WebGL test environments
+      cleanup();
     }
+    return null;
   }
 
   preloadAssets(renderer = null, camera = null) {
@@ -1305,18 +1346,6 @@ export class WeaponSystem {
           });
           this.weaponTemplates.set(def.id, norm);
           this._upgradeFallbackWeapon(def);
-
-          // Pre-compile static weapon shader once on load so mid-race pickup never causes a frame hitch
-          if (renderer && camera && this.scene && !def._shaderCompiled) {
-            def._shaderCompiled = true;
-            try {
-              const warmWrap = norm.group.clone(true);
-              warmWrap.position.set(0, -5000, 0);
-              this.scene.add(warmWrap);
-              renderer.compile(this.scene, camera);
-              this.scene.remove(warmWrap);
-            } catch { }
-          }
 
           // Instant cached icon hit; otherwise stagger thumbnail capture to avoid simultaneous GPU readbacks
           let cachedIcon = null;
@@ -1632,11 +1661,13 @@ export class WeaponSystem {
     playerPhysics,
     aiCars = [],
     camera,
+    track = null,
     aimNdcX = 0,
     aimNdcY = 0.06,
     pointerMoved = false,
     cycleOffset = 0
   } = {}) {
+    if (track) this._track = track;
     const eq = this.getLocalWeapon(ownerId);
     if (!active || !camera || !playerPhysics || !eq || eq.ammo <= 0 || this._isRacerDowned(playerPhysics)) {
       this.clearAim(playerCar);
@@ -1766,26 +1797,41 @@ export class WeaponSystem {
       const pulse = 1.0 + Math.sin(st.age * 8) * 0.12;
       this._aimRingMesh.scale.setScalar(pulse);
     } else {
-      this._aimRingMesh.visible = false;
       this._aimRayDir.set(curNdcX, curNdcY, 0.5).unproject(camera).sub(camera.position).normalize();
-      const targetPlaneY = playerPhysics.position.y + 0.72;
-      if (this._aimRayDir.y < -0.025) {
-        const hitT = THREE.MathUtils.clamp((targetPlaneY - camera.position.y) / this._aimRayDir.y, 12, 95);
-        this._aimWorldPt.copy(camera.position).addScaledVector(this._aimRayDir, hitT);
+      const activeTrack = track || this._track;
+      const minAimDist = Math.max(0.8, camera.position.distanceTo(this._tmpOrigin) - 0.35);
+      const worldAimHit = activeTrack?.probeWorld
+        ? activeTrack.probeWorld(camera.position, this._aimRayDir, 125, minAimDist)
+        : null;
+      if (worldAimHit) {
+        this._aimWorldPt.copy(worldAimHit.point);
+        this._aimRingMat.color.setHex(def.colorHex || 0xa6ff24);
+        this._aimRingMat.opacity = 0.32 + Math.sin(st.age * 10) * 0.08;
+        this._aimRingMesh.visible = true;
+        this._aimRingMesh.position.copy(worldAimHit.point).addScaledVector(this._upVec, 0.14);
+        this._aimRingMesh.scale.setScalar(0.55);
       } else {
-        this._aimWorldPt.copy(camera.position).addScaledVector(this._aimRayDir, 68);
+        this._aimRingMesh.visible = false;
+        const targetPlaneY = playerPhysics.position.y + 0.72;
+        if (this._aimRayDir.y < -0.025) {
+          const hitT = THREE.MathUtils.clamp((targetPlaneY - camera.position.y) / this._aimRayDir.y, 12, 85);
+          this._aimWorldPt.copy(camera.position).addScaledVector(this._aimRayDir, hitT);
+        } else {
+          this._aimWorldPt.copy(camera.position).addScaledVector(this._aimRayDir, 58);
+        }
       }
       this._tmpDir.subVectors(this._aimWorldPt, this._tmpOrigin).normalize();
-      this._tmpDir.y = THREE.MathUtils.clamp(this._tmpDir.y, -0.20, 0.25);
+      this._tmpDir.y = THREE.MathUtils.clamp(this._tmpDir.y, -0.42, 0.14);
       this._tmpDir.normalize();
 
+      const aimDist = worldAimHit ? Math.min(85, this._tmpOrigin.distanceTo(this._aimWorldPt)) : 44;
       this._aimBeamMat.color.setHex(def.colorHex || 0xa6ff24);
-      this._aimBeamMat.opacity = 0.035;
+      this._aimBeamMat.opacity = 0.04;
       this._aimBeamMesh.visible = true;
       this._aimBeamMesh.position.copy(this._tmpOrigin);
-      this._beamEnd.copy(this._tmpOrigin).addScaledVector(this._tmpDir, 44);
+      this._beamEnd.copy(this._tmpOrigin).addScaledVector(this._tmpDir, aimDist);
       this._aimBeamMesh.lookAt(this._beamEnd);
-      this._aimBeamMesh.scale.set(0.45, 0.45, 44);
+      this._aimBeamMesh.scale.set(0.45, 0.45, aimDist);
     }
 
     st.aimDir.copy(this._tmpDir);
@@ -1795,6 +1841,8 @@ export class WeaponSystem {
   }
 
   resetSession(playerCar, track, trackProgress, aiCars = [], extraLocalCars = []) {
+    this._track = track || null;
+    this._trackProgress = trackProgress || null;
     this._ownerCar = playerCar || null;
     this._primaryOwnerId = 'player';
     this.clearAim(playerCar);
@@ -1953,39 +2001,55 @@ export class WeaponSystem {
       });
     }
 
+    let instantWorldHit = null;
     if (def.id === 'energy') {
-      const beamLen = bestTargetDist ? Math.min(140, bestTargetDist + 1.5) : 54;
+      const checkRange = bestTargetDist ? Math.min(140, bestTargetDist + 1.5) : 135;
+      const wHit = this._track?.probeWorld ? this._track.probeWorld(origin, dir, checkRange, 0.4) : null;
+      const blockedBeforeTarget = wHit && (!bestTargetDist || wHit.distance + 0.6 < bestTargetDist);
+      const beamLen = blockedBeforeTarget ? wHit.distance : (bestTargetDist ? Math.min(140, bestTargetDist + 1.5) : 54);
       this._spawnLaserBeam(flashOrigin, dir, beamLen, 0x22d3ee, ownerCar);
+      if (blockedBeforeTarget) {
+        instantWorldHit = {
+          point: wHit.point.clone(),
+          normal: wHit.face?.normal ? wHit.face.normal.clone() : null,
+          kind: wHit.kind
+        };
+      }
     }
 
-    const projMesh = this._acquireProjMesh(def.id);
-    if (def.id === 'energy') {
-      projMesh.scale.set(0.75 * ws, 0.75 * ws, 2.6 * ws);
+    if (instantWorldHit) {
+      this._spawnWorldImpact(instantWorldHit.point, instantWorldHit.normal, instantWorldHit.kind, def, dir);
     } else {
-      projMesh.scale.setScalar(ws);
-    }
-    // Offset rocket slightly forward along barrel so its tail exhaust flame clears the roof mount
-    const spawnLead = (def.id === 'rocket' ? 0.58 : 0.26) * ws;
-    const spawnPos = this._tmpSpawnPos.copy(origin).addScaledVector(dir, spawnLead);
-    projMesh.position.copy(spawnPos);
-    projMesh.lookAt(spawnPos.x + dir.x * 5, spawnPos.y + dir.y * 5, spawnPos.z + dir.z * 5);
+      const projMesh = this._acquireProjMesh(def.id);
+      if (def.id === 'energy') {
+        projMesh.scale.set(0.75 * ws, 0.75 * ws, 2.6 * ws);
+      } else {
+        projMesh.scale.setScalar(ws);
+      }
+      // Offset rocket slightly forward along barrel so its tail exhaust flame clears the roof mount
+      const spawnLead = (def.id === 'rocket' ? 0.58 : 0.26) * ws;
+      const spawnPos = this._tmpSpawnPos.copy(origin).addScaledVector(dir, spawnLead);
+      projMesh.position.copy(spawnPos);
+      projMesh.lookAt(spawnPos.x + dir.x * 5, spawnPos.y + dir.y * 5, spawnPos.z + dir.z * 5);
 
-    const totalSpeed = def.projSpeed + Math.max(0, forwardSpeed) * 0.92;
-    this.projectiles.push({
-      def,
-      ownerId,
-      ownerName,
-      isRemoteProj,
-      targetRef,
-      mesh: projMesh,
-      flameObj: projMesh.userData?.flameObj || null,
-      pos: spawnPos.clone(),
-      vel: dir.clone().multiplyScalar(totalSpeed),
-      age: 0,
-      maxLife: 2.2,
-      traveled: 0,
-      _trailAccum: 0
-    });
+      const totalSpeed = def.projSpeed + Math.max(0, forwardSpeed) * 0.92;
+      this.projectiles.push({
+        def,
+        ownerId,
+        ownerName,
+        isRemoteProj,
+        targetRef,
+        mesh: projMesh,
+        flameObj: projMesh.userData?.flameObj || null,
+        pos: spawnPos.clone(),
+        vel: dir.clone().multiplyScalar(totalSpeed),
+        age: 0,
+        maxLife: 2.2,
+        traveled: 0,
+        _trailAccum: 0,
+        _hintIdx: -1
+      });
+    }
 
     if (stateObj.ammo <= 0) {
       stateObj.pendingClearTimer = def.clearDelay || 0.85;
@@ -2142,7 +2206,8 @@ export class WeaponSystem {
     if (aimDir) {
       this._tmpDir.copy(aimDir).normalize();
     } else {
-      this._tmpDir.set(fx, 0, fz).normalize();
+      const slopeY = THREE.MathUtils.clamp(-Math.sin(playerPhysics.pitch || 0), -0.35, 0.35);
+      this._tmpDir.set(fx, slopeY, fz).normalize();
     }
 
     let bestAi = null;
@@ -2257,7 +2322,133 @@ export class WeaponSystem {
     });
   }
 
-  _spawnExplosion(pos, def, isCarHit = true) {
+  _spawnWorldImpact(pos, faceNormal, kind, def, shotDir = null) {
+    const isCryo = def.id === 'snowball';
+    const isEnergy = def.id === 'energy';
+    const isSakura = this._track?.id === 'njxz';
+
+    if (faceNormal && Number.isFinite(faceNormal.x)) {
+      this._hitNormal.copy(faceNormal).normalize();
+      if (shotDir && this._hitNormal.dot(shotDir) > 0) {
+        this._hitNormal.negate();
+      }
+    } else {
+      this._hitNormal.set(0, 1, 0);
+    }
+    const nx = this._hitNormal.x;
+    const ny = Math.max(0.15, this._hitNormal.y);
+    const nz = this._hitNormal.z;
+
+    if (kind === WORLD_KIND.WATER) {
+      this.particles?.emit(pos, 0xe8fbff, 14, 5.2, {
+        scaleStart: 0.45,
+        scaleEnd: 3.4,
+        upMin: 4.5,
+        upMax: 11.5,
+        gravity: 9.0,
+        maxLife: 0.95,
+        yOffset: 0.08,
+        posJitter: 0.45,
+        opacity: 0.86,
+        endColorHex: 0xbae6fd
+      });
+      this.particles?.spawnDebris(pos, 16, 8.5, isCryo ? [0xffffff, 0xe0f2fe, 0x7dd3fc] : [0xffffff, 0xe0f2fe, 0x38bdf8], {
+        upMin: 5.5,
+        upMax: 12.5,
+        scaleMin: 0.28,
+        scaleMax: 0.72,
+        groundY: pos.y
+      });
+      this._spawnExplosion(pos, def, false, { skipDebris: true });
+      return;
+    }
+
+    // Stamp realistic cracked crater / burn / frost decal flush on the hit surface
+    const markColor = isCryo ? 0xbae6fd : (isEnergy ? 0x0e7490 : (kind === WORLD_KIND.WALL ? 0x1c1917 : 0x111827));
+    const markRadius = isCryo ? 2.15 : (isEnergy ? 1.85 : 2.35);
+    this.particles?.spawnBlastMark?.(pos, this._hitNormal, {
+      radius: markRadius,
+      colorHex: markColor,
+      maxLife: 16.0
+    });
+
+    // Material-accurate breakage debris blasted outward along surface normal so walls & trees shatter realistically
+    let palette;
+    let count = 16;
+    let spread = 13.5;
+    let scaleMin = 0.75;
+    let scaleMax = 1.65;
+
+    if (kind === WORLD_KIND.TREE) {
+      // Wood trunk splinters + torn foliage leaves (pink petals on Sakura GP)
+      palette = isSakura
+        ? [0x5c3a21, 0x78350f, 0xf472b6, 0xf9a8d4, 0xfbcfe8]
+        : [0x5c3a21, 0x78350f, 0x15803d, 0x22c55e, 0x4ade80];
+      count = 20;
+      spread = 11.5;
+      scaleMin = 0.65;
+      scaleMax = 1.55;
+      this.particles?.emit(pos, isSakura ? 0xf9a8d4 : 0x22c55e, 6, 4.5, {
+        scaleStart: 0.38,
+        scaleEnd: 2.1,
+        upMin: 2.2,
+        upMax: 6.2,
+        gravity: 4.5,
+        maxLife: 0.9,
+        posJitter: 0.6,
+        opacity: 0.75,
+        baseVelX: nx * 3.0,
+        baseVelZ: nz * 3.0
+      });
+    } else if (kind === WORLD_KIND.WALL) {
+      palette = isCryo
+        ? [0xe0f2fe, 0x7dd3fc, 0x94a3b8, 0xcbd5e1]
+        : [0x94a3b8, 0xcbd5e1, 0x475569, 0x64748b, 0x334155];
+      count = 16;
+      spread = 12.5;
+      scaleMin = 0.80;
+      scaleMax = 1.75;
+    } else if (kind === WORLD_KIND.ROAD) {
+      palette = isCryo
+        ? [0xffffff, 0xe0f2fe, 0x7dd3fc, 0x334155]
+        : [0x0f172a, 0x1e293b, 0x334155, 0x475569, 0xf97316];
+      count = 16;
+      spread = 13.5;
+      scaleMin = 0.80;
+      scaleMax = 1.80;
+    } else if (kind === WORLD_KIND.DIRT) {
+      palette = isCryo
+        ? [0xffffff, 0xe0f2fe, 0x5c4028, 0x3f6212]
+        : [0x5c4028, 0x78350f, 0x3f6212, 0x65a30d, 0x292524];
+      count = 16;
+      spread = 12.5;
+    } else {
+      // Extra props (buildings, poles, signs, glass/steel structures)
+      palette = isCryo
+        ? [0xffffff, 0xe0f2fe, 0x93c5fd, 0x334155]
+        : [0xe2e8f0, 0x93c5fd, 0x334155, 0xf97316, 0xfacc15];
+      count = 18;
+      spread = 14.0;
+      scaleMin = 0.70;
+      scaleMax = 1.70;
+    }
+
+    this.particles?.spawnDebris(pos, count, spread, palette, {
+      upMin: 3.5 + ny * 2.5,
+      upMax: 11.5 + ny * 3.0,
+      scaleMin,
+      scaleMax,
+      yOffset: 0.12,
+      posJitter: 0.55,
+      baseVelX: nx * 5.2,
+      baseVelZ: nz * 5.2,
+      groundY: kind === WORLD_KIND.ROAD || kind === WORLD_KIND.DIRT ? pos.y + 0.02 : null
+    });
+
+    this._spawnExplosion(pos, def, false, { skipDebris: true });
+  }
+
+  _spawnExplosion(pos, def, isCarHit = true, { skipDebris = false } = {}) {
     const isCryo = def.id === 'snowball';
     const isEnergy = def.id === 'energy';
     const power = isCarHit ? 1.0 : 0.56;
@@ -2570,17 +2761,19 @@ export class WeaponSystem {
     }
 
     // 3. Tumbling 3D shrapnel / ice crystal / ionized shards with ground bounce
-    const debrisPalette = isCryo
-      ? [0xffffff, 0xe0f2fe, 0x7dd3fc, 0x38bdf8]
-      : isEnergy
-        ? [0x0f172a, 0x1e293b, 0x22d3ee, 0xa5f3fc]
-        : [0x18181b, 0x334155, 0x78350f, 0xff7714, 0xfacc15];
-    this.particles?.spawnDebris(pos, Math.round(22 * power), 16.0 * (0.65 + 0.35 * power), debrisPalette, {
-      upMin: 5.8,
-      upMax: 15.8 * (0.65 + 0.35 * power),
-      scaleMin: 0.85,
-      scaleMax: 1.90
-    });
+    if (!skipDebris) {
+      const debrisPalette = isCryo
+        ? [0xffffff, 0xe0f2fe, 0x7dd3fc, 0x38bdf8]
+        : isEnergy
+          ? [0x0f172a, 0x1e293b, 0x22d3ee, 0xa5f3fc]
+          : [0x18181b, 0x334155, 0x78350f, 0xff7714, 0xfacc15];
+      this.particles?.spawnDebris(pos, Math.round(22 * power), 16.0 * (0.65 + 0.35 * power), debrisPalette, {
+        upMin: 5.8,
+        upMax: 15.8 * (0.65 + 0.35 * power),
+        scaleMin: 0.85,
+        scaleMax: 1.90
+      });
+    }
 
     // 4. Dual expanding supersonic shockwave + ground pressure/frost/EMP rings
     const ringColor = isCryo ? 0xbae6fd : (isEnergy ? 0x22d3ee : 0xffb347);
@@ -2593,6 +2786,8 @@ export class WeaponSystem {
 
   update({ dt, playerCar, playerPhysics, localRacers = null, aiCars, track, trackProgress, playerFinished = false, onPickupBanner = null, onHitBanner = null, onExplosion = null, onWeaponImpact = null }) {
     this._onExplosion = onExplosion;
+    if (track) this._track = track;
+    if (trackProgress) this._trackProgress = trackProgress;
     if (this._warnedFullTimer > 0) this._warnedFullTimer = Math.max(0, this._warnedFullTimer - dt);
     this._localWarnedTimers.forEach((v, k) => {
       if (v > 0) this._localWarnedTimers.set(k, Math.max(0, v - dt));
@@ -2764,15 +2959,10 @@ export class WeaponSystem {
       }
     }
 
-    // 2. Step projectiles & detect AI car hits / wall impacts
+    // 2. Step projectiles & detect AI car hits / world / water / arena boundary impacts
     for (let i = this.projectiles.length - 1; i >= 0; i--) {
       const p = this.projectiles[i];
       p.age += dt;
-      if (p.age >= p.maxLife) {
-        this._releaseProjMesh(p);
-        this.projectiles.splice(i, 1);
-        continue;
-      }
 
       if (!p.isRemoteProj && p.targetRef && !p.targetRef.destroyed && !p.targetRef.finished) {
         const curSpd = p.vel.length();
@@ -2790,6 +2980,15 @@ export class WeaponSystem {
           p.vel.copy(this._tmpDir).multiplyScalar(curSpd);
           p.mesh.lookAt(p.pos.x + this._tmpDir.x * 5, p.pos.y + this._tmpDir.y * 5, p.pos.z + this._tmpDir.z * 5);
         }
+      } else {
+        // Realistic ballistic arc keeps shots inside arena instead of sailing indefinitely into sky
+        if (p.def.id === 'snowball') {
+          p.vel.y -= 7.2 * dt;
+        } else if (p.def.id === 'rocket' && p.age > 0.08) {
+          p.vel.y -= 2.2 * dt;
+        } else if (p.def.id === 'energy') {
+          p.vel.y -= 0.45 * dt;
+        }
       }
 
       this._tmpPrevPos.copy(p.pos);
@@ -2802,6 +3001,8 @@ export class WeaponSystem {
         p.mesh.rotation.x += dt * 14;
         p.mesh.rotation.y += dt * 9;
       } else if (p.def.id === 'rocket') {
+        this._gravLookPt.copy(p.pos).add(p.vel);
+        p.mesh.lookAt(this._gravLookPt);
         p.mesh.rotation.z += dt * 12;
         if (p.flameObj) {
           const fl = 0.85 + Math.sin(p.age * 55) * 0.28;
@@ -2847,7 +3048,7 @@ export class WeaponSystem {
             shooterId: p.ownerId,
             targetId: hitLocal.id,
             weaponId: p.def.id,
-            isLocalVictim: p.def.id !== 'snowball'
+            isLocalVictim: true
           });
         }
         const hitCb = hitLocal.onHit || onHitBanner;
@@ -2955,18 +3156,28 @@ export class WeaponSystem {
         continue;
       }
 
-      // Check wall/ground collision after clearing launcher barrel
-      if (p.traveled > 1.8 && track?.probeWall) {
-        this._tmpDir.copy(p.vel).normalize();
-        const wHit = track.probeWall(p.pos, this._tmpDir, stepDist + 0.45);
+      // Continuous swept world impact (road, curb, offtrack, walls, guardrails, trees, props, water)
+      let hitHandled = false;
+      if (track?.hasWater && track.sampleWater) {
+        const wy = track.sampleWater(p.pos.x, Math.max(p.pos.y, this._tmpPrevPos.y) + 2.5, p.pos.z);
+        if (wy !== null && p.pos.y <= wy + 0.25 && this._tmpPrevPos.y >= wy - 1.8) {
+          this._waterHitPos.set(p.pos.x, wy + 0.05, p.pos.z);
+          this._spawnWorldImpact(this._waterHitPos, this._upVec, WORLD_KIND.WATER, p.def);
+          hitHandled = true;
+        }
+      }
+
+      if (!hitHandled && (p.traveled > 0.35 || stepDist > 0.45) && track?.probeWorld && stepDist > 0.001) {
+        this._tmpDir.copy(this._tmpStep).divideScalar(stepDist);
+        const wHit = track.probeWorld(this._tmpPrevPos, this._tmpDir, stepDist + 0.35);
         if (wHit) {
-          this._spawnExplosion(wHit.point, p.def, false);
+          this._spawnWorldImpact(wHit.point, wHit.face?.normal, wHit.kind, p.def, this._tmpDir);
           if (p.def.id !== 'snowball') {
             for (let lIdx = 0; lIdx < activeLocals.length; lIdx++) {
               const lr = activeLocals[lIdx];
-              if (lr.finished) continue;
+              if (lr.finished || (lr.id === p.ownerId && p.traveled < 8.5)) continue;
               const lp = lr.physics;
-              if (wHit.point.distanceTo(lp.position) < 4.8 && lp.applyWeaponHit) {
+              if (wHit.point.distanceTo(lp.position) < 4.5 && lp.applyWeaponHit) {
                 lp.applyWeaponHit(lp.position.x - wHit.point.x, lp.position.z - wHit.point.z, p.def.id);
                 if (lr.car?.setWrecked) {
                   lr.car.setWrecked(true, this.particles, lp.velocity, lp.position.y);
@@ -2974,9 +3185,50 @@ export class WeaponSystem {
               }
             }
           }
-          this._releaseProjMesh(p);
-          this.projectiles.splice(i, 1);
+          hitHandled = true;
         }
+      }
+
+      // Arena perimeter & ground-return containment: never fly past field or disappear silently in air
+      if (!hitHandled) {
+        const proj = trackProgress ? trackProgress.project(p.pos, p._hintIdx ?? -1) : null;
+        if (proj) {
+          p._hintIdx = proj.index;
+          const mapCfg = trackProgress.mapConfig;
+          const maxCorridor = typeof mapCfg?.getMaxCorridorWidth === 'function'
+            ? mapCfg.getMaxCorridorWidth(proj.index, proj)
+            : (mapCfg?.maxCorridorWidth ?? 22);
+
+          if (p.pos.y > proj.roadRefY + 12.5) {
+            p.vel.y = Math.min(p.vel.y, -5.5);
+          }
+
+          if (p.traveled > 2.5 && proj.distanceFromCenter > maxCorridor + 14.0) {
+            this._hitNormal.set(proj.point.x - p.pos.x, 0, proj.point.z - p.pos.z);
+            const nLen = Math.hypot(this._hitNormal.x, this._hitNormal.z) || 1;
+            this._hitNormal.multiplyScalar(1 / nLen);
+            this._spawnWorldImpact(p.pos, this._hitNormal, WORLD_KIND.WALL, p.def);
+            hitHandled = true;
+          } else if (p.pos.y < proj.roadRefY - 3.5 || p.age >= p.maxLife) {
+            const gHit = track?.probeWorld
+              ? track.probeWorld(this._tmpMidPos.set(p.pos.x, Math.max(p.pos.y + 4, proj.roadRefY + 6), p.pos.z), this._downVec, 18)
+              : null;
+            if (gHit) {
+              this._spawnWorldImpact(gHit.point, gHit.face?.normal, gHit.kind, p.def);
+            } else {
+              this._spawnWorldImpact(p.pos, this._upVec, WORLD_KIND.ROAD, p.def);
+            }
+            hitHandled = true;
+          }
+        } else if (p.age >= p.maxLife) {
+          this._spawnWorldImpact(p.pos, this._upVec, WORLD_KIND.ROAD, p.def);
+          hitHandled = true;
+        }
+      }
+
+      if (hitHandled) {
+        this._releaseProjMesh(p);
+        this.projectiles.splice(i, 1);
       }
     }
 

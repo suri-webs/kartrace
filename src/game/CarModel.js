@@ -7,6 +7,7 @@ import { getCarMeta } from '../data/carCatalog.js';
 const cachedCars = new Map();
 const pendingCarLoads = new Map();
 const aiDecimatedGeoCache = new Map();
+const cachedCarRainPts = new Map();
 let carTextureAnisotropy = 4;
 let sharedShadowTex = null;
 
@@ -1874,6 +1875,74 @@ export function createCarInstance({ carId = 'cartoon_sports', liveryColor = null
   };
   const resolvedPrimaryColorHex = computePrimaryColorHex();
 
+  // Sample exact local car body points (roof, hood, windshield, trunk) ONCE per car model so raindrops land cleanly on car surfaces
+  let rainSurfacePoints = cachedCarRainPts.get(meta.id) || null;
+  if (!rainSurfacePoints && isPlayer) {
+    carRoot.updateMatrixWorld(true);
+    const excludedRainNodes = new Set([
+      ...pipeFlames,
+      ...brakeLightObjs,
+      roofMountPivot,
+      freezeShellGroup,
+      nightLightsGroup
+    ]);
+    const rainBodyMeshes = [];
+    const collectRainMeshes = (node) => {
+      if (!node || !node.visible || excludedRainNodes.has(node)) return;
+      if (node.isMesh) rainBodyMeshes.push(node);
+      for (const ch of node.children) collectRainMeshes(ch);
+    };
+    collectRainMeshes(rollPivot);
+
+    const pts = [];
+    const rCast = new THREE.Raycaster();
+    rCast.firstHitOnly = true;
+    const rOrig = new THREE.Vector3();
+    const rDown = new THREE.Vector3(0, -1, 0);
+    const rHits = [];
+    const cols = 8;
+    const rows = 10;
+    const minY = halfH * 0.84;
+    if (rainBodyMeshes.length > 0) {
+      for (let rz = 0; rz < rows; rz++) {
+        for (let rx = 0; rx < cols; rx++) {
+          const lx = (((rx + 0.18 + Math.random() * 0.64) / cols) - 0.5) * (halfW * 1.44);
+          const lz = (((rz + 0.18 + Math.random() * 0.64) / rows) - 0.5) * (halfL * 1.76);
+          rOrig.set(lx, halfH * 2.2 + 0.8, lz);
+          rCast.set(rOrig, rDown);
+          rCast.near = 0;
+          rCast.far = halfH * 2.2 + 0.9;
+          rHits.length = 0;
+          rCast.intersectObjects(rainBodyMeshes, false, rHits);
+          if (rHits.length && rHits[0].point.y >= minY) {
+            pts.push(lx, rHits[0].point.y - halfH, lz);
+          }
+        }
+      }
+    }
+    const DROP_SLOTS = 72;
+    const packed = new Float32Array(DROP_SLOTS * 3);
+    if (pts.length >= 3) {
+      const nHits = pts.length / 3;
+      for (let i = 0; i < DROP_SLOTS; i++) {
+        const src = (i % nHits) * 3;
+        const jx = (i >= nHits) ? (Math.random() - 0.5) * 0.12 : 0;
+        const jz = (i >= nHits) ? (Math.random() - 0.5) * 0.12 : 0;
+        packed[i * 3] = pts[src] + jx;
+        packed[i * 3 + 1] = pts[src + 1];
+        packed[i * 3 + 2] = pts[src + 2] + jz;
+      }
+    } else {
+      for (let i = 0; i < DROP_SLOTS; i++) {
+        packed[i * 3] = (Math.random() - 0.5) * halfW * 1.1;
+        packed[i * 3 + 1] = halfH * 0.65;
+        packed[i * 3 + 2] = (Math.random() - 0.5) * halfL * 1.2;
+      }
+    }
+    cachedCarRainPts.set(meta.id, packed);
+    rainSurfacePoints = packed;
+  }
+
   return {
     root: carRoot,
     chassisPivot,
@@ -1881,6 +1950,7 @@ export function createCarInstance({ carId = 'cartoon_sports', liveryColor = null
     halfW,
     halfH,
     halfL,
+    rainSurfacePoints,
     weaponScale,
     isWoodCar: Boolean(meta.isWoodCar),
     noExhaustFlame: Boolean(meta.noExhaustFlame),
@@ -2105,23 +2175,23 @@ export function createCarInstance({ carId = 'cartoon_sports', liveryColor = null
         rollPivot.position.y = THREE.MathUtils.lerp(rollPivot.position.y, halfH + tiltLift - dmgDropY + roadBuzz * 0.55, 1 - Math.exp(-16 * dt));
       }
 
-      // Ground-conforming bilinear shadow drape: 9 BVH raycasts on player (vs 63), single center sample + tilt on AI (cuts 12 raycasts/frame!)
+      // Ground-conforming 5-point shadow drape: 5 BVH raycasts on player (vs 10), single center sample + tilt on AI (zero closure GC!)
       shadowMat.opacity = THREE.MathUtils.clamp(1.0 - airHeight * 0.25, 0.16, 1.0);
       if (track?.sampleGround) {
         const cx = carRoot.position.x;
         const cy = carRoot.position.y;
         const cz = carRoot.position.z;
         const cyaw = carRoot.rotation.y;
-        const posTol = isPlayer ? 0.18 : 0.95;
-        const yawTol = isPlayer ? 0.04 : 0.14;
+        const posTol = isPlayer ? 0.30 : 1.05;
+        const yawTol = isPlayer ? 0.05 : 0.14;
         const moved =
           !Number.isFinite(lastShadowX) ||
           Math.abs(cx - lastShadowX) > posTol ||
-          Math.abs(cy - lastShadowY) > 0.05 ||
+          Math.abs(cy - lastShadowY) > 0.07 ||
           Math.abs(cz - lastShadowZ) > posTol ||
           Math.abs(cyaw - lastShadowYaw) > yawTol ||
-          Math.abs(pitch - lastShadowPitch) > 0.03 ||
-          Math.abs(roll - lastShadowRoll) > 0.03;
+          Math.abs(pitch - lastShadowPitch) > 0.035 ||
+          Math.abs(roll - lastShadowRoll) > 0.035;
         if (moved) {
           lastShadowX = cx;
           lastShadowY = cy;
@@ -2140,41 +2210,48 @@ export function createCarInstance({ carId = 'cartoon_sports', liveryColor = null
           const centerG = track.sampleGround(cx, safeRayStart, cz);
           const centerDy = centerG ? THREE.MathUtils.clamp(centerG.y - cy, -2.5, 0.55) : basePlaneBias;
 
-          const samplePointDy = (lx, lz) => {
-            const wx = cx + lx * cosY + lz * sinY;
-            const wz = cz - lx * sinY + lz * cosY;
-            const expectedDy = centerG ? (centerDy + lx * sinRoll - lz * sinPitch) : (basePlaneBias + lx * sinRoll - lz * sinPitch);
-            const g = track.sampleGround(wx, safeRayStart, wz);
-            if (!g) return expectedDy;
-            const hitDy = g.y - cy;
-            const delta = hitDy - expectedDy;
-            return Math.abs(delta) > 0.45
-              ? expectedDy + THREE.MathUtils.clamp(delta, -0.18, 0.22)
-              : hitDy;
-          };
-
           if (isPlayer) {
-            // 3x3 sample grid: row r in {-halfShadowL, 0, +halfShadowL}, col c in {-halfShadowW, 0, +halfShadowW}
-            shadowSampleDy[0] = samplePointDy(-halfShadowW, -halfShadowL);
-            shadowSampleDy[1] = samplePointDy(0, -halfShadowL);
-            shadowSampleDy[2] = samplePointDy(halfShadowW, -halfShadowL);
-            shadowSampleDy[3] = samplePointDy(-halfShadowW, 0);
-            shadowSampleDy[4] = centerDy;
-            shadowSampleDy[5] = samplePointDy(halfShadowW, 0);
-            shadowSampleDy[6] = samplePointDy(-halfShadowW, halfShadowL);
-            shadowSampleDy[7] = samplePointDy(0, halfShadowL);
-            shadowSampleDy[8] = samplePointDy(halfShadowW, halfShadowL);
+            const cOffX = [-halfShadowW, halfShadowW, -halfShadowW, halfShadowW];
+            const cOffZ = [halfShadowL, halfShadowL, -halfShadowL, -halfShadowL];
+            for (let k = 0; k < 4; k++) {
+              const lx = cOffX[k];
+              const lz = cOffZ[k];
+              const expectedDy = (centerG ? centerDy : basePlaneBias) + lx * sinRoll - lz * sinPitch;
+              const wx = cx + lx * cosY + lz * sinY;
+              const wz = cz - lx * sinY + lz * cosY;
+              const g = track.sampleGround(wx, safeRayStart, wz);
+              if (!g) {
+                shadowSampleDy[k] = expectedDy;
+              } else {
+                const hitDy = g.y - cy;
+                const delta = hitDy - expectedDy;
+                shadowSampleDy[k] = Math.abs(delta) > 0.45
+                  ? expectedDy + THREE.MathUtils.clamp(delta, -0.18, 0.22)
+                  : hitDy;
+              }
+            }
+            const dFL = shadowSampleDy[0];
+            const dFR = shadowSampleDy[1];
+            const dRL = shadowSampleDy[2];
+            const dRR = shadowSampleDy[3];
+            const invW = 1 / (halfShadowW || 1);
+            const invL = 1 / (halfShadowL || 1);
 
             for (let i = 0; i < shadowVertCount; i++) {
-              const gx = THREE.MathUtils.clamp((shadowBaseX[i] / halfShadowW) + 1, 0, 2);
-              const gz = THREE.MathUtils.clamp((shadowBaseZ[i] / halfShadowL) + 1, 0, 2);
-              const c0 = gx >= 1 ? 1 : 0;
-              const r0 = gz >= 1 ? 1 : 0;
-              const tx = gx - c0;
-              const tz = gz - r0;
-              const rA = shadowSampleDy[r0 * 3 + c0] * (1 - tx) + shadowSampleDy[r0 * 3 + c0 + 1] * tx;
-              const rB = shadowSampleDy[(r0 + 1) * 3 + c0] * (1 - tx) + shadowSampleDy[(r0 + 1) * 3 + c0 + 1] * tx;
-              const dy = rA * (1 - tz) + rB * tz;
+              const u = THREE.MathUtils.clamp(shadowBaseX[i] * invW, -1, 1);
+              const v = THREE.MathUtils.clamp(shadowBaseZ[i] * invL, -1, 1);
+              let dy;
+              if (Math.abs(v) >= Math.abs(u)) {
+                if (v >= 0) {
+                  dy = (1 - v) * centerDy + (v - u) * 0.5 * dFL + (v + u) * 0.5 * dFR;
+                } else {
+                  dy = (1 + v) * centerDy + (-v - u) * 0.5 * dRL + (-v + u) * 0.5 * dRR;
+                }
+              } else if (u > 0) {
+                dy = (1 - u) * centerDy + (u + v) * 0.5 * dFR + (u - v) * 0.5 * dRR;
+              } else {
+                dy = (1 + u) * centerDy + (-u + v) * 0.5 * dFL + (-u - v) * 0.5 * dRL;
+              }
               shadowPosAttr.setY(i, THREE.MathUtils.clamp(dy, -2.4, 0.65) + 0.056);
             }
           } else {

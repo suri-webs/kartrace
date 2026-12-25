@@ -91,9 +91,18 @@ function serveRootAssets() {
             : cleanUrl.endsWith('.png')
               ? 'image/png'
               : 'model/gltf-binary';
+          const etag = `"${stat.size}-${Math.floor(stat.mtimeMs)}"`;
+          const lastModified = stat.mtime.toUTCString();
           res.setHeader('Content-Type', contentType);
-          res.setHeader('Content-Length', stat.size);
+          res.setHeader('ETag', etag);
+          res.setHeader('Last-Modified', lastModified);
           res.setHeader('Cache-Control', 'public, max-age=86400');
+          if (req.headers['if-none-match'] === etag || req.headers['if-modified-since'] === lastModified) {
+            res.statusCode = 304;
+            res.end();
+            return;
+          }
+          res.setHeader('Content-Length', stat.size);
           fs.createReadStream(filePath).pipe(res);
           return;
         }

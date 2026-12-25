@@ -145,6 +145,8 @@ export class CameraRig {
     this.smoothCarX = carPos.x;
     this.smoothCarY = carPos.y;
     this.smoothCarZ = carPos.z;
+    this._prevFocusX = carPos.x;
+    this._prevFocusZ = carPos.z;
     this.smoothDist = mode.dist;
     this.smoothHeight = mode.height;
     this.smoothLookAhead = mode.lookAhead;
@@ -363,19 +365,23 @@ export class CameraRig {
         ? THREE.MathUtils.lerp(carPos.z, humanCam.humanWorldPos.z, ejectFocusW)
         : carPos.z;
 
-      // High-rate X/Z filter absorbs 1-frame OBB/wall pushout jerks while keeping tight crisp follow
+      // Velocity feed-forward keeps steady-state X/Z follow lag at zero even when frame dt fluctuates,
+      // while high-rate damping still absorbs 1-frame OBB/wall pushout spikes cleanly
       const xzRate = isEjected ? 24.0 : 44.0;
       const xzAlpha = 1 - Math.exp(-xzRate * dt);
+      const predStepX = !isEjected ? velX * dt : 0;
+      const predStepZ = !isEjected ? velZ * dt : 0;
       if (Math.hypot(focusX - this.smoothCarX, focusZ - this.smoothCarZ) > 6.0) {
         this.smoothCarX = focusX;
         this.smoothCarZ = focusZ;
       } else {
-        this.smoothCarX = THREE.MathUtils.lerp(this.smoothCarX, focusX, xzAlpha);
-        this.smoothCarZ = THREE.MathUtils.lerp(this.smoothCarZ, focusZ, xzAlpha);
+        this.smoothCarX = THREE.MathUtils.lerp(this.smoothCarX + predStepX, focusX, xzAlpha);
+        this.smoothCarZ = THREE.MathUtils.lerp(this.smoothCarZ + predStepZ, focusZ, xzAlpha);
       }
-      const yRate = isEjected ? 8.5 : (airHeight > 0.25 ? 9.5 : 10.5);
-      this.smoothCarY = THREE.MathUtils.lerp(this.smoothCarY, focusY, 1 - Math.exp(-yRate * dt));
-      this.smoothLookY = THREE.MathUtils.lerp(this.smoothLookY, focusY + lookHeight, 1 - Math.exp(-(isEjected ? 9.0 : 9.0) * dt));
+      const yRate = isEjected ? 8.5 : (airHeight > 0.25 ? 10.0 : 12.0);
+      const yAlpha = 1 - Math.exp(-yRate * dt);
+      this.smoothCarY = THREE.MathUtils.lerp(this.smoothCarY, focusY, yAlpha);
+      this.smoothLookY = THREE.MathUtils.lerp(this.smoothLookY, focusY + lookHeight, yAlpha);
 
       // True spherical third-person orbit rig when ejected on foot (comfortable distance & clear track horizon framing)
       const tpPitch = THREE.MathUtils.clamp(0.18 + this.userPitchOffset, -0.78, 1.15);
@@ -409,9 +415,8 @@ export class CameraRig {
         THREE.MathUtils.lerp(carLookZ, tpLookZ, ejectFocusW)
       );
 
-      this.wallCheckFrame = (this.wallCheckFrame + 1) & 1;
       this._focusPos.set(focusX + lx * lat, focusY + 1.15, focusZ + lz * lat);
-      if (resolveCameraPos && this.wallCheckFrame === 0) {
+      if (resolveCameraPos) {
         let nextZoom = 1;
         this._clampedPos.copy(this._desiredPos);
         resolveCameraPos(this._focusPos, this._clampedPos);
@@ -423,10 +428,10 @@ export class CameraRig {
           nextZoom = THREE.MathUtils.clamp(clampHoriz / fullHoriz, 0.62, 1);
         }
         this.targetWallZoomFrac = nextZoom;
-      } else if (!resolveCameraPos) {
+      } else {
         this.targetWallZoomFrac = 1;
       }
-      const zoomRate = this.targetWallZoomFrac < this.wallZoomFrac ? 6.0 : 3.2;
+      const zoomRate = this.targetWallZoomFrac < this.wallZoomFrac ? 6.5 : 3.4;
       this.wallZoomFrac = THREE.MathUtils.lerp(this.wallZoomFrac, this.targetWallZoomFrac, 1 - Math.exp(-zoomRate * dt));
 
       this.smoothPos.set(
@@ -437,7 +442,9 @@ export class CameraRig {
       if (this.smoothLook.distanceToSquared(this._desiredLook) > 36) {
         this.smoothLook.copy(this._desiredLook);
       } else {
-        this.smoothLook.lerp(this._desiredLook, 1 - Math.exp(-22.0 * dt));
+        this.smoothLook.x += predStepX;
+        this.smoothLook.z += predStepZ;
+        this.smoothLook.lerp(this._desiredLook, 1 - Math.exp(-24.0 * dt));
       }
     }
 
@@ -466,7 +473,7 @@ export class CameraRig {
       ? Math.min(1.26, 1.28 / Math.max(0.76, this.camera.aspect))
       : 1.0;
     const targetFov = THREE.MathUtils.clamp(baseTargetFov * aspectScale, 54, 84);
-    if (Math.abs(this.camera.fov - targetFov) > 0.35) {
+    if (Math.abs(this.camera.fov - targetFov) > 0.015) {
       this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, targetFov, 1 - Math.exp(-3.5 * dt));
       this.camera.updateProjectionMatrix();
     }

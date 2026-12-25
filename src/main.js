@@ -1,13 +1,14 @@
 import * as THREE from 'three';
 import './style.css';
-import { loadRaceTrack, buildOutdoorEnvironment, getCachedTrackEntry, SURFACE } from './game/TrackLoader.js';
-import { setWaterNightMode } from './game/WaterMaterial.js';
+import uiFlagIconUrl from '../assets/images/ui/ui-flag-icon.png';
+import { loadRaceTrack, buildOutdoorEnvironment, SURFACE } from './game/TrackLoader.js';
+import { setWaterNightMode, WATER_NIGHT, getSharedNoiseTexture } from './game/WaterMaterial.js';
+import { WeatherRain, WEATHER_RAIN } from './game/WeatherRain.js';
 import { preloadCarModel, createCarInstance, setCarTextureAnisotropy, isCarModelLoaded } from './game/CarModel.js';
 import { preloadRacerGirl, createRacerGirlInstance, isRacerGirlLoaded } from './game/RacerGirl.js';
-import { TRACK_CATALOG, getTrackMeta } from './data/trackCatalog.js';
+import { getTrackMeta } from './data/trackCatalog.js';
 import { CAR_CATALOG, getCarMeta } from './data/carCatalog.js';
 import {
-  CHARACTER_IDS,
   getCharacterSpec,
   isCharacterUnlocked,
   unlockCharacterWithPassword,
@@ -78,76 +79,7 @@ function createSkyTexture() {
   ctx.fillStyle = sunHalo;
   ctx.fillRect(0, 0, W, H);
 
-  // Seeded PRNG for natural volumetric cumulus clouds clearly visible across the Day sky
-  let seed = 90210;
-  const rand = () => {
-    seed |= 0;
-    seed = (seed + 0x6d2b79f5) | 0;
-    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-
-  const drawCloudGroup = (cx, cy, scale) => {
-    const puffs = 6 + Math.floor(rand() * 4);
-    const puffList = [];
-    for (let p = 0; p < puffs; p++) {
-      const t = (p / (puffs - 1 || 1)) - 0.5;
-      const arch = 1 - Math.abs(t) * 1.15;
-      puffList.push({
-        ox: t * 145 * scale + (rand() - 0.5) * 18 * scale,
-        oy: -Math.max(0, arch) * 24 * scale + (rand() - 0.5) * 8 * scale,
-        rx: (44 + arch * 36 + rand() * 18) * scale,
-        ry: (24 + arch * 22 + rand() * 10) * scale
-      });
-    }
-    for (const wrapOff of [0, cx < 240 ? W : cx > W - 240 ? -W : 99999]) {
-      if (wrapOff === 99999) continue;
-      // Soft cool underside shadow first
-      for (const pf of puffList) {
-        const px = cx + wrapOff + pf.ox;
-        const py = cy + pf.oy + 10 * scale;
-        const bg = ctx.createRadialGradient(px, py, 2, px, py, pf.rx);
-        bg.addColorStop(0.0, 'rgba(182, 206, 232, 0.55)');
-        bg.addColorStop(0.65, 'rgba(170, 198, 228, 0.25)');
-        bg.addColorStop(1.0, 'rgba(165, 195, 226, 0)');
-        ctx.fillStyle = bg;
-        ctx.save();
-        ctx.translate(px, py);
-        ctx.scale(1, pf.ry / pf.rx);
-        ctx.beginPath();
-        ctx.arc(0, 0, pf.rx, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.restore();
-      }
-      // Crisp bright sunlit white puffs on top
-      for (const pf of puffList) {
-        const px = cx + wrapOff + pf.ox;
-        const py = cy + pf.oy;
-        const cg = ctx.createRadialGradient(px, py - pf.ry * 0.22, 2, px, py, pf.rx);
-        cg.addColorStop(0.0, 'rgba(255, 255, 255, 0.90)');
-        cg.addColorStop(0.50, 'rgba(246, 250, 255, 0.68)');
-        cg.addColorStop(0.82, 'rgba(228, 240, 252, 0.24)');
-        cg.addColorStop(1.0, 'rgba(210, 228, 248, 0)');
-        ctx.fillStyle = cg;
-        ctx.save();
-        ctx.translate(px, py);
-        ctx.scale(1, pf.ry / pf.rx);
-        ctx.beginPath();
-        ctx.arc(0, 0, pf.rx, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.restore();
-      }
-    }
-  };
-
-  for (let i = 0; i < 42; i++) {
-    const cx = rand() * W;
-    const cy = H * (0.27 + rand() * 0.19);
-    const scale = 0.65 + rand() * 0.75;
-    drawCloudGroup(cx, cy, scale);
-  }
-
+  // Clouds are rendered dynamically via real-time 3D volumetric raymarching in skyMat
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.minFilter = THREE.LinearMipmapLinearFilter;
@@ -199,32 +131,7 @@ function createNightSkyTexture() {
     ctx.fill();
   }
 
-  // Soft realistic moonlit night clouds floating across upper & mid sky
-  for (let i = 0; i < 38; i++) {
-    const cx = rand() * W;
-    const cy = H * (0.20 + rand() * 0.28);
-    const scale = 0.75 + rand() * 0.85;
-    const puffs = 4 + Math.floor(rand() * 4);
-    for (let p = 0; p < puffs; p++) {
-      const px = cx + (p - puffs * 0.5) * 34 * scale + (rand() - 0.5) * 16;
-      const py = cy + (rand() - 0.5) * 14 * scale;
-      const rx = (48 + rand() * 46) * scale;
-      const ry = (14 + rand() * 14) * scale;
-      const cg = ctx.createRadialGradient(px, py - ry * 0.25, 2, px, py, rx);
-      cg.addColorStop(0.0, 'rgba(92, 118, 165, 0.16)');
-      cg.addColorStop(0.45, 'rgba(54, 76, 120, 0.10)');
-      cg.addColorStop(1.0, 'rgba(18, 28, 52, 0)');
-      ctx.fillStyle = cg;
-      ctx.save();
-      ctx.translate(px, py);
-      ctx.scale(1, ry / rx);
-      ctx.beginPath();
-      ctx.arc(0, 0, rx, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
-    }
-  }
-
+  // Night clouds are raymarched dynamically in 3D inside skyMat
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.minFilter = THREE.LinearMipmapLinearFilter;
@@ -333,16 +240,167 @@ function getNightSkyTexture() {
   return nightSkyTex;
 }
 
-// Keep skyDome safely inside camera.far on every quality preset (zero flat blue sky-clip polygons!)
-const skyGeo = new THREE.SphereGeometry(340, 28, 16);
-const skyMat = new THREE.MeshBasicMaterial({
-  map: daySkyTex,
+// Keep skyDome safely inside camera.far; render LAST in opaque pass (renderOrder=50, z=0.999995*w) so hardware Early-Z skips occluded pixels!
+const skyGeo = new THREE.SphereGeometry(340, 24, 14);
+const skyMat = new THREE.ShaderMaterial({
+  uniforms: {
+    uDaySky: { value: daySkyTex },
+    uNightSky: { value: getNightSkyTexture() },
+    uNoiseTex: { value: getSharedNoiseTexture() },
+    uNight: WATER_NIGHT,
+    uRain: WEATHER_RAIN,
+    uTime: { value: 0 },
+    uSunDir: { value: new THREE.Vector3(55, 85, 40).normalize() },
+    uMoonDir: { value: new THREE.Vector3(72, 82, -255).normalize() }
+  },
+  vertexShader: /* glsl */`
+    varying vec3 vWorldDir;
+    varying vec2 vSkyUv;
+    void main() {
+      vWorldDir = position;
+      vSkyUv = uv;
+      vec4 clipPos = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      clipPos.z = clipPos.w * 0.999995;
+      gl_Position = clipPos;
+    }
+  `,
+  fragmentShader: /* glsl */`
+    uniform sampler2D uDaySky;
+    uniform sampler2D uNightSky;
+    uniform sampler2D uNoiseTex;
+    uniform float uNight;
+    uniform float uRain;
+    uniform float uTime;
+    uniform vec3 uSunDir;
+    uniform vec3 uMoonDir;
+
+    varying vec3 vWorldDir;
+    varying vec2 vSkyUv;
+
+    // Single-fetch hardware bilinear 3D value noise (16x faster than 8-tap scalar hash!)
+    float noise3(vec3 x) {
+      vec3 i = floor(x);
+      vec3 f = fract(x);
+      f = f * f * (3.0 - 2.0 * f);
+      vec2 uv = (i.xy + vec2(37.0, 239.0) * i.z) + f.xy;
+      vec2 rg = texture2D(uNoiseTex, (uv + 0.5) / 256.0).rg;
+      return mix(rg.r, rg.g, f.z);
+    }
+
+    // Fast 2-octave volumetric cumulus density (4x lighter per step!)
+    float sampleCloudFast(vec3 pos, float heightNorm, float coverage, vec3 wind) {
+      float profile = smoothstep(0.0, 0.18, heightNorm) * smoothstep(1.0, 0.34, heightNorm);
+      if (profile < 0.006) return 0.0;
+
+      vec3 q = (pos + wind) * vec3(0.0044, 0.0074, 0.0044);
+      float base = 0.65 * noise3(q) + 0.35 * noise3(q * 2.17 + vec3(13.1, 7.7, 5.3));
+      float shape = base * profile;
+
+      float covThreshold = 1.0 - coverage;
+      float d = smoothstep(covThreshold, covThreshold + 0.34, shape);
+      return d * mix(0.95, 1.42, uRain);
+    }
+
+    float hgPhase(float cosTheta, float g) {
+      float g2 = g * g;
+      return (1.0 - g2) / (4.0 * 3.14159265 * pow(max(0.001, 1.0 + g2 - 2.0 * g * cosTheta), 1.5));
+    }
+
+    void main() {
+      vec3 rd = normalize(vWorldDir);
+      vec3 dayCol = texture2D(uDaySky, vSkyUv).rgb;
+      vec3 nightCol = texture2D(uNightSky, vSkyUv).rgb;
+      vec3 skyCol = mix(dayCol, nightCol, uNight);
+
+      vec3 stormSky = mix(vec3(0.11, 0.145, 0.205), vec3(0.010, 0.018, 0.042), uNight);
+      skyCol = mix(skyCol, stormSky, uRain * 0.56 * smoothstep(-0.08, 0.42, rd.y));
+
+      if (rd.y > 0.015) {
+        const float R_E = 7200.0;
+        const float H_BOT = 170.0;
+        const float H_TOP = 390.0;
+        float b = R_E * rd.y;
+        float t0 = sqrt(b * b + (2.0 * R_E * H_BOT + H_BOT * H_BOT)) - b;
+        float t1 = sqrt(b * b + (2.0 * R_E * H_TOP + H_TOP * H_TOP)) - b;
+        t1 = min(t1, t0 + 1300.0);
+
+        const int STEPS = 7;
+        float dtStep = (t1 - t0) / float(STEPS);
+        float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+
+        vec3 wind = vec3(uTime * 9.0, 0.0, uTime * 3.5);
+        vec3 lightDir = normalize(mix(uSunDir, uMoonDir, uNight));
+        float cosTheta = dot(rd, lightDir);
+        float phase = mix(hgPhase(cosTheta, 0.62), hgPhase(cosTheta, -0.22), 0.36);
+
+        float coverage = mix(0.51, 0.74, uRain);
+        float extinctionScale = mix(0.0125, 0.0180, uRain);
+
+        vec3 lightColor = mix(
+          mix(vec3(1.12, 1.02, 0.90), vec3(0.32, 0.36, 0.44), uRain * 0.78),
+          mix(vec3(0.20, 0.30, 0.55), vec3(0.055, 0.08, 0.14), uRain * 0.70),
+          uNight
+        );
+        vec3 ambTop = mix(
+          mix(vec3(0.68, 0.80, 0.96), vec3(0.22, 0.26, 0.33), uRain * 0.82),
+          mix(vec3(0.036, 0.060, 0.125), vec3(0.014, 0.022, 0.045), uRain * 0.72),
+          uNight
+        );
+        vec3 ambBot = mix(
+          mix(vec3(0.32, 0.40, 0.52), vec3(0.085, 0.105, 0.145), uRain * 0.85),
+          mix(vec3(0.012, 0.022, 0.052), vec3(0.005, 0.009, 0.020), uRain * 0.72),
+          uNight
+        );
+
+        vec3 accumLight = vec3(0.0);
+        float transmittance = 1.0;
+
+        for (int i = 0; i < STEPS; i++) {
+          if (transmittance < 0.05) break;
+          float t = t0 + (float(i) + ign) * dtStep;
+          vec3 p = rd * t;
+          float alt = length(vec3(0.0, R_E, 0.0) + p) - R_E;
+          float hNorm = clamp((alt - H_BOT) / (H_TOP - H_BOT), 0.0, 1.0);
+
+          float dens = sampleCloudFast(p, hNorm, coverage, wind);
+          if (dens > 0.006) {
+            // Single 1-octave shadow sample for fast sunlit silver linings
+            vec3 pL = p + lightDir * 46.0;
+            float hL = clamp((length(vec3(0.0, R_E, 0.0) + pL) - R_E - H_BOT) / (H_TOP - H_BOT), 0.0, 1.0);
+            float dL = noise3((pL + wind) * vec3(0.0044, 0.0074, 0.0044)) * smoothstep(0.0, 0.2, hL) * smoothstep(1.0, 0.35, hL);
+            float shadowDens = smoothstep(1.0 - coverage, 1.0 - coverage + 0.34, dL);
+
+            float beer = exp(-shadowDens * 82.0 * extinctionScale);
+            float powder = 1.0 - 0.65 * exp(-dens * 3.8);
+            float lightEnergy = beer * powder * (0.45 + phase * 1.45);
+
+            vec3 amb = mix(ambBot, ambTop, hNorm);
+            vec3 sampleCol = amb + lightColor * lightEnergy;
+
+            float stepExt = dens * dtStep * extinctionScale;
+            float stepTrans = exp(-stepExt);
+            accumLight += transmittance * sampleCol * (1.0 - stepTrans);
+            transmittance *= stepTrans;
+          }
+        }
+
+        float horizonFade = smoothstep(0.015, 0.145, rd.y);
+        vec3 cloudMix = skyCol * transmittance + accumLight;
+        skyCol = mix(skyCol, cloudMix, horizonFade);
+      }
+
+      gl_FragColor = vec4(skyCol, 1.0);
+      #include <tonemapping_fragment>
+      #include <colorspace_fragment>
+    }
+  `,
   side: THREE.BackSide,
   depthWrite: false,
+  depthFunc: THREE.LessEqualDepth,
   fog: false
 });
 const skyDome = new THREE.Mesh(skyGeo, skyMat);
-skyDome.renderOrder = -100;
+skyDome.renderOrder = 50;
 scene.add(skyDome);
 
 // Realistic full moon attached to skyDome (clean natural size, crisp & round)
@@ -418,51 +476,71 @@ function syncAllCarNightLights() {
   }
 }
 
+const _envBaseFogColor = new THREE.Color(0x8bb6e2);
+const _envRainFogColor = new THREE.Color(0x637389);
+let _envBaseFogDensity = 0.00042;
+let _envBaseSunIntensity = 2.5;
+let _envBaseHemiIntensity = 1.15;
+let _envBaseNight = false;
+let _lastAppliedRainMood = -1;
+
+function updateRainAtmosphereMood(force = false) {
+  const rainMix = WEATHER_RAIN.value;
+  if (!force && rainMix <= 0.001 && _lastAppliedRainMood <= 0.001) return;
+  _lastAppliedRainMood = rainMix;
+  if (scene.fog) {
+    scene.fog.color.copy(_envBaseFogColor).lerp(_envRainFogColor, rainMix * 0.65);
+    scene.fog.density = _envBaseFogDensity + rainMix * (_envBaseNight ? 0.00028 : 0.00042);
+  }
+  scene.background.copy(_envBaseFogColor).lerp(_envRainFogColor, rainMix * 0.65);
+  sunLight.intensity = _envBaseSunIntensity * (1 - rainMix * (_envBaseNight ? 0.25 : 0.42));
+  hemiLight.intensity = _envBaseHemiIntensity * (1 - rainMix * 0.16);
+}
+
 function applyMapEnvironment(meta) {
   const isNight = config.timeOfDay === 'night';
   nightMoonGroup.visible = isNight;
   setWaterNightMode(isNight);
   if (isNight) {
-    skyMat.map = getNightSkyTexture();
-    skyMat.needsUpdate = true;
+    _envBaseNight = true;
+    _envBaseFogColor.setHex(0x050d20);
+    _envRainFogColor.setHex(0x030815);
+    _envBaseFogDensity = 0.00048;
+    _envBaseSunIntensity = 1.35;
+    _envBaseHemiIntensity = 0.92;
     scene.background.setHex(0x030816);
-    if (scene.fog) {
-      scene.fog.color.setHex(0x050d20);
-      scene.fog.density = 0.00048;
-    }
     hemiLight.color.setHex(0x7ca2e8);
     hemiLight.groundColor.setHex(0x213250);
-    hemiLight.intensity = 0.92;
     sunLight.color.setHex(0xc8ddff);
-    sunLight.intensity = 1.35;
     renderer.toneMappingExposure = 1.12;
     playerHeadlight.intensity = 14.5;
     syncAllCarNightLights();
+    updateRainAtmosphereMood(true);
     return;
   }
 
-  skyMat.map = daySkyTex;
-  skyMat.needsUpdate = true;
   const skyColor = meta?.environment?.skyColor || 0x8bb6e2;
+  _envBaseNight = false;
+  _envBaseFogColor.setHex(skyColor);
+  _envRainFogColor.setHex(0x637389);
+  _envBaseFogDensity = 0.00042;
+  _envBaseSunIntensity = 2.5;
+  _envBaseHemiIntensity = 1.15;
   scene.background.setHex(skyColor);
-  if (scene.fog) {
-    scene.fog.color.setHex(skyColor);
-    scene.fog.density = 0.00042;
-  }
   hemiLight.color.setHex(0xdcebff);
   hemiLight.groundColor.setHex(0x5c6455);
-  hemiLight.intensity = 1.15;
   sunLight.color.setHex(0xffe9cc);
-  sunLight.intensity = 2.5;
   renderer.toneMappingExposure = 1.12;
   playerHeadlight.intensity = 0;
   syncAllCarNightLights();
+  updateRainAtmosphereMood(true);
 }
 const hud = new HUD(trackProgress);
 const splitHud = new SplitHUD();
 const audio = new AudioEngine();
 const cameraRig = new CameraRig(camera);
 const particles = new ParticleFX(scene);
+const weatherRain = new WeatherRain(scene);
 const weapons = new WeaponSystem({ scene, particles, audio });
 
 const SPLIT_PLAYER_META = [
@@ -1299,10 +1377,11 @@ async function switchTrack(trackId) {
       mapConfig: meta
     });
     applyMapEnvironment(meta);
+    weatherRain?.reset?.();
     hud.setTrackProgress(trackProgress, meta.tag);
     splitHud.setTrackProgress(trackProgress, meta.name);
     const badgeEl = document.querySelector('#menu-overlay .badge.accent');
-    if (badgeEl) badgeEl.innerHTML = `<img class="badge-flag-img" src="/assets/images/ui/ui-flag-icon.png" alt="" /> ${meta.tag}`;
+    if (badgeEl) badgeEl.innerHTML = `<img class="badge-flag-img" src="${uiFlagIconUrl}" alt="" /> ${meta.tag}`;
     if (playerPhysics) playerPhysics.setTrack(track, trackProgress);
     setupGridAndCars();
     populateMenuThumbnails(renderer, scene.environment);
@@ -1591,21 +1670,21 @@ function applyQuality() {
   const dpr = window.devicePixelRatio || 1;
   const splitActive = isSplitRace && splitConfig.layout2P !== 'single' && (state === 'countdown' || state === 'racing' || state === 'finished');
   if (config.quality === 'high') {
-    renderer.setPixelRatio(Math.min(dpr, splitActive ? 1.0 : 1.25));
+    renderer.setPixelRatio(Math.min(dpr, splitActive ? 1.0 : 1.2));
     renderer.shadowMap.enabled = false;
     sunLight.castShadow = false;
-    camera.far = splitActive ? 540 : 640;
+    camera.far = splitActive ? 780 : 920;
   } else if (config.quality === 'balanced') {
-    // Crisp native 1.0x pixel ratio delivers smooth locked frame pacing across all maps
-    renderer.setPixelRatio(Math.min(dpr, splitActive ? 0.9 : 1.0));
+    // Crisp native 1:1 sharpness + full map draw range + zero supersampling lag
+    renderer.setPixelRatio(Math.min(dpr, splitActive ? 0.90 : 1.0));
     renderer.shadowMap.enabled = false;
     sunLight.castShadow = false;
-    camera.far = splitActive ? 480 : 560;
+    camera.far = splitActive ? 720 : 820;
   } else {
-    renderer.setPixelRatio(Math.min(dpr, 0.8));
+    renderer.setPixelRatio(Math.min(dpr, 0.85));
     renderer.shadowMap.enabled = false;
     sunLight.castShadow = false;
-    camera.far = 420;
+    camera.far = 680;
   }
   camera.updateProjectionMatrix();
   for (const extra of splitExtras) {
@@ -2100,6 +2179,13 @@ document.getElementById('btn-start').addEventListener('click', async () => {
       socketClient.send('update_player', { ready: !me?.ready });
       return;
     }
+    if (!weapons._preloadPromise) {
+      weapons.preloadAssets(renderer, camera);
+    }
+    if (weapons._preloadPromise) {
+      if (elBtnStartLabel) elBtnStartLabel.textContent = 'LOADING WEAPONS…';
+      try { await weapons._preloadPromise; } catch { }
+    }
     if (elBtnStartLabel) elBtnStartLabel.textContent = 'STARTING RACE...';
     socketClient.send('start_race');
     return;
@@ -2483,6 +2569,7 @@ socketClient.on('weapon_hit', (msg) => {
     weapons._spawnExplosion?.(playerPhysics.position, def, true);
     if (msg.weaponId === 'snowball') {
       playerCar?.setFrozen?.(true);
+      audio.playFreezeHitSfx?.();
       hud.showBanner(`FROZEN BY ${String(msg.shooterName || 'RIVAL').toUpperCase()}!`, 2.0);
     } else {
       playerCar?.setWrecked?.(true, particles, playerPhysics.velocity, playerPhysics.position.y);
@@ -2584,6 +2671,7 @@ function pauseGame() {
 function resumeGame() {
   elModalOverlay.classList.add('hidden');
   audio.setActive(true);
+  prevTime = performance.now();
   state = resumeTargetState;
 }
 
@@ -3141,8 +3229,12 @@ function promoteBotsToLocalHost() {
 
     promotedAny = true;
     const slot = Number(r.gridSlot) || 0;
+    const safeCarId = isCarModelLoaded(r.carId) ? r.carId : config.carId;
+    const safeCharId = isRacerGirlLoaded(r.characterId)
+      ? r.characterId
+      : (isRacerGirlLoaded(config.characterId) ? config.characterId : 'racer_girl');
     const car = createCarInstance({
-      carId: r.carId,
+      carId: safeCarId,
       liveryColor: r.liveryColor,
       isPlayer: false
     });
@@ -3151,8 +3243,8 @@ function promoteBotsToLocalHost() {
     const ai = new AIRacer({
       id: r.id,
       name: r.name,
-      carId: r.carId,
-      characterId: r.characterId,
+      carId: safeCarId,
+      characterId: safeCharId,
       carModel: car,
       liveryColor: r.liveryColor,
       track,
@@ -3448,6 +3540,7 @@ function startSession({ syncedBots = null, syncedStartAt = 0 } = {}) {
   playerCar?.setCockpitView?.(!isSplitRace && cameraRig.modeIdx === 3);
   playerGirl?.setCockpitHidden?.(!isSplitRace && cameraRig.modeIdx === 3);
   updateVoiceUI();
+  prevTime = performance.now();
   state = 'countdown';
 }
 
@@ -3466,29 +3559,12 @@ function computePlayerStanding() {
 }
 
 let _bgWarmupStarted = false;
-let _secretWarmupStarted = false;
+let _initRunning = false;
 
-async function waitMenuIdle(gapMs = 220) {
+async function waitMenuIdle(gapMs = 260) {
   await new Promise((r) => setTimeout(r, gapMs));
   while (state !== 'menu' || isSwitchingAsset) {
     await new Promise((r) => setTimeout(r, 900));
-  }
-}
-
-async function warmupSecretDriversInBackground() {
-  if (_secretWarmupStarted) return;
-  _secretWarmupStarted = true;
-  const secretIds = CHARACTER_IDS.filter((id) => getCharacterSpec(id)?.lockedByDefault);
-  for (const charId of secretIds) {
-    await waitMenuIdle(200);
-    if (!isRacerGirlLoaded(charId)) {
-      try {
-        await preloadRacerGirl(charId);
-        populateMenuThumbnails(renderer, scene.environment);
-      } catch {
-        // ignore secret warmup error
-      }
-    }
   }
 }
 
@@ -3496,52 +3572,85 @@ async function startBackgroundWarmup() {
   if (_bgWarmupStarted) return;
   _bgWarmupStarted = true;
 
-  // 1. Warm up remaining unlocked public drivers FIRST (so character switching is instant!)
-  for (const charId of getVisibleCharacterIds()) {
-    await waitMenuIdle(80);
+  // 1. Preload lootboxes & 3 weapon models immediately once menu opens (~3.3 MB, Start button waits cleanly if needed)
+  try {
+    await weapons.preloadAssets(renderer, camera);
+    if (state === 'menu') {
+      weapons.warmUpShaders?.(renderer, camera, { asyncCompile: true });
+    }
+  } catch {
+    // ignore background weapons error
+  }
+
+  // 2. Warm remaining lightweight starter AI cars & drivers in idle menu so races get full variety without stalling boot
+  let refreshedMenuGrid = false;
+  const lightStarterCars = ['awesome_jdm', 'modern_sports', 'fennec'];
+  for (const carId of lightStarterCars) {
+    await waitMenuIdle(120);
+    if (!preloadedCarIds.has(carId) && !isCarModelLoaded(carId)) {
+      try {
+        await preloadCarModel(carId);
+        preloadedCarIds.add(carId);
+        refreshedMenuGrid = true;
+      } catch { }
+    }
+  }
+  const lightStarterDrivers = ['hinata_bikini', 'race_driver'];
+  for (const charId of lightStarterDrivers) {
+    await waitMenuIdle(120);
     if (!isRacerGirlLoaded(charId)) {
       try {
         await preloadRacerGirl(charId);
-        populateMenuThumbnails(renderer, scene.environment);
-      } catch {
-        // ignore background driver warmup errors
-      }
+        refreshedMenuGrid = true;
+      } catch { }
     }
   }
+  if (refreshedMenuGrid && state === 'menu' && playerPhysics) {
+    setupGridAndCars();
+  }
 
-  // 2. Warm up remaining cars so switching cars stays instant
-  for (const car of CAR_CATALOG) {
-    await waitMenuIdle(120);
-    if (!preloadedCarIds.has(car.id) && !isCarModelLoaded(car.id)) {
+  // 3. Extra lightweight sports cars; heavy 16-53 MB optional cars/drivers and unvisited maps load strictly on-demand
+  const lightCarIds = ['cyberpunk', 'cartoon_racer'];
+  for (const carId of lightCarIds) {
+    await waitMenuIdle(350);
+    if (!preloadedCarIds.has(carId) && !isCarModelLoaded(carId)) {
       try {
-        await preloadCarModel(car.id);
-        preloadedCarIds.add(car.id);
-        populateMenuThumbnails(renderer, scene.environment);
-      } catch {
-        // ignore background car warmup errors
-      }
+        await preloadCarModel(carId);
+        preloadedCarIds.add(carId);
+      } catch { }
     }
   }
-
-  // 3. Warm up remaining tracks (parsed & cached without attaching to live scene)
-  for (const meta of TRACK_CATALOG) {
-    await waitMenuIdle(180);
-    if (!getCachedTrackEntry(meta.id)) {
-      try {
-        await loadRaceTrack(scene, renderer, meta, null, false);
-        populateMenuThumbnails(renderer, scene.environment);
-      } catch {
-        // ignore background track warmup errors
-      }
-    }
-  }
-
-  // 4. Gently warm secret drivers while idle on menu so Settings secret characters load instantly too
-  await warmupSecretDriversInBackground();
 }
 
-// Asset Preloading (essential-first fast boot + idle menu background warmup)
+async function loadWithRetry(taskFn, attempts = 3, delayMs = 240) {
+  let lastErr = null;
+  for (let i = 0; i < attempts; i++) {
+    try {
+      return await taskFn();
+    } catch (err) {
+      lastErr = err;
+      if (i + 1 < attempts) {
+        await new Promise((r) => setTimeout(r, delayMs * (i + 1)));
+      }
+    }
+  }
+  throw lastErr;
+}
+
+if (elBootRetry) {
+  elBootRetry.addEventListener('click', () => {
+    if (_initRunning) return;
+    elBootRetry.classList.add('hidden');
+    if (elBootLabel) elBootLabel.textContent = 'RETRYING…';
+    if (elBootDetail) elBootDetail.textContent = 'Retrying 3D asset preload…';
+    init();
+  });
+}
+
+// Asset Preloading (essential-first fast boot + lightweight idle warmup)
 async function init() {
+  if (_initRunning) return;
+  _initRunning = true;
   let trackProg = 0;
   let carProg = 0;
   let stageOffset = 0;
@@ -3561,44 +3670,37 @@ async function init() {
 
   try {
     const activeTrackMeta = getTrackMeta(config.trackId);
-    const allCarIds = CAR_CATALOG.map((c) => c.id);
-    // Preload every unlocked/public driver in the loading screen so zero character pops in mid-race
-    const allCharIds = CHARACTER_IDS.filter((id) => id !== 'hinata' || isDriverUnlocked('hinata'));
+    const activeCharId = isCharacterUnlocked(config.characterId) ? config.characterId : 'racer_girl';
+    config.characterId = activeCharId;
 
-    const totalTasks = 1 + 1 + allCarIds.length + allCharIds.length;
+    // Boot ONLY the 3 essential selected assets (active map + active car + active driver) for ultra-fast menu entry.
+    // Weapons and extra lightweight AI grid models warm right after menu appears.
+    const totalTasks = 3;
     let completedTasks = 0;
     const markDone = (labelMsg) => {
       completedTasks++;
-      const pct = Math.min(94, Math.max(10, Math.round((completedTasks / totalTasks) * 86) + 8));
-      updateProgressUI(labelMsg || 'Loading tracks, cars, drivers & weapons…', 'LOADING…', pct);
+      const pct = Math.min(94, Math.max(12, Math.round((completedTasks / totalTasks) * 82) + 12));
+      updateProgressUI(labelMsg || 'Loading selected track, car & driver…', 'LOADING…', pct);
     };
 
-    updateProgressUI('Loading tracks, cars, drivers & weapons…', 'LOADING…', 10);
+    updateProgressUI('Loading selected track, car & driver…', 'LOADING…', 12);
 
-    // Preload active map + ALL cars + ALL drivers + ALL weapons in parallel inside the loading screen
-    const trackPromise = loadRaceTrack(scene, renderer, activeTrackMeta, null, true)
+    const trackPromise = loadWithRetry(() => loadRaceTrack(scene, renderer, activeTrackMeta, null, true), 3, 250)
       .then((res) => { markDone(`Map ready: ${activeTrackMeta.tag}`); return res; });
-    const weaponsPromise = Promise.resolve(weapons.preloadAssets(renderer, camera))
-      .then(() => { markDone('Weapons ready'); })
-      .catch((err) => console.error('Weapons preload failed:', err));
-    const carPromises = allCarIds.map((carId) =>
-      preloadCarModel(carId)
-        .then(() => { preloadedCarIds.add(carId); markDone(`Vehicle ready: ${getCarMeta(carId).name}`); })
-        .catch((err) => console.error(`Car ${carId} preload failed:`, err))
-    );
-    const charPromises = allCharIds.map((charId) =>
-      preloadRacerGirl(charId)
-        .then(() => { markDone(`Driver ready: ${getCharacterSpec(charId).name}`); })
-        .catch((err) => console.error(`Driver ${charId} preload failed:`, err))
-    );
+    const carPromise = loadWithRetry(() => preloadCarModel(config.carId), 2, 220)
+      .then(() => { preloadedCarIds.add(config.carId); markDone(`Vehicle ready: ${getCarMeta(config.carId).name}`); });
+    const charPromise = loadWithRetry(() => preloadRacerGirl(config.characterId), 2, 220)
+      .then(() => { markDone(`Driver ready: ${getCharacterSpec(config.characterId).name}`); });
 
     const [loadedTrack] = await Promise.all([
       trackPromise,
-      weaponsPromise,
-      ...carPromises,
-      ...charPromises
+      carPromise,
+      charPromise
     ]);
 
+    if (track?.root && track.root !== loadedTrack.root) {
+      scene.remove(track.root);
+    }
     track = loadedTrack;
     trackProgress = loadedTrack.progress || trackProgress;
     applyMapEnvironment(loadedTrack.meta);
@@ -3607,6 +3709,13 @@ async function init() {
     compiledAssetKeys.add(`car:${config.carId}`);
     compiledAssetKeys.add(`char:${config.characterId}`);
 
+    if (playerGirl) {
+      playerGirl.destroy?.();
+      playerGirl = null;
+    }
+    if (playerCar?.root) {
+      scene.remove(playerCar.root);
+    }
     playerCar = createCarInstance({ carId: config.carId, isPlayer: true });
     scene.add(playerCar.root);
     attachPlayerHeadlight(playerCar.root);
@@ -3630,14 +3739,15 @@ async function init() {
     setupGridAndCars();
     updateProgressUI('Compiling WebGL shaders…', 'LOADING…', 96);
 
-    // Populate cached/starter 3D thumbnails immediately; remaining ones fill cleanly after warmup
+    // Populate cached/starter 3D thumbnails immediately
     populateMenuThumbnails(renderer, scene.environment);
     syncDriverLockUI();
     applyQuality();
 
-    // Pre-compile WebGL shaders (including explosion/beam/ice VFX) once on boot so live racing stays stutter-free
-    weapons.warmUpShaders?.(renderer, camera);
+    // Single unified WebGL shader compile (track + player/AI cars + all weapons + rain + water)
+    const finishWeaponWarm = weapons.warmUpShaders?.(renderer, camera, { deferred: true });
     renderer.compile(scene, camera);
+    if (typeof finishWeaponWarm === 'function') finishWeaponWarm();
     for (const ai of aiRacers) {
       if (ai.carId) compiledAssetKeys.add(`car:${ai.carId}`);
       if (ai.characterId) compiledAssetKeys.add(`char:${ai.characterId}`);
@@ -3653,7 +3763,7 @@ async function init() {
     elMenuOverlay.classList.remove('hidden');
     state = 'menu';
 
-    setTimeout(() => { startBackgroundWarmup(); }, 250);
+    setTimeout(() => { startBackgroundWarmup(); }, 60);
 
     if (elMpServerUrl) elMpServerUrl.value = socketClient.url;
     if (elMpPlayerName) elMpPlayerName.value = getLocalPlayerName();
@@ -3677,6 +3787,8 @@ async function init() {
     if (elBootLabel) elBootLabel.textContent = 'Asset Load Error';
     if (elBootDetail) elBootDetail.textContent = `Error loading 3D assets: ${err.message}`;
     if (elBootRetry) elBootRetry.classList.remove('hidden');
+  } finally {
+    _initRunning = false;
   }
 }
 
@@ -4657,6 +4769,7 @@ function stepSplitRacing(dt, now) {
             playerPhysics: lp.physics,
             aiCars: peerCars,
             camera: splitConfig.layout2P === 'single' ? camera : lp.camera,
+            track,
             aimNdcX: THREE.MathUtils.clamp((ctrl.lookX || 0) * 0.65, -0.85, 0.85),
             aimNdcY: 0.06,
             pointerMoved: Math.abs(ctrl.lookX || 0) > 0.08,
@@ -4864,8 +4977,12 @@ function stepSplitRacing(dt, now) {
     },
     onWeaponImpact: (info) => {
       triggerWeaponImpactHaptic(info?.shooterId);
-      if (info?.isLocalVictim) audio.playCarExplodeSfx?.();
-      else audio.playAttackHitSfx?.();
+      if (info?.isLocalVictim) {
+        if (info.weaponId === 'snowball') audio.playFreezeHitSfx?.();
+        else audio.playCarExplodeSfx?.();
+      } else {
+        audio.playAttackHitSfx?.();
+      }
     }
   });
   particles.update(dt);
@@ -5019,13 +5136,11 @@ function stepSplitFinished(dt, now) {
 
 function animate(now) {
   requestAnimationFrame(animate);
-  const rawDt = Math.min(0.030, Math.max(0.004, (now - prevTime) / 1000));
+  const rawDt = Math.min(0.033, Math.max(0.002, (now - prevTime) / 1000));
   prevTime = now;
-  smoothedFrameDt = state === 'racing' || state === 'countdown'
-    ? smoothedFrameDt + (rawDt - smoothedFrameDt) * 0.30
-    : rawDt;
-  const dt = THREE.MathUtils.clamp(smoothedFrameDt, 0.004, 0.030);
+  const dt = rawDt;
   track?.updateWater?.(now * 0.001);
+  if (skyMat?.uniforms?.uTime) skyMat.uniforms.uTime.value = now * 0.001;
 
   gamepadManager.pollFrame(isSplitRace ? splitConfig.playerCount : 1, !isSplitRace);
   const menuPad = gamepadManager.getMenuActions();
@@ -5079,6 +5194,19 @@ function animate(now) {
 
     sunLight.position.set(p.x + 45, p.y + 70, p.z + 35);
     sunLight.target.position.copy(p);
+    weatherRain.update(dt, {
+      camera,
+      groundY: p.y,
+      groundX: p.x,
+      groundZ: p.z,
+      carRollPivot: playerCar?.seatParent ?? null,
+      carSpeed: 0,
+      carRainPoints: playerCar?.rainSurfacePoints,
+      isRacing: false,
+      isNight: config.timeOfDay === 'night',
+      track
+    });
+    updateRainAtmosphereMood();
     skyDome.position.copy(camera.position);
     renderer.setScissorTest(false);
     renderer.render(scene, camera);
@@ -5096,6 +5224,22 @@ function animate(now) {
   }
 
   if (isSplitRace) {
+    const splitCam = (splitConfig.layout2P !== 'single' && splitSlots[0]) ? splitSlots[0].camera : camera;
+    const splitPos = splitSlots[0]?.physics?.position;
+    const splitVel = splitSlots[0]?.physics?.velocity;
+    weatherRain.update(state === 'paused' ? 0 : dt, {
+      camera: splitCam,
+      groundY: splitPos?.y ?? 0,
+      groundX: splitPos?.x ?? null,
+      groundZ: splitPos?.z ?? null,
+      carRollPivot: splitSlots[0]?.car?.seatParent ?? null,
+      carSpeed: splitVel ? Math.hypot(splitVel.x, splitVel.z) : 0,
+      carRainPoints: splitSlots[0]?.car?.rainSurfacePoints ?? null,
+      isRacing: state === 'racing',
+      isNight: config.timeOfDay === 'night',
+      track
+    });
+    updateRainAtmosphereMood();
     if (state === 'countdown') {
       stepSplitCountdown(dt, now);
       return;
@@ -5541,9 +5685,12 @@ function animate(now) {
         baseVelZ: -playerPhysics.velocity.z * 0.28
       }, Boolean(playerCar?.isWoodCar));
     } else if (telem.airHeight < 0.15) {
+      const rainAmt = WEATHER_RAIN.value;
+      const isRainingNow = rainAmt > 0.14 && !(weatherRain.uniforms?.uUnderwater?.value > 0.5);
       const wantDust = telem.surface === SURFACE.OFFTRACK && telem.speedMs > 3.5;
-      const wantDriftSmoke = (telem.slip > 0.16 || _mergedCarInput.handbrake) && telem.speedMs > 5.0;
-      if (wantDust || wantDriftSmoke) {
+      const wantDriftSmoke = (telem.slip > (isRainingNow ? 0.10 : 0.16) || _mergedCarInput.handbrake) && telem.speedMs > 5.0;
+      const wantWetSpray = isRainingNow && !wantDust && telem.speedMs > 10.5;
+      if (wantDust || wantDriftSmoke || wantWetSpray) {
         playerCar.getTireContactPositions(_rearTireContacts, true);
         _tireFxAccum += dt;
         const fx = Math.sin(playerPhysics.yaw);
@@ -5593,11 +5740,13 @@ function animate(now) {
               }
             }
           } else {
-            const kickBack = -Math.min(4.0, telem.speedMs * 0.18);
+            const kickBack = -Math.min(isRainingNow ? 5.2 : 4.0, telem.speedMs * (isRainingNow ? 0.22 : 0.18));
             _smokeOptions.baseVelX = fx * kickBack;
             _smokeOptions.baseVelZ = fz * kickBack;
+            const sprayColor = isRainingNow ? 0xdbeafe : 0xf4f7fb;
+            const sprayScale = isRainingNow && !wantDriftSmoke ? 0.55 : 0.75;
             for (let i = 0; i < _rearTireContacts.length; i++) {
-              particles.emit(_rearTireContacts[i], 0xf4f7fb, 1, 0.75, _smokeOptions);
+              particles.emit(_rearTireContacts[i], sprayColor, 1, sprayScale, _smokeOptions);
             }
           }
         }
@@ -5626,6 +5775,7 @@ function animate(now) {
           playerPhysics,
           aiCars: aiRacers,
           camera,
+          track,
           aimNdcX,
           aimNdcY,
           pointerMoved: aimPointerMoved,
@@ -5674,8 +5824,12 @@ function animate(now) {
       },
       onWeaponImpact: (info) => {
         triggerWeaponImpactHaptic();
-        if (info?.isLocalVictim) audio.playCarExplodeSfx?.();
-        else audio.playAttackHitSfx?.();
+        if (info?.isLocalVictim) {
+          if (info.weaponId === 'snowball') audio.playFreezeHitSfx?.();
+          else audio.playCarExplodeSfx?.();
+        } else {
+          audio.playAttackHitSfx?.();
+        }
       }
     });
     emitWaterSplash(playerCar, playerPhysics, dt, 0.045);
@@ -5977,6 +6131,21 @@ function animate(now) {
     sunLight.target.position.copy(p);
     sunLight.target.updateMatrixWorld();
   }
+  const pPos = playerPhysics?.position;
+  const pVel = playerPhysics?.velocity;
+  weatherRain.update(state === 'paused' ? 0 : dt, {
+    camera,
+    groundY: pPos?.y ?? 0,
+    groundX: pPos?.x ?? null,
+    groundZ: pPos?.z ?? null,
+    carRollPivot: playerCar?.seatParent ?? null,
+    carSpeed: pVel ? Math.hypot(pVel.x, pVel.z) : 0,
+    carRainPoints: playerCar?.rainSurfacePoints ?? null,
+    isRacing: state === 'racing',
+    isNight: config.timeOfDay === 'night',
+    track
+  });
+  updateRainAtmosphereMood();
   skyDome.position.copy(camera.position);
 
   renderer.render(scene, camera);

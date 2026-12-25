@@ -68,6 +68,44 @@ function getSkidTexture() {
   return sharedSkidTex;
 }
 
+let sharedBlastMarkTex = null;
+function getBlastMarkTexture() {
+  if (sharedBlastMarkTex) return sharedBlastMarkTex;
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 128;
+  const ctx = c.getContext('2d');
+  // Radial burnt blast core + outer ring
+  const grad = ctx.createRadialGradient(64, 64, 4, 64, 64, 60);
+  grad.addColorStop(0.0, 'rgba(255,255,255,0.96)');
+  grad.addColorStop(0.28, 'rgba(255,255,255,0.72)');
+  grad.addColorStop(0.58, 'rgba(255,255,255,0.28)');
+  grad.addColorStop(0.84, 'rgba(255,255,255,0.08)');
+  grad.addColorStop(1.0, 'rgba(255,255,255,0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 128, 128);
+  // Jagged fracture shatter cracks radiating out from center
+  ctx.strokeStyle = 'rgba(255,255,255,0.95)';
+  ctx.lineCap = 'round';
+  const crackAngles = [0.15, 0.72, 1.38, 2.05, 2.68, 3.35, 4.02, 4.74, 5.42, 5.95];
+  for (let i = 0; i < crackAngles.length; i++) {
+    const baseA = crackAngles[i];
+    ctx.lineWidth = i % 2 === 0 ? 2.8 : 1.7;
+    ctx.beginPath();
+    ctx.moveTo(64, 64);
+    let r = 8;
+    let curA = baseA;
+    for (let s = 0; s < 4; s++) {
+      r += 11 + ((i * 7 + s * 5) % 5);
+      curA += (s % 2 === 0 ? 0.16 : -0.18);
+      ctx.lineTo(64 + Math.cos(curA) * r, 64 + Math.sin(curA) * r);
+    }
+    ctx.stroke();
+  }
+  sharedBlastMarkTex = new THREE.CanvasTexture(c);
+  return sharedBlastMarkTex;
+}
+
 const CONFETTI_PALETTE = [
   0xfacc15, // gold
   0x22d3ee, // cyan
@@ -380,6 +418,52 @@ export class ParticleFX {
     this.sparkCursor = 0;
     this._sparkLook = new THREE.Vector3();
 
+    // Surface-aligned Impact Crater & Fracture Crack Mark Pool (1 draw call, zero lag!)
+    this.craterCount = 48;
+    const craterGeo = new THREE.PlaneGeometry(1, 1);
+    craterGeo.rotateX(-Math.PI / 2);
+    const craterMat = new THREE.MeshBasicMaterial({
+      map: getBlastMarkTexture(),
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.90,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      polygonOffset: true,
+      polygonOffsetFactor: -5,
+      polygonOffsetUnits: -5
+    });
+    this.craterMesh = new THREE.InstancedMesh(craterGeo, craterMat, this.craterCount);
+    this.craterMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.craterMesh.frustumCulled = false;
+    this.craterMesh.renderOrder = 2;
+    this.craterMesh.visible = false;
+    scene.add(this.craterMesh);
+
+    this.craters = [];
+    const defaultCraterCol = new THREE.Color(0x18181b);
+    for (let i = 0; i < this.craterCount; i++) {
+      this.craterMesh.setMatrixAt(i, this._zeroScaleMatrix);
+      this.craterMesh.setColorAt(i, defaultCraterCol);
+      this.craters.push({
+        active: false,
+        pos: new THREE.Vector3(),
+        quat: new THREE.Quaternion(),
+        radius: 1.8,
+        life: 0,
+        maxLife: 16.0
+      });
+    }
+    this.craterMesh.instanceMatrix.needsUpdate = true;
+    if (this.craterMesh.instanceColor) this.craterMesh.instanceColor.needsUpdate = true;
+    this.craterCursor = 0;
+    this._craterFadeAccum = 0;
+    this._craterUp = new THREE.Vector3(0, 1, 0);
+    this._craterN = new THREE.Vector3();
+    this._craterQuat = new THREE.Quaternion();
+    this._craterSpin = new THREE.Quaternion();
+    this._craterColor = new THREE.Color();
+
     // Additive Flickering Damage Fire / Ember Billboard Pool (single InstancedMesh draw call)
     this.flamePoolSize = 32;
     this.flames = [];
@@ -476,6 +560,15 @@ export class ParticleFX {
     }
     this.sparkMesh.instanceMatrix.needsUpdate = true;
     this.sparkMesh.visible = false;
+
+    if (this.craterMesh) {
+      for (let i = 0; i < this.craterCount; i++) {
+        this.craters[i].active = false;
+        this.craterMesh.setMatrixAt(i, this._zeroScaleMatrix);
+      }
+      this.craterMesh.instanceMatrix.needsUpdate = true;
+      this.craterMesh.visible = false;
+    }
 
     const flameSys = this._flameSys;
     for (let i = 0; i < this.flamePoolSize; i++) {
@@ -917,7 +1010,79 @@ export class ParticleFX {
     }
   }
 
+  /**
+   * Stamps a pooled surface-aligned fracture/blast crater mark on any hit surface (road, wall, tree, rock).
+   */
+  spawnBlastMark(pos, normal = null, { radius = 1.8, colorHex = 0x18181b, maxLife = 16.0 } = {}) {
+    if (!this.craterMesh || !pos) return;
+    if (normal && Number.isFinite(normal.x)) {
+      this._craterN.copy(normal).normalize();
+    } else {
+      this._craterN.set(0, 1, 0);
+    }
+    if (this._craterN.y < -0.999) {
+      this._craterQuat.set(1, 0, 0, 0);
+    } else {
+      this._craterQuat.setFromUnitVectors(this._craterUp, this._craterN);
+    }
+    this._craterSpin.setFromAxisAngle(this._craterN, Math.random() * Math.PI * 2);
+    this._craterQuat.premultiply(this._craterSpin);
+
+    const idx = this.craterCursor;
+    this.craterCursor = (this.craterCursor + 1) % this.craterCount;
+    const slot = this.craters[idx];
+    slot.active = true;
+    slot.life = 0;
+    slot.maxLife = maxLife;
+    slot.radius = radius;
+    slot.pos.copy(pos).addScaledVector(this._craterN, 0.035);
+    slot.quat.copy(this._craterQuat);
+
+    this._dummy.position.copy(slot.pos);
+    this._dummy.quaternion.copy(slot.quat);
+    this._dummy.scale.setScalar(radius);
+    this._dummy.updateMatrix();
+    this.craterMesh.setMatrixAt(idx, this._dummy.matrix);
+    this._craterColor.setHex(colorHex);
+    this.craterMesh.setColorAt(idx, this._craterColor);
+    this.craterMesh.visible = true;
+    this.craterMesh.instanceMatrix.needsUpdate = true;
+    if (this.craterMesh.instanceColor) this.craterMesh.instanceColor.needsUpdate = true;
+  }
+
   update(dt) {
+    if (this.craterMesh?.visible) {
+      this._craterFadeAccum += dt;
+      if (this._craterFadeAccum >= 0.08) {
+        const cStep = this._craterFadeAccum;
+        this._craterFadeAccum = 0;
+        let anyCrater = false;
+        let craterDirty = false;
+        for (let i = 0; i < this.craterCount; i++) {
+          const c = this.craters[i];
+          if (!c.active) continue;
+          c.life += cStep;
+          if (c.life >= c.maxLife) {
+            c.active = false;
+            this.craterMesh.setMatrixAt(i, this._zeroScaleMatrix);
+            craterDirty = true;
+            continue;
+          }
+          anyCrater = true;
+          if (c.life > c.maxLife * 0.72) {
+            const fade = Math.max(0, 1 - (c.life - c.maxLife * 0.72) / (c.maxLife * 0.28));
+            this._dummy.position.copy(c.pos);
+            this._dummy.quaternion.copy(c.quat);
+            this._dummy.scale.setScalar(c.radius * fade);
+            this._dummy.updateMatrix();
+            this.craterMesh.setMatrixAt(i, this._dummy.matrix);
+            craterDirty = true;
+          }
+        }
+        if (craterDirty) this.craterMesh.instanceMatrix.needsUpdate = true;
+        if (!anyCrater) this.craterMesh.visible = false;
+      }
+    }
     if (this.skidMesh.visible) {
       this._skidFadeAccum += dt;
       if (this._skidFadeAccum >= 0.066) {

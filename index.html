@@ -5,7 +5,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>TURBO CLASH 3D</title>
-  <link rel="preload" as="image" href="/assets/images/loading/boot-bg-coastal.jpg" />
+  <link rel="preload" as="image" href="/boot-bg-plaza.jpg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link
@@ -459,7 +459,7 @@
 
   <!-- City Drift Racing Loading Screen (matching reference artwork) -->
   <div id="boot-screen" role="status" aria-live="polite">
-    <img id="boot-bg-a" class="boot-bg-img is-active" src="/assets/images/loading/boot-bg-plaza.jpg" alt="" aria-hidden="true" />
+    <img id="boot-bg-a" class="boot-bg-img is-active" src="/boot-bg-plaza.jpg" alt="" aria-hidden="true" />
     <img id="boot-bg-b" class="boot-bg-img" src="" alt="" aria-hidden="true" />
 
     <!-- Top-center generated 3D emblem -->
@@ -511,7 +511,7 @@
           </div>
         </div>
 
-        <button id="boot-retry" class="hidden cdr-retry-btn" onclick="location.reload()">RETRY LOADING</button>
+        <button id="boot-retry" class="hidden cdr-retry-btn">RETRY LOADING</button>
       </div>
     </div>
 
@@ -529,17 +529,16 @@
         var imgB = document.getElementById('boot-bg-b');
         if (!screenEl || !imgA || !imgB) return;
 
-        var idx = Math.floor(Math.random() * bgs.length);
+        var idx = 0;
         var activeEl = imgA;
         var nextEl = imgB;
 
         activeEl.src = bgs[idx];
         activeEl.classList.add('is-active');
 
-        for (var p = 0; p < bgs.length; p++) {
-          var pre = new Image();
-          pre.src = bgs[p];
-        }
+        // Stagger only the upcoming slide 1 step ahead so loading screen does not saturate connections at boot
+        var nextPre = new Image();
+        nextPre.src = bgs[1 % bgs.length];
 
         var timer = setInterval(function () {
           if (screenEl.classList.contains('boot-done')) {
@@ -555,6 +554,8 @@
           var tmp = activeEl;
           activeEl = nextEl;
           nextEl = tmp;
+          var preloadUpcoming = new Image();
+          preloadUpcoming.src = bgs[(idx + 1) % bgs.length];
         }, 2200);
       })();
     </script>

@@ -1,3 +1,10 @@
+import uiDriverProUrl from '../../assets/images/drivers/ui-driver-pro.png';
+import uiDriverHinataUrl from '../../assets/images/drivers/ui-driver-hinata.png';
+import uiDriverAsukaUrl from '../../assets/images/drivers/ui-driver-asuka.png';
+import uiDriverKimonoUrl from '../../assets/images/drivers/ui-driver-kimono.png';
+import uiDriverIngridUrl from '../../assets/images/drivers/ui-driver-ingrid.png';
+import uiDriverMotoUrl from '../../assets/images/drivers/ui-driver-moto.png';
+
 export const CHARACTER_CATALOG = {
   racer_girl: {
     id: 'racer_girl',
@@ -77,12 +84,12 @@ export const CHARACTER_CATALOG = {
 export const CHARACTER_IDS = Object.keys(CHARACTER_CATALOG);
 
 export const CHARACTER_AVATARS = {
-  racer_girl: '/assets/images/drivers/ui-driver-pro.png',
-  hinata_bikini: '/assets/images/drivers/ui-driver-hinata.png',
-  asuka: '/assets/images/drivers/ui-driver-asuka.png',
-  hinata_kimono: '/assets/images/drivers/ui-driver-kimono.png',
-  hooters_ingrid: '/assets/images/drivers/ui-driver-ingrid.png',
-  race_driver: '/assets/images/drivers/ui-driver-moto.png'
+  racer_girl: uiDriverProUrl,
+  hinata_bikini: uiDriverHinataUrl,
+  asuka: uiDriverAsukaUrl,
+  hinata_kimono: uiDriverKimonoUrl,
+  hooters_ingrid: uiDriverIngridUrl,
+  race_driver: uiDriverMotoUrl
 };
 
 export function getCharacterAvatar(characterId) {

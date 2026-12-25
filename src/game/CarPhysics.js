@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { SURFACE } from './TrackLoader.js';
+import { WEATHER_RAIN } from './WeatherRain.js';
 
 // Realistic 6-speed gearbox ratios calibrated for progressive real-car acceleration through every gear
 const GEAR_MAX_SPEEDS = [0, 11.5, 20.5, 29.5, 38.5, 46.5, 54.0];
@@ -231,8 +232,8 @@ export class CarPhysics {
           nx = -nx;
           nz = -nz;
         }
-        this.position.x += nx * (pushOut + 0.06);
-        this.position.z += nz * (pushOut + 0.06);
+        this.position.x += nx * (pushOut + 0.012);
+        this.position.z += nz * (pushOut + 0.012);
 
         const vn = this.velocity.x * nx + this.velocity.z * nz;
         if (vn < 0) {
@@ -631,13 +632,15 @@ export class CarPhysics {
     else if (curbHits >= 1) this.surface = SURFACE.CURB;
     else this.surface = SURFACE.ROAD;
 
+    const rainWet = !isAirborne ? THREE.MathUtils.clamp(WEATHER_RAIN.value, 0, 1) : 0;
+    const wetGripMul = 1.0 - rainWet * (this.isAI ? 0.09 : 0.14);
     const carPhys = this.carProfile || {};
     const surfaceGrip =
-      this.surface === SURFACE.ROAD
+      (this.surface === SURFACE.ROAD
         ? 1.0
         : this.surface === SURFACE.CURB
           ? 0.96
-          : Math.min(1.0, 0.92 * (carPhys.offroadGripScale ?? 1.0));
+          : Math.min(1.0, 0.92 * (carPhys.offroadGripScale ?? 1.0))) * wetGripMul;
     const rollingDrag =
       this.surface === SURFACE.ROAD ? 0.004 : this.surface === SURFACE.CURB ? 0.005 : 0.006;
     this.curbRumble = this.surface === SURFACE.CURB && speedMag > 6 ? Math.min(1, speedMag / 40) : 0;
@@ -781,7 +784,7 @@ export class CarPhysics {
       const baseSteerSmooth = carPhys.steerSmooth ?? 7.2;
       const isReversingSteer = steerInput !== 0 && targetSteer * this.steerAngle < -0.002;
       const steerRate = steerInput !== 0
-        ? THREE.MathUtils.lerp(baseSteerSmooth * 0.94, baseSteerSmooth * 0.62, speedNorm) * (isReversingSteer ? 1.45 : 1.0)
+        ? THREE.MathUtils.lerp(baseSteerSmooth * 0.94, baseSteerSmooth * 0.62, speedNorm) * (isReversingSteer ? (1.45 + rainWet * 0.25) : 1.0)
         : THREE.MathUtils.lerp(9.6, 6.8, speedNorm);
       this.steerAngle = THREE.MathUtils.lerp(this.steerAngle, targetSteer, 1 - Math.exp(-steerRate * subDt));
 
@@ -813,15 +816,19 @@ export class CarPhysics {
 
         const baseGripF = carPhys.gripF ?? 17.5;
         const baseGripR = carPhys.gripR ?? 18.2;
-        const powerDriftSlip = throttle > 0.7 && Math.abs(steerInput) > 0.45 && spd > 10 ? 0.88 : 1.0;
+        const powerDriftSlip = throttle > 0.65 && Math.abs(steerInput) > 0.35 && spd > 9
+          ? (0.88 - rainWet * (this.isAI ? 0.04 : 0.10))
+          : (1.0 - rainWet * (this.isAI ? 0.02 : 0.05));
         const maxGripF = baseGripF * surfaceGrip * (1 + brakeBias) * (handbrake ? 1.00 : 1.0);
         const maxGripR =
-          (handbrake ? baseGripR * 0.62 : baseGripR * powerDriftSlip) *
+          (handbrake ? baseGripR * (0.62 - rainWet * 0.08) : baseGripR * powerDriftSlip) *
           surfaceGrip *
           (1 - brakeBias);
-        // Smooth linear-to-peak tire stiffness for fast, crisp drift initiation & hold
-        const stiffF = (carPhys.stiffF ?? 6.4) * 0.86 * (handbrake ? 1.00 : 1.0);
-        const baseStiffR = (carPhys.stiffR ?? 7.0) * 0.88;
+        // Smooth linear-to-peak tire stiffness: progressive wet-asphalt slip builds smooth, controllable drifts in rain
+        const wetStiffF = 1.0 - rainWet * (this.isAI ? 0.12 : 0.20);
+        const wetStiffR = 1.0 - rainWet * (this.isAI ? 0.14 : 0.26);
+        const stiffF = (carPhys.stiffF ?? 6.4) * 0.86 * wetStiffF;
+        const baseStiffR = (carPhys.stiffR ?? 7.0) * 0.88 * wetStiffR;
         const stiffR = handbrake ? baseStiffR * 0.56 : baseStiffR * powerDriftSlip;
 
         const fyF = maxGripF * Math.tanh(stiffF * alphaF);
@@ -829,13 +836,14 @@ export class CarPhysics {
 
         const yawAccel = (fyF * Lf - fyR * Lr) / Iz;
         this.angularVel += yawAccel * subDt;
-        // Responsive yaw damping + true self-aligning caster torque (forward motion only so reverse never spins out!)
+        // Responsive yaw damping + stronger self-aligning caster torque in rain so wet drifts glide smoothly without spinning out
         const driftAngle = Math.atan2(vLat, absFwd);
         const baseYawDamp = THREE.MathUtils.lerp(2.1, 3.5, speedNorm);
         const yawDamp = handbrake || Math.abs(driftAngle) > 0.22 ? THREE.MathUtils.lerp(2.6, 3.3, speedNorm) : baseYawDamp;
         this.angularVel *= Math.exp(-yawDamp * subDt);
-        if (vFwd > 3.0 && Math.abs(driftAngle) > 0.48) {
-          this.angularVel += Math.sign(driftAngle) * (Math.abs(driftAngle) - 0.48) * (handbrake ? 18.5 : 10.5) * subDt;
+        const alignThresh = 0.48 - rainWet * 0.04;
+        if (vFwd > 3.0 && Math.abs(driftAngle) > alignThresh) {
+          this.angularVel += Math.sign(driftAngle) * (Math.abs(driftAngle) - alignThresh) * ((handbrake ? 18.5 : 10.5) + rainWet * 2.8) * subDt;
         }
 
         const midYaw = this.yaw + this.angularVel * subDt * 0.5;
@@ -848,11 +856,11 @@ export class CarPhysics {
         this.velocity.x += mLx * (totalLatAccel * subDt);
         this.velocity.z += mLz * (totalLatAccel * subDt);
 
-        // Light realistic tire scrub so corner drifts carry exhilarating momentum instead of feeling slow
+        // Light realistic tire scrub so corner drifts carry exhilarating momentum (and glide cleanly in wet rain)
         const absDrift = Math.abs(driftAngle);
         if (absDrift > 0.16 && spd > 6.0) {
           const scrubFactor = Math.min(1.0, (absDrift - 0.16) / 0.55);
-          const scrubDecel = scrubFactor * (handbrake ? 2.4 : 1.5) * surfaceGrip;
+          const scrubDecel = scrubFactor * (handbrake ? 2.4 : 1.5) * surfaceGrip * (1.0 - rainWet * 0.28);
           const curFwd = this.velocity.x * mFx + this.velocity.z * mFz;
           if (Math.abs(curFwd) > 1.0) {
             const bleed = Math.sign(curFwd) * Math.min(Math.abs(curFwd) * 0.5, scrubDecel * subDt);
@@ -893,7 +901,7 @@ export class CarPhysics {
     const postSpd = Math.min(postSpdPreCap, maxCapMs);
     const slipRatio = Math.abs(postLat) / Math.max(5.5, postSpd);
     this.slipAmount = THREE.MathUtils.clamp(
-      slipRatio * 2.1 + (handbrake && postSpd > 5 ? 0.42 : 0),
+      slipRatio * (2.1 + rainWet * 0.55) + (handbrake && postSpd > 5 ? 0.42 : 0),
       0,
       1
     );
@@ -903,21 +911,26 @@ export class CarPhysics {
     const moveStepX = this.velocity.x * dt;
     const moveStepZ = this.velocity.z * dt;
     const stepLen = Math.hypot(moveStepX, moveStepZ);
-    const substeps = stepLen > 1.2 ? 2 : 1;
+    const substeps = stepLen > 1.45 ? 2 : 1;
 
     for (let s = 0; s < substeps; s++) {
       const sx = moveStepX / substeps;
       const sz = moveStepZ / substeps;
       const sLen = Math.hypot(sx, sz);
 
+      let skipFwdProbe = false;
       if (sLen > 0.005) {
-        this._resolveWallCollision(sx, sz, sLen + 1.68);
+        const alignFwd = (sx * this._forward.x + sz * this._forward.z) / sLen;
+        skipFwdProbe = sLen > 0.05 && alignFwd > 0.985;
+        this._resolveWallCollision(sx, sz, Math.max(sLen + 1.68, skipFwdProbe ? 1.72 : 0));
       }
 
       this.position.x += this.velocity.x * (dt / substeps);
       this.position.z += this.velocity.z * (dt / substeps);
 
-      this._resolveWallCollision(this._forward.x, this._forward.z, 1.72);
+      if (!skipFwdProbe) {
+        this._resolveWallCollision(this._forward.x, this._forward.z, 1.72);
+      }
       this._resolveWallCollision(this._right.x, this._right.z, 0.90);
       this._resolveWallCollision(-this._right.x, -this._right.z, 0.90);
       if (newForward < -0.5) {

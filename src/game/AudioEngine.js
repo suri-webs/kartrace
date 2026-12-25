@@ -4,6 +4,7 @@ import enterCarSfx from '../audio/teri-maa-ki-teri-behen-ki-haath-be.mp3';
 import evilCatLaughSfx from '../audio/evil-cat-laugh.mp3';
 import tehelkaOmletteSfx from '../audio/tehelka-omlette.mp3';
 import chalooSfx from '../audio/chaloo.mp3';
+import freezeHitSfx from '../audio/teri-maa-ka-bosda-fat-jaga.mp3';
 
 const CUSTOM_SFX_URLS = {
   attackHit: cidLeLeSfx,
@@ -11,7 +12,8 @@ const CUSTOM_SFX_URLS = {
   enterCar: enterCarSfx,
   flipRival: evilCatLaughSfx,
   collision: tehelkaOmletteSfx,
-  raceStart: chalooSfx
+  raceStart: chalooSfx,
+  freezeHit: freezeHitSfx
 };
 
 function makeSaturationCurve(amount = 14) {
@@ -992,5 +994,9 @@ export class AudioEngine {
 
   playRaceStartSfx() {
     this._playCustomSfx('raceStart', 0.95, 1500, 2);
+  }
+
+  playFreezeHitSfx() {
+    this._playCustomSfx('freezeHit', 0.95, 1600, 5);
   }
 }

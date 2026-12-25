@@ -77,11 +77,13 @@ export class HUD {
     this._minimapFrame = 0;
     this._cache = {};
 
-    // Preload driver portraits once for razor-sharp minimap avatar head markers
+    // Preload driver portraits & pre-bake 56x56 circular offscreen canvases (zero runtime clip/blur stalls!)
     this._avatarImgs = new Map();
+    this._headSpriteCache = new Map();
     for (const [charId, url] of Object.entries(CHARACTER_AVATARS)) {
       const img = new Image();
       img.decoding = 'async';
+      img.onload = () => { this._headSpriteCache.clear(); };
       img.src = url;
       this._avatarImgs.set(charId, img);
     }
@@ -695,46 +697,61 @@ export class HUD {
       ctx.strokeRect(bx - 3.5, by - 3.5, 7, 7);
     }
 
-    const drawDriverHeadPin = (x, y, charId, rimColor, glowColor, radius, dimmed = false) => {
-      const clampedX = Math.max(radius + 3, Math.min(this.minimap.width - radius - 3, x));
-      const clampedY = Math.max(radius + 3, Math.min(this.minimap.height - radius - 3, y));
+    const getHeadSprite = (charId, rimColor, radius, dimmed) => {
+      const key = `${charId}|${rimColor}|${radius}|${dimmed ? 1 : 0}`;
+      let sprite = this._headSpriteCache.get(key);
+      if (sprite) return sprite;
+
+      const pad = 4;
+      const size = Math.ceil((radius + pad) * 2);
+      const off = document.createElement('canvas');
+      off.width = size;
+      off.height = size;
+      const octx = off.getContext('2d');
+      const mid = size * 0.5;
       const img = this._avatarImgs.get(charId) || this._avatarImgs.get('racer_girl');
 
-      ctx.save();
-      ctx.shadowColor = glowColor;
-      ctx.shadowBlur = 7;
-      ctx.beginPath();
-      ctx.arc(clampedX, clampedY, radius + 1.5, 0, Math.PI * 2);
-      ctx.fillStyle = '#0f172a';
-      ctx.fill();
-      ctx.shadowBlur = 0;
+      octx.save();
+      octx.beginPath();
+      octx.arc(mid, mid, radius + 1.2, 0, Math.PI * 2);
+      octx.fillStyle = '#0f172a';
+      octx.fill();
 
-      ctx.beginPath();
-      ctx.arc(clampedX, clampedY, radius, 0, Math.PI * 2);
-      ctx.clip();
-
+      octx.beginPath();
+      octx.arc(mid, mid, radius, 0, Math.PI * 2);
+      octx.clip();
       if (img && img.complete && img.naturalWidth > 0) {
-        if (dimmed) ctx.globalAlpha = 0.55;
-        // Crop tightly around the driver's head & face inside the square icon
+        if (dimmed) octx.globalAlpha = 0.55;
         const iw = img.naturalWidth;
         const ih = img.naturalHeight;
         const cropW = iw * 0.78;
         const cropH = ih * 0.78;
-        const sx = (iw - cropW) * 0.5;
-        const sy = ih * 0.04;
-        ctx.drawImage(img, sx, sy, cropW, cropH, clampedX - radius, clampedY - radius, radius * 2, radius * 2);
-        ctx.globalAlpha = 1;
+        octx.drawImage(img, (iw - cropW) * 0.5, ih * 0.04, cropW, cropH, mid - radius, mid - radius, radius * 2, radius * 2);
+        octx.globalAlpha = 1;
       } else {
-        ctx.fillStyle = rimColor;
-        ctx.fillRect(clampedX - radius, clampedY - radius, radius * 2, radius * 2);
+        octx.fillStyle = rimColor;
+        octx.fillRect(mid - radius, mid - radius, radius * 2, radius * 2);
       }
-      ctx.restore();
+      octx.restore();
 
-      ctx.beginPath();
-      ctx.arc(clampedX, clampedY, radius, 0, Math.PI * 2);
-      ctx.lineWidth = 2.0;
-      ctx.strokeStyle = rimColor;
-      ctx.stroke();
+      octx.beginPath();
+      octx.arc(mid, mid, radius, 0, Math.PI * 2);
+      octx.lineWidth = 2.0;
+      octx.strokeStyle = rimColor;
+      octx.stroke();
+
+      if (img && img.complete && img.naturalWidth > 0) {
+        this._headSpriteCache.set(key, off);
+      }
+      return off;
+    };
+
+    const drawDriverHeadPin = (x, y, charId, rimColor, radius, dimmed = false) => {
+      const sprite = getHeadSprite(charId, rimColor, radius, dimmed);
+      const half = sprite.width * 0.5;
+      const cx = Math.max(half, Math.min(this.minimap.width - half, x));
+      const cy = Math.max(half, Math.min(this.minimap.height - half, y));
+      ctx.drawImage(sprite, cx - half, cy - half);
     };
 
     const slotRims = ['#e879f9', '#38bdf8', '#fb923c', '#a855f7'];
@@ -744,28 +761,12 @@ export class HUD {
       const ay = this.mapOffsetZ + (ai.position.z - this.trackProgress.minZ) * this.mapScale;
       const slot = Math.max(0, Number(ai.gridSlot ?? i) || 0) % 4;
       const rim = ai.destroyed ? '#64748b' : ai.frozen ? '#38bdf8' : slotRims[slot];
-      drawDriverHeadPin(
-        ax,
-        ay,
-        ai.characterId || 'racer_girl',
-        rim,
-        'rgba(15, 23, 42, 0.75)',
-        11.5,
-        Boolean(ai.destroyed)
-      );
+      drawDriverHeadPin(ax, ay, ai.characterId || 'racer_girl', rim, 11.5, Boolean(ai.destroyed));
     }
 
-    // Player head always rendered prominently on top with golden-crimson ring
+    // Player head always rendered prominently on top with golden rim
     const px = this.mapOffsetX + (playerPos.x - this.trackProgress.minX) * this.mapScale;
     const py = this.mapOffsetZ + (playerPos.z - this.trackProgress.minZ) * this.mapScale;
-    drawDriverHeadPin(
-      px,
-      py,
-      playerCharacterId || 'racer_girl',
-      '#fde047',
-      'rgba(250, 204, 21, 0.85)',
-      14.0,
-      false
-    );
+    drawDriverHeadPin(px, py, playerCharacterId || 'racer_girl', '#fde047', 14.0, false);
   }
 }

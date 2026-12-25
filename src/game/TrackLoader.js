@@ -16,6 +16,15 @@ export const SURFACE = {
   OFFTRACK: 2
 };
 
+export const WORLD_KIND = {
+  ROAD: 0,
+  DIRT: 1,
+  WALL: 2,
+  TREE: 3,
+  PROP: 4,
+  WATER: 5
+};
+
 const loadedTracksCache = new Map();
 const pendingTracksCache = new Map();
 let sharedTrackLoader = null;
@@ -141,7 +150,7 @@ function buildBoundaryWallGeometry(entries, skipEdgeFn = null) {
   return wallGeo;
 }
 
-function mergeGeometriesForBVH(entries, extraPreTransformedGeos = []) {
+function mergeGeometriesForBVH(entries, extraPreTransformedGeos = [], extraTag = 0) {
   let totalVerts = 0;
   for (const e of entries) {
     const g = e.geometry;
@@ -202,7 +211,7 @@ function mergeGeometriesForBVH(entries, extraPreTransformedGeos = []) {
       positions[writeOffset++] = posAttr.getX(i);
       positions[writeOffset++] = posAttr.getY(i);
       positions[writeOffset++] = posAttr.getZ(i);
-      if (i % 3 === 2) surfaceTags[triOffset++] = 0;
+      if (i % 3 === 2) surfaceTags[triOffset++] = extraTag;
     }
   }
 
@@ -499,8 +508,13 @@ function buildMergedVisualGroup(renderBuckets) {
     else cg.computeVertexNormals();
     if (uvOut) cg.setAttribute('uv', new THREE.BufferAttribute(uvOut, 2));
 
-    // Decimate overly dense fence/tree/barrier meshes so GPU vertex budget stays ultra-light
-    if (decimateCellWorld > 0 && totalVerts > 12000) {
+    // Conformal edge-split subdivision for horizontal water slabs (mathematically zero T-junctions/cracks!)
+    if (material?._isWater) {
+      cg = subdivideWaterGeometry(cg, 4.4, 14000);
+    }
+
+    // Decimate only dense organic props/trees (never decimate terrain, cliffs, buildings, roads, walls, or water!)
+    if (!material?._isWater && decimateCellWorld > 0 && totalVerts > 12000) {
       cg = decimateGeometry(cg, decimateCellWorld);
     }
 
@@ -518,6 +532,132 @@ function buildMergedVisualGroup(renderBuckets) {
   }
 
   return group;
+}
+
+function subdivideWaterGeometry(geo, maxEdgeLen = 4.4, maxTris = 14000) {
+  const posAttr = geo.attributes.position;
+  const normAttr = geo.attributes.normal;
+  const uvAttr = geo.attributes.uv;
+  if (!posAttr) return geo;
+
+  const minEdgeSq = maxEdgeLen * maxEdgeLen;
+  let curPos = posAttr.array;
+  let curNorm = normAttr ? normAttr.array : null;
+  let curUv = uvAttr ? uvAttr.array : null;
+
+  for (let pass = 0; pass < 4; pass++) {
+    const triCount = Math.floor(curPos.length / 9);
+    // Only start a whole pass when budget allows completing EVERY triangle conformally (never abort mid-mesh!)
+    if (triCount === 0 || triCount > maxTris * 0.48) break;
+
+    let anySplit = false;
+    const outPos = [];
+    const outNorm = curNorm ? [] : null;
+    const outUv = curUv ? [] : null;
+
+    const pushV = (i) => {
+      outPos.push(curPos[i * 3], curPos[i * 3 + 1], curPos[i * 3 + 2]);
+      if (outNorm) outNorm.push(curNorm[i * 3], curNorm[i * 3 + 1], curNorm[i * 3 + 2]);
+      if (outUv) outUv.push(curUv[i * 2], curUv[i * 2 + 1]);
+    };
+    const pushMid = (a, b) => {
+      outPos.push(
+        (curPos[a * 3] + curPos[b * 3]) * 0.5,
+        (curPos[a * 3 + 1] + curPos[b * 3 + 1]) * 0.5,
+        (curPos[a * 3 + 2] + curPos[b * 3 + 2]) * 0.5
+      );
+      if (outNorm) {
+        let nx = (curNorm[a * 3] + curNorm[b * 3]) * 0.5;
+        let ny = (curNorm[a * 3 + 1] + curNorm[b * 3 + 1]) * 0.5;
+        let nz = (curNorm[a * 3 + 2] + curNorm[b * 3 + 2]) * 0.5;
+        const l = Math.hypot(nx, ny, nz) || 1;
+        outNorm.push(nx / l, ny / l, nz / l);
+      }
+      if (outUv) {
+        outUv.push((curUv[a * 2] + curUv[b * 2]) * 0.5, (curUv[a * 2 + 1] + curUv[b * 2 + 1]) * 0.5);
+      }
+    };
+    const emitTri = (v0, v1, v2) => {
+      const emitItem = (item) => {
+        if (Array.isArray(item)) pushMid(item[0], item[1]);
+        else pushV(item);
+      };
+      emitItem(v0);
+      emitItem(v1);
+      emitItem(v2);
+    };
+
+    for (let t = 0; t < triCount; t++) {
+      const i0 = t * 3;
+      const i1 = i0 + 1;
+      const i2 = i0 + 2;
+
+      const x0 = curPos[i0 * 3], y0 = curPos[i0 * 3 + 1], z0 = curPos[i0 * 3 + 2];
+      const x1 = curPos[i1 * 3], y1 = curPos[i1 * 3 + 1], z1 = curPos[i1 * 3 + 2];
+      const x2 = curPos[i2 * 3], y2 = curPos[i2 * 3 + 1], z2 = curPos[i2 * 3 + 2];
+
+      const ux = x1 - x0, uy = y1 - y0, uz = z1 - z0;
+      const vx = x2 - x0, vy = y2 - y0, vz = z2 - z0;
+      const cx = uy * vz - uz * vy;
+      const cy = uz * vx - ux * vz;
+      const cz = ux * vy - uy * vx;
+      const cLen = Math.hypot(cx, cy, cz) || 1;
+      const isHoriz = Math.abs(cy / cLen) > 0.55;
+
+      if (!isHoriz) {
+        emitTri(i0, i1, i2);
+        continue;
+      }
+
+      const d01 = ux * ux + uy * uy + uz * uz;
+      const d12 = (x2 - x1) ** 2 + (y2 - y1) ** 2 + (z2 - z1) ** 2;
+      const d20 = vx * vx + vy * vy + vz * vz;
+      const s01 = d01 > minEdgeSq;
+      const s12 = d12 > minEdgeSq;
+      const s20 = d20 > minEdgeSq;
+      const splitCnt = (s01 ? 1 : 0) + (s12 ? 1 : 0) + (s20 ? 1 : 0);
+
+      if (splitCnt === 0) {
+        emitTri(i0, i1, i2);
+      } else if (splitCnt === 3) {
+        anySplit = true;
+        emitTri(i0, [i0, i1], [i2, i0]);
+        emitTri([i0, i1], i1, [i1, i2]);
+        emitTri([i2, i0], [i1, i2], i2);
+        emitTri([i0, i1], [i1, i2], [i2, i0]);
+      } else if (splitCnt === 2) {
+        anySplit = true;
+        // Rotate so the UNSPLIT edge is (b, c), meaning (a, b) and (c, a) both split at apex `a`
+        let a = i0, b = i1, c = i2;
+        if (!s01) { a = i2; b = i0; c = i1; }
+        else if (!s20) { a = i1; b = i2; c = i0; }
+        emitTri(a, [a, b], [c, a]);
+        emitTri([a, b], b, c);
+        emitTri([a, b], c, [c, a]);
+      } else {
+        anySplit = true;
+        // Single edge split: rotate so split edge is (a, b)
+        let a = i0, b = i1, c = i2;
+        if (s12) { a = i1; b = i2; c = i0; }
+        else if (s20) { a = i2; b = i0; c = i1; }
+        emitTri(a, [a, b], c);
+        emitTri([a, b], b, c);
+      }
+    }
+
+    if (!anySplit) break;
+    curPos = new Float32Array(outPos);
+    if (outNorm) curNorm = new Float32Array(outNorm);
+    if (outUv) curUv = new Float32Array(outUv);
+  }
+
+  const res = new THREE.BufferGeometry();
+  res.setAttribute('position', new THREE.BufferAttribute(curPos, 3));
+  if (curNorm) res.setAttribute('normal', new THREE.BufferAttribute(curNorm, 3));
+  else res.computeVertexNormals();
+  if (curUv) res.setAttribute('uv', new THREE.BufferAttribute(curUv, 2));
+  geo.dispose();
+  return res;
 }
 
 export function buildOutdoorEnvironment(renderer) {
@@ -605,6 +745,7 @@ export async function loadRaceTrack(scene, renderer, trackIdOrMeta = 'gp', onPro
     const maxAniso = Math.min(4, renderer.capabilities.getMaxAnisotropy());
     const surfaceEntries = [];
     const wallEntries = [];
+    const worldEntries = [];
     const boundaryEntries = [];
     const waterEntries = [];
     const renderBuckets = new Map();
@@ -634,12 +775,16 @@ export async function loadRaceTrack(scene, renderer, trackIdOrMeta = 'gp', onPro
 
       if (kind === 'road') {
         surfaceEntries.push({ geometry: obj.geometry, matrixWorld: obj.matrixWorld, surfaceTag: SURFACE.ROAD });
+        worldEntries.push({ geometry: obj.geometry, matrixWorld: obj.matrixWorld, surfaceTag: WORLD_KIND.ROAD });
       } else if (kind === 'curb') {
         surfaceEntries.push({ geometry: obj.geometry, matrixWorld: obj.matrixWorld, surfaceTag: SURFACE.CURB });
+        worldEntries.push({ geometry: obj.geometry, matrixWorld: obj.matrixWorld, surfaceTag: WORLD_KIND.ROAD });
       } else if (kind === 'offtrack') {
         surfaceEntries.push({ geometry: obj.geometry, matrixWorld: obj.matrixWorld, surfaceTag: SURFACE.OFFTRACK });
+        worldEntries.push({ geometry: obj.geometry, matrixWorld: obj.matrixWorld, surfaceTag: WORLD_KIND.DIRT });
       } else if (kind === 'wall') {
         wallEntries.push({ geometry: obj.geometry, matrixWorld: obj.matrixWorld, surfaceTag: 0 });
+        worldEntries.push({ geometry: obj.geometry, matrixWorld: obj.matrixWorld, surfaceTag: WORLD_KIND.WALL });
       }
 
       // Check if this mesh participates in auto-extruded track boundary guardrails
@@ -668,6 +813,14 @@ export async function loadRaceTrack(scene, renderer, trackIdOrMeta = 'gp', onPro
       const isWaterfallNode = objLower.includes('hd_pb');
       if (isWaterMat && !isWaterfallNode) {
         waterEntries.push({ geometry: obj.geometry, matrixWorld: obj.matrixWorld, surfaceTag: 0 });
+      } else if (kind === 'visual' && !lowerName.includes('sky') && !objLower.includes('sky') && !lowerName.includes('minimap')) {
+        const isTreeProp = /tree|wood|green|cao|hua|shu|leaf|bush|plant|flower|palm|pine|xs02_05|hd_07|hd_08|njxz_07|njxz_08|slsg_04|xszy3_07|xszy3_15|cjscc_07/.test(lowerName)
+          || /tree|cao|hua|shu|leaf|bush|palm|pine/.test(objLower);
+        worldEntries.push({
+          geometry: obj.geometry,
+          matrixWorld: obj.matrixWorld,
+          surfaceTag: isTreeProp ? WORLD_KIND.TREE : WORLD_KIND.PROP
+        });
       }
 
       let renderMat = mat;
@@ -753,38 +906,27 @@ export async function loadRaceTrack(scene, renderer, trackIdOrMeta = 'gp', onPro
         renderMat = mat._lambertCached;
       }
 
-      // Spatial bucket by (material + map bucketCellSize) for low draw calls + crisp frustum culling
+      // Spatial bucket by (material + map bucketCellSize); keep water unified per material so wave bounce has zero cell seams!
       const cellSize = meta.bucketCellSize ?? 115;
       obj.geometry.computeBoundingSphere?.();
       const center = obj.geometry.boundingSphere ? obj.geometry.boundingSphere.center.clone() : new THREE.Vector3();
       center.applyMatrix4(obj.matrixWorld);
-      const cellX = Math.floor(center.x / cellSize);
-      const cellZ = Math.floor(center.z / cellSize);
+      const cellX = isWaterMat ? 0 : Math.floor(center.x / cellSize);
+      const cellZ = isWaterMat ? 0 : Math.floor(center.z / cellSize);
       const bucketKey = `${renderMat.uuid}_${cellX}_${cellZ}`;
       let bucket = renderBuckets.get(bucketKey);
       if (!bucket) {
         const isWallRail = lowerName === 'sbarre';
         const isConcreteWall = lowerName === 'muro';
-        const isPost = lowerName === 'travetti';
         const isDenseProp =
-          lowerName.includes('cerchione') ||
-          lowerName.includes('tree');
-        const isFineSignOrDetail =
-          objLower.startsWith('text') ||
-          objLower.includes('sign') ||
-          objLower.includes('50002') ||
-          lowerName === 'material.053' ||
-          lowerName === 'material.054' ||
-          lowerName === 'material.039' ||
-          lowerName.includes('light') ||
-          lowerName.includes('window') ||
-          lowerName.includes('blinker') ||
-          lowerName.includes('logo') ||
-          lowerName.includes('banner');
+          !isWaterMat &&
+          (lowerName.includes('cerchione') ||
+            lowerName.includes('tree'));
         bucket = {
           material: renderMat,
           receiveShadow: kind === 'road' || kind === 'curb' || kind === 'offtrack' || isWallRail || isConcreteWall,
-          decimateCellWorld: isFineSignOrDetail ? 0 : isWallRail ? 0 : isConcreteWall ? 0 : isPost ? 0 : isDenseProp ? 0.16 : (kind === 'visual' ? 0.20 : 0),
+          // Preserve watertight continuous geometry on ALL roads, hills, cliffs, buildings, walls & water (no 20cm seam cracks!)
+          decimateCellWorld: isDenseProp ? 0.14 : 0,
           entries: []
         };
         renderBuckets.set(bucketKey, bucket);
@@ -813,12 +955,14 @@ export async function loadRaceTrack(scene, renderer, trackIdOrMeta = 'gp', onPro
 
     const surfaceData = mergeGeometriesForBVH(surfaceEntries);
     const wallData = mergeGeometriesForBVH(wallEntries, extraWallGeo ? [extraWallGeo] : []);
+    const worldData = mergeGeometriesForBVH(worldEntries, extraWallGeo ? [extraWallGeo] : [], WORLD_KIND.WALL);
 
     const waterData = waterEntries.length ? mergeGeometriesForBVH(waterEntries) : null;
     const waterRaycaster = new THREE.Raycaster();
     waterRaycaster.firstHitOnly = true;
     const _waterOrigin = new THREE.Vector3();
     const _waterDown = new THREE.Vector3(0, -1, 0);
+    const _waterHits = [];
     // Water surface Y directly below (x, yAbove, z), or null when not over water
     function sampleWater(x, yAbove, z) {
       if (!waterData) return null;
@@ -826,23 +970,223 @@ export async function loadRaceTrack(scene, renderer, trackIdOrMeta = 'gp', onPro
       waterRaycaster.set(_waterOrigin, _waterDown);
       waterRaycaster.near = 0;
       waterRaycaster.far = 12;
-      const hits = waterRaycaster.intersectObject(waterData.mesh, false);
-      return hits.length ? hits[0].point.y : null;
+      _waterHits.length = 0;
+      waterRaycaster.intersectObject(waterData.mesh, false, _waterHits);
+      return _waterHits.length ? _waterHits[0].point.y : null;
+    }
+
+    const roofRaycaster = new THREE.Raycaster();
+    roofRaycaster.firstHitOnly = true;
+    const _roofUp = new THREE.Vector3(0, 1, 0);
+    const _roofHits = [];
+    // Nearest water ceiling or elevated road/bridge roof directly ABOVE (x, yPos, z)
+    function sampleRoof(x, yPos, z) {
+      let bestY = Infinity;
+      let isWater = false;
+      _waterOrigin.set(x, yPos, z);
+      if (waterData) {
+        roofRaycaster.set(_waterOrigin, _roofUp);
+        roofRaycaster.near = 0.15;
+        roofRaycaster.far = 80;
+        _roofHits.length = 0;
+        roofRaycaster.intersectObject(waterData.mesh, false, _roofHits);
+        if (_roofHits.length && _roofHits[0].point.y < bestY) {
+          bestY = _roofHits[0].point.y;
+          isWater = true;
+        }
+      }
+      if (surfaceData) {
+        roofRaycaster.set(_waterOrigin, _roofUp);
+        roofRaycaster.near = 0.55;
+        roofRaycaster.far = 36;
+        _roofHits.length = 0;
+        roofRaycaster.intersectObject(surfaceData.mesh, false, _roofHits);
+        if (_roofHits.length && _roofHits[0].point.y < bestY) {
+          bestY = _roofHits[0].point.y;
+          isWater = false;
+        }
+      }
+      return bestY < Infinity ? { y: bestY, isWater } : null;
+    }
+
+    // Bake 288x288 2D Water Depth + Surface Height + Shoreline Corner Distance Map ONCE at map load time:
+    // R = depth/16m (Beer-Lambert absorption), G = dilated waterY (Rain), B = cornerDist/18m (Corner Surf Foam), A = hasWater
+    let waterInfoTex = null;
+    let waterInfoBounds = null;
+    let waterInfoYRange = null;
+    if (waterData) {
+      waterData.mesh.geometry.computeBoundingBox();
+      const wb = waterData.mesh.geometry.boundingBox;
+      const minX = wb.min.x - 4;
+      const minZ = wb.min.z - 4;
+      const spanX = Math.max(20, (wb.max.x + 4) - minX);
+      const spanZ = Math.max(20, (wb.max.z + 4) - minZ);
+      const maxWaterY = wb.max.y;
+      const minWaterY = wb.min.y - 1.0;
+      const waterYSpan = Math.max(2.0, (wb.max.y + 1.0) - minWaterY);
+      const maxRaySpan = Math.max(20, (wb.max.y - wb.min.y) + 18);
+
+      const DRES = 192;
+      const cellCount = DRES * DRES;
+      const depthBytes = new Uint8Array(cellCount * 4);
+      const hasWaterFlag = new Uint8Array(cellCount);
+      const cornerDistGrid = new Float32Array(cellCount);
+      const dRay = new THREE.Raycaster();
+      dRay.firstHitOnly = true;
+      const dOrigin = new THREE.Vector3();
+      const dDir = new THREE.Vector3(0, -1, 0);
+      const dHits = [];
+
+      for (let iz = 0; iz < DRES; iz++) {
+        const wz = minZ + ((iz + 0.5) / DRES) * spanZ;
+        for (let ix = 0; ix < DRES; ix++) {
+          const wx = minX + ((ix + 0.5) / DRES) * spanX;
+          const cIdx = iz * DRES + ix;
+          let depthVal = 0.0;
+          let qWaterY = 0;
+          let alphaByte = 0;
+
+          dOrigin.set(wx, maxWaterY + 2.0, wz);
+          dRay.set(dOrigin, dDir);
+          dRay.near = 0;
+          dRay.far = maxRaySpan;
+          dHits.length = 0;
+          dRay.intersectObject(waterData.mesh, false, dHits);
+
+          if (dHits.length) {
+            alphaByte = 255;
+            hasWaterFlag[cIdx] = 1;
+            const wy = dHits[0].point.y;
+            qWaterY = Math.round(THREE.MathUtils.clamp((wy - minWaterY) / waterYSpan, 0, 1) * 255);
+            let seabedY = wy - 12.0;
+
+            dOrigin.set(wx, wy + 0.55, wz);
+            dRay.set(dOrigin, dDir);
+            dRay.far = 19.0;
+            dHits.length = 0;
+            dRay.intersectObject(surfaceData.mesh, false, dHits);
+            if (dHits.length) seabedY = Math.max(seabedY, dHits[0].point.y);
+
+            dOrigin.set(wx, wy + 0.55, wz);
+            dRay.set(dOrigin, dDir);
+            dRay.far = 12.0;
+            dHits.length = 0;
+            dRay.intersectObject(worldData.mesh, false, dHits);
+            if (dHits.length) seabedY = Math.max(seabedY, dHits[0].point.y);
+
+            depthVal = THREE.MathUtils.clamp(wy - seabedY, 0.0, 16.0);
+          }
+
+          // Mark dry cells or ultra-shallow edge shelves (depth < 0.28m) as shoreline/corner seeds (dist = 0)
+          const isShoreSeed = alphaByte === 0 || depthVal < 0.28;
+          cornerDistGrid[cIdx] = isShoreSeed ? 0 : 9999.0;
+
+          const pIdx = cIdx * 4;
+          const qDepth = Math.round((depthVal / 16.0) * 255);
+          depthBytes[pIdx] = qDepth;
+          depthBytes[pIdx + 1] = qWaterY;
+          depthBytes[pIdx + 2] = 0;
+          depthBytes[pIdx + 3] = alphaByte;
+        }
+      }
+
+      // 2-pass Chamfer Euclidean Distance Transform (exact smooth meter distance to EVERY beach, curb, rock & corner!)
+      const cellSizeX = spanX / DRES;
+      const cellSizeZ = spanZ / DRES;
+      const dOrthoX = cellSizeX;
+      const dOrthoZ = cellSizeZ;
+      const dDiag = Math.hypot(cellSizeX, cellSizeZ);
+      for (let iz = 0; iz < DRES; iz++) {
+        for (let ix = 0; ix < DRES; ix++) {
+          const i = iz * DRES + ix;
+          let d = cornerDistGrid[i];
+          if (d === 0) continue;
+          if (ix > 0) d = Math.min(d, cornerDistGrid[i - 1] + dOrthoX);
+          if (iz > 0) {
+            d = Math.min(d, cornerDistGrid[i - DRES] + dOrthoZ);
+            if (ix > 0) d = Math.min(d, cornerDistGrid[i - DRES - 1] + dDiag);
+            if (ix + 1 < DRES) d = Math.min(d, cornerDistGrid[i - DRES + 1] + dDiag);
+          }
+          cornerDistGrid[i] = d;
+        }
+      }
+      for (let iz = DRES - 1; iz >= 0; iz--) {
+        for (let ix = DRES - 1; ix >= 0; ix--) {
+          const i = iz * DRES + ix;
+          let d = cornerDistGrid[i];
+          if (d === 0) continue;
+          if (ix + 1 < DRES) d = Math.min(d, cornerDistGrid[i + 1] + dOrthoX);
+          if (iz + 1 < DRES) {
+            d = Math.min(d, cornerDistGrid[i + DRES] + dOrthoZ);
+            if (ix + 1 < DRES) d = Math.min(d, cornerDistGrid[i + DRES + 1] + dDiag);
+            if (ix > 0) d = Math.min(d, cornerDistGrid[i + DRES - 1] + dDiag);
+          }
+          cornerDistGrid[i] = d;
+        }
+      }
+      for (let i = 0; i < cellCount; i++) {
+        depthBytes[i * 4 + 2] = Math.round(THREE.MathUtils.clamp(cornerDistGrid[i] / 18.0, 0, 1) * 255);
+      }
+
+      // Dilate G (water surface Y) into neighboring dry cells so LinearFilter never interpolates G toward 0 at shore edges
+      let curMask = hasWaterFlag;
+      for (let pass = 0; pass < 3; pass++) {
+        const nextMask = new Uint8Array(curMask);
+        for (let iz = 0; iz < DRES; iz++) {
+          for (let ix = 0; ix < DRES; ix++) {
+            const cIdx = iz * DRES + ix;
+            if (curMask[cIdx]) continue;
+            let srcG = -1;
+            if (ix > 0 && curMask[cIdx - 1]) srcG = depthBytes[(cIdx - 1) * 4 + 1];
+            else if (ix + 1 < DRES && curMask[cIdx + 1]) srcG = depthBytes[(cIdx + 1) * 4 + 1];
+            else if (iz > 0 && curMask[cIdx - DRES]) srcG = depthBytes[(cIdx - DRES) * 4 + 1];
+            else if (iz + 1 < DRES && curMask[cIdx + DRES]) srcG = depthBytes[(cIdx + DRES) * 4 + 1];
+            if (srcG >= 0) {
+              depthBytes[cIdx * 4 + 1] = srcG;
+              nextMask[cIdx] = 1;
+            }
+          }
+        }
+        curMask = nextMask;
+      }
+
+      const depthTex = new THREE.DataTexture(depthBytes, DRES, DRES, THREE.RGBAFormat);
+      depthTex.minFilter = THREE.LinearFilter;
+      depthTex.magFilter = THREE.LinearFilter;
+      depthTex.wrapS = THREE.ClampToEdgeWrapping;
+      depthTex.wrapT = THREE.ClampToEdgeWrapping;
+      depthTex.needsUpdate = true;
+
+      const boundsVec = new THREE.Vector4(minX, minZ, 1 / spanX, 1 / spanZ);
+      waterInfoTex = depthTex;
+      waterInfoBounds = boundsVec;
+      waterInfoYRange = new THREE.Vector2(minWaterY, waterYSpan);
+      for (const bucket of renderBuckets.values()) {
+        if (bucket.material?._isWater && bucket.material.uniforms?.uDepthMap) {
+          bucket.material.uniforms.uDepthMap.value = depthTex;
+          bucket.material.uniforms.uHasDepthMap.value = 1.0;
+          bucket.material.uniforms.uDepthBounds.value.copy(boundsVec);
+        }
+      }
     }
 
     const raycaster = new THREE.Raycaster();
     raycaster.firstHitOnly = true;
     const downVec = new THREE.Vector3(0, -1, 0);
     const rayOrigin = new THREE.Vector3();
+    const _groundHits = [];
+    const _wallHits = [];
+    const _worldHits = [];
 
     function sampleGround(x, yAbove, z) {
       rayOrigin.set(x, yAbove, z);
       raycaster.set(rayOrigin, downVec);
       raycaster.near = 0;
       raycaster.far = 30;
-      const hits = raycaster.intersectObject(surfaceData.mesh, false);
-      if (!hits.length) return null;
-      const h = hits[0];
+      _groundHits.length = 0;
+      raycaster.intersectObject(surfaceData.mesh, false, _groundHits);
+      if (!_groundHits.length) return null;
+      const h = _groundHits[0];
       const tag = surfaceData.surfaceTags[h.faceIndex] ?? SURFACE.ROAD;
       return { y: h.point.y, normal: h.face.normal, surface: tag };
     }
@@ -851,9 +1195,26 @@ export async function loadRaceTrack(scene, renderer, trackIdOrMeta = 'gp', onPro
       raycaster.set(origin, dir);
       raycaster.near = 0;
       raycaster.far = maxDist;
-      const hits = raycaster.intersectObject(wallData.mesh, false);
-      if (!hits.length) return null;
-      return hits[0];
+      _wallHits.length = 0;
+      raycaster.intersectObject(wallData.mesh, false, _wallHits);
+      if (!_wallHits.length) return null;
+      return _wallHits[0];
+    }
+
+    function probeWorld(origin, dir, maxDist, nearDist = 0) {
+      raycaster.set(origin, dir);
+      raycaster.near = nearDist;
+      raycaster.far = maxDist;
+      _worldHits.length = 0;
+      raycaster.intersectObject(worldData.mesh, false, _worldHits);
+      if (!_worldHits.length) return null;
+      const h = _worldHits[0];
+      return {
+        distance: h.distance,
+        point: h.point,
+        face: h.face,
+        kind: worldData.surfaceTags[h.faceIndex] ?? WORLD_KIND.WALL
+      };
     }
 
     const camRaycaster = new THREE.Raycaster();
@@ -861,6 +1222,7 @@ export async function loadRaceTrack(scene, renderer, trackIdOrMeta = 'gp', onPro
     const _camOrigin = new THREE.Vector3();
     const _camVec = new THREE.Vector3();
     const _camMeshes = [wallData.mesh];
+    const _camHits = [];
 
     function resolveCameraPos(carPos, desiredPos) {
       _camOrigin.set(carPos.x, carPos.y + 0.92, carPos.z);
@@ -872,9 +1234,10 @@ export async function loadRaceTrack(scene, renderer, trackIdOrMeta = 'gp', onPro
       camRaycaster.set(_camOrigin, _camVec);
       camRaycaster.near = 0.6;
       camRaycaster.far = fullDist;
-      const hits = camRaycaster.intersectObjects(_camMeshes, false);
-      if (hits.length && hits[0].distance < fullDist - 0.15) {
-        const safeDist = Math.max(1.15, hits[0].distance - 0.38);
+      _camHits.length = 0;
+      camRaycaster.intersectObjects(_camMeshes, false, _camHits);
+      if (_camHits.length && _camHits[0].distance < fullDist - 0.15) {
+        const safeDist = Math.max(1.15, _camHits[0].distance - 0.38);
         desiredPos.copy(_camOrigin).addScaledVector(_camVec, safeDist);
       }
       return desiredPos;
@@ -900,10 +1263,15 @@ export async function loadRaceTrack(scene, renderer, trackIdOrMeta = 'gp', onPro
       root: optimizedTrack,
       sampleGround,
       probeWall,
+      probeWorld,
       resolveCameraPos,
       setGantryLights,
       hasWater: Boolean(waterData),
       sampleWater,
+      sampleRoof,
+      waterInfoTex,
+      waterInfoBounds,
+      waterInfoYRange,
       updateWater: updateWaterClock
     };
     loadedTracksCache.set(meta.id, trackObj);
