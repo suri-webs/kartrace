@@ -35,6 +35,7 @@ export class CarPhysics {
     this._smoothSteerInput = 0;
     this._dynPitch = 0;
     this._dynRoll = 0;
+    if (this._prevWheelY) this._prevWheelY.fill(NaN);
     this.surface = SURFACE.ROAD;
     this.pitch = 0;
     this.roll = 0;
@@ -74,6 +75,7 @@ export class CarPhysics {
     this._probeDir = new THREE.Vector3();
     this._wheelY = [0, 0, 0, 0];
     this._supportWheelY = [0, 0, 0, 0];
+    this._prevWheelY = [NaN, NaN, NaN, NaN];
     this._telem = {
       speedKmh: 0,
       signedSpeedMs: 0,
@@ -141,6 +143,7 @@ export class CarPhysics {
     this._smoothSteerInput = 0;
     this._dynPitch = 0;
     this._dynRoll = 0;
+    if (this._prevWheelY) this._prevWheelY.fill(NaN);
     this.airHeight = 0;
     this.airVelY = 0;
     this.flipRoll = 0;
@@ -475,6 +478,7 @@ export class CarPhysics {
     this._smoothSteerInput = 0;
     this._dynPitch = 0;
     this._dynRoll = 0;
+    if (this._prevWheelY) this._prevWheelY.fill(NaN);
     this.airHeight = 0;
     this.airVelY = 0;
     this.flipRoll = 0;
@@ -1297,7 +1301,7 @@ export class CarPhysics {
 
     // Sub-stepped Real-Car Dynamic Bicycle Model (uniform fine substeps eliminate Euler oscillation & dt-threshold jumps)
     const speedDenom = Math.max(22, 54 * speedScale);
-    const tireSubSteps = Math.max(3, Math.min(5, Math.ceil(dt / 0.0082)));
+    const tireSubSteps = Math.max(3, Math.min(4, Math.ceil(dt / 0.0085)));
     const subDt = dt / tireSubSteps;
     const Lf = 1.24;
     const Lr = 1.32;

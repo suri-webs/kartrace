@@ -1223,11 +1223,53 @@ function applyNightAtlasGlowShader(mat, spec, atlasUniforms, cacheTag = 'atlas')
   return mat;
 }
 
+function mergeLightPoolInstances(specs = [], baseSize = 11.5) {
+  const count = specs.length;
+  if (!count) return null;
+  const half = baseSize * 0.5;
+  const pos = new Float32Array(count * 12);
+  const uv = new Float32Array(count * 8);
+  const idx = count * 4 < 65535 ? new Uint16Array(count * 6) : new Uint32Array(count * 6);
+  for (let i = 0; i < count; i++) {
+    const s = specs[i];
+    const h = half * (s.scale ?? 1);
+    const pOff = i * 12;
+    pos[pOff] = s.x - h; pos[pOff + 1] = s.y; pos[pOff + 2] = s.z - h;
+    pos[pOff + 3] = s.x + h; pos[pOff + 4] = s.y; pos[pOff + 5] = s.z - h;
+    pos[pOff + 6] = s.x + h; pos[pOff + 7] = s.y; pos[pOff + 8] = s.z + h;
+    pos[pOff + 9] = s.x - h; pos[pOff + 10] = s.y; pos[pOff + 11] = s.z + h;
+
+    const uOff = i * 8;
+    uv[uOff] = 0; uv[uOff + 1] = 1;
+    uv[uOff + 2] = 1; uv[uOff + 3] = 1;
+    uv[uOff + 4] = 1; uv[uOff + 5] = 0;
+    uv[uOff + 6] = 0; uv[uOff + 7] = 0;
+
+    const vBase = i * 4;
+    const iOff = i * 6;
+    idx[iOff] = vBase;
+    idx[iOff + 1] = vBase + 3;
+    idx[iOff + 2] = vBase + 2;
+    idx[iOff + 3] = vBase;
+    idx[iOff + 4] = vBase + 2;
+    idx[iOff + 5] = vBase + 1;
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  geo.setIndex(new THREE.BufferAttribute(idx, 1));
+  geo.computeBoundingBox();
+  geo.computeBoundingSphere();
+  return geo;
+}
+
 function buildNightRoadLightGroup(fixtures = [], sampleGround = null) {
   const group = new THREE.Group();
   group.name = 'track_night_road_lights';
   group.visible = false;
   group.renderOrder = 1;
+  group.matrixAutoUpdate = false;
+  group.updateMatrix();
   if (!fixtures.length) return group;
 
   const poolTex = getSharedLampPoolTexture();
@@ -1284,45 +1326,49 @@ function buildNightRoadLightGroup(fixtures = [], sampleGround = null) {
       })
     : null;
 
-  const poolGeo = new THREE.PlaneGeometry(11.5, 11.5);
-  poolGeo.rotateX(-Math.PI / 2);
-  const washPoolGeo = new THREE.PlaneGeometry(20.0, 20.0);
-  washPoolGeo.rotateX(-Math.PI / 2);
+  // Collapse dozens of individual lamp pool meshes into 1 draw call per material
+  const poolSpecs = [];
+  const washSpecs = [];
+  const houseSpecs = [];
+  const towerSpecs = [];
 
   for (const fx of fixtures) {
     const [bx, by, bz] = fx.pos || [fx.x, fx.y, fx.z];
     const sampledG = typeof sampleGround === 'function' ? sampleGround(bx, by + 4.0, bz) : null;
     const groundY = Number.isFinite(fx.groundY) ? fx.groundY : (sampledG ? sampledG.y : (by - 7.18));
     if (fx.isHousePool && housePoolMat) {
-      const pool = new THREE.Mesh(washPoolGeo, housePoolMat);
-      const sc = fx.scale ?? 0.85;
-      pool.scale.set(sc, 1.0, sc);
-      pool.position.set(bx, groundY + 0.04, bz);
-      group.add(pool);
+      houseSpecs.push({ x: bx, y: groundY + 0.04, z: bz, scale: fx.scale ?? 0.85 });
     } else if (fx.isStreetLamp) {
       const [ox, oz] = Array.isArray(fx.poolOffset) ? fx.poolOffset : [0, 0];
       if (Number.isFinite(fx.curbY) && poolMat) {
-        const curbPool = new THREE.Mesh(poolGeo, poolMat);
-        curbPool.position.set(bx, fx.curbY + 0.04, bz);
-        group.add(curbPool);
+        poolSpecs.push({ x: bx, y: fx.curbY + 0.04, z: bz, scale: 1.0 });
       }
       if (poolMat) {
-        const pool = new THREE.Mesh(poolGeo, poolMat);
-        pool.position.set(bx + ox, groundY + 0.05, bz + oz);
-        group.add(pool);
+        poolSpecs.push({ x: bx + ox, y: groundY + 0.05, z: bz + oz, scale: 1.0 });
       }
       if (washPoolMat) {
-        const wash = new THREE.Mesh(washPoolGeo, washPoolMat);
-        wash.position.set(bx + ox * 1.15, groundY + 0.04, bz + oz * 1.15);
-        group.add(wash);
+        washSpecs.push({ x: bx + ox * 1.15, y: groundY + 0.04, z: bz + oz * 1.15, scale: 1.0 });
       }
     } else if (towerPoolMat) {
-      const pool = new THREE.Mesh(poolGeo, towerPoolMat);
-      pool.scale.set(1.65, 1.0, 1.65);
-      pool.position.set(bx, groundY + 0.08, bz);
-      group.add(pool);
+      towerSpecs.push({ x: bx, y: groundY + 0.08, z: bz, scale: 1.65 });
     }
   }
+
+  const addMergedPools = (specs, baseSize, mat) => {
+    if (!specs.length || !mat) return;
+    const geo = mergeLightPoolInstances(specs, baseSize);
+    if (!geo) return;
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.renderOrder = 1;
+    mesh.frustumCulled = true;
+    mesh.matrixAutoUpdate = false;
+    mesh.updateMatrix();
+    group.add(mesh);
+  };
+  addMergedPools(poolSpecs, 11.5, poolMat);
+  addMergedPools(washSpecs, 20.0, washPoolMat);
+  addMergedPools(houseSpecs, 20.0, housePoolMat);
+  addMergedPools(towerSpecs, 11.5, towerPoolMat);
   return group;
 }
 
@@ -2049,8 +2095,11 @@ export async function loadRaceTrack(scene, renderer, trackIdOrMeta = 'gp', onPro
     const nightLightsGroup = buildNightRoadLightGroup(nightLightFixtures, sampleGround);
     optimizedTrack.add(nightLightsGroup);
 
+    let lastNightMode = null;
     function setNightMode(enabled = false) {
       const isNight = Boolean(enabled);
+      if (lastNightMode === isNight) return;
+      lastNightMode = isNight;
       nightLightsGroup.visible = isNight;
       atlasUniforms.uNightMix.value = isNight ? 1.0 : 0.0;
       for (const [lMat, kind] of nightFixtureMats.entries()) {

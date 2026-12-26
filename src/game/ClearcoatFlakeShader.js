@@ -214,7 +214,8 @@ if (uCfFlakeIntensity > 0.001 && cfCombinedMask > 0.001) {
 vec3 cfViewDirNorm = normalize(vViewPosition);
 float cfNdotV = saturate(dot(normalize(normal), cfViewDirNorm));
 if (uCfFlopStrength > 0.001) {
-  float cfFlop = pow(1.0 - cfNdotV, 2.2) * uCfFlopStrength;
+  float cfOneMinus = 1.0 - cfNdotV;
+  float cfFlop = cfOneMinus * cfOneMinus * uCfFlopStrength;
   diffuseColor.rgb *= mix(1.0, 0.80, cfFlop);
 }
 
@@ -264,8 +265,11 @@ const GLSL_FRAGMENT_SPARKLE_INJECT = /* glsl */ `
 if (uCfSparkle > 0.001 && uCfFlakeIntensity > 0.001 && cfCombinedMask > 0.001) {
   vec3 cfFlakeNorm = normalize(normal + cfTiltView * 0.42);
   vec3 cfRefl = reflect(-geometryViewDir, cfFlakeNorm);
-  float cfGlintAlign = pow(0.45 + 0.55 * saturate(dot(cfFlakeNorm, geometryViewDir)), 1.6);
-  float cfSubAlign = pow(0.5 + 0.5 * dot(cfRefl, cfAx * (cfSeedMed * 2.0 - 1.0) + cfAy * (cfSeedFine * 2.0 - 1.0)), 4.0);
+  float cfGlintDot = 0.45 + 0.55 * saturate(dot(cfFlakeNorm, geometryViewDir));
+  float cfGlintAlign = cfGlintDot * sqrt(cfGlintDot);
+  float cfSubDot = 0.5 + 0.5 * dot(cfRefl, cfAx * (cfSeedMed * 2.0 - 1.0) + cfAy * (cfSeedFine * 2.0 - 1.0));
+  float cfSubSq = cfSubDot * cfSubDot;
+  float cfSubAlign = cfSubSq * cfSubSq;
   float cfBurst = smoothstep(0.32, 0.92, cfSeedMed * 0.65 + cfSeedFine * 0.35);
   float cfDirectLum = dot(reflectedLight.directSpecular + totalDiffuse, vec3(0.299, 0.587, 0.114));
   float cfIblLum = dot(reflectedLight.indirectSpecular, vec3(0.299, 0.587, 0.114));
@@ -412,6 +416,7 @@ const ENV_PRESETS = {
 };
 
 const _rendererEnvCaches = new WeakMap();
+const _rendererPmremPool = new WeakMap();
 
 export function getMapEnvironmentTexture(renderer, mapMeta = null, isNight = false) {
   // Gracefully return null in headless Node verification scripts using mock renderer
@@ -431,7 +436,11 @@ export function getMapEnvironmentTexture(renderer, mapMeta = null, isNight = fal
   if (existing) return existing.texture;
 
   const palette = (ENV_PRESETS[mapId] || ENV_PRESETS.gp)[modeKey];
-  const pmrem = new THREE.PMREMGenerator(renderer);
+  let pmrem = _rendererPmremPool.get(renderer);
+  if (!pmrem) {
+    pmrem = new THREE.PMREMGenerator(renderer);
+    _rendererPmremPool.set(renderer, pmrem);
+  }
   const envScene = new THREE.Scene();
 
   // Gradient dome built with vertex colors so sky-to-horizon-to-ground transitions reflect crisply
@@ -516,7 +525,6 @@ export function getMapEnvironmentTexture(renderer, mapMeta = null, isNight = fal
   if (accentMat) accentMat.dispose();
   ringGeo.dispose();
   ringMat.dispose();
-  pmrem.dispose();
 
   cache.set(cacheKey, rt);
   return rt.texture;

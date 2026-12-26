@@ -427,14 +427,14 @@ export class HUD {
     this._smoothRpm += (rpm - this._smoothRpm) * (1 - Math.exp(-18 * safeDt));
     const rpmNorm = Math.max(0, Math.min(1, this._smoothRpm / 7400));
     if (this.elRpmArc) {
-      const dashOff = (Math.round(this._dialArcLen * (1 - rpmNorm) * 2) * 0.5).toFixed(1);
+      const dashOff = String(Math.round(this._dialArcLen * (1 - rpmNorm)));
       if (this._cache.rpmDash !== dashOff) {
         this._cache.rpmDash = dashOff;
         this.elRpmArc.setAttribute('stroke-dashoffset', dashOff);
       }
     }
     if (this.elRpmNeedle) {
-      const needleDeg = (-120 + rpmNorm * 240).toFixed(1);
+      const needleDeg = (Math.round((-120 + rpmNorm * 240) * 2) * 0.5).toFixed(1);
       if (this._cache.needleDeg !== needleDeg) {
         this._cache.needleDeg = needleDeg;
         this.elRpmNeedle.style.transform = `rotate(${needleDeg}deg)`;

@@ -641,14 +641,18 @@ export function buildHoloRingTemplate(gltfScene) {
 
 function createFallbackLootboxVisual() {
   const g = new THREE.Group();
+  const boxMat = new THREE.MeshLambertMaterial({ color: 0xfacc15, emissive: 0xffd564, emissiveIntensity: 0.35 });
+  boxMat.userData.isLootboxGlowMat = true;
   const box = new THREE.Mesh(
     new THREE.BoxGeometry(1.15, 1.15, 1.15),
-    new THREE.MeshLambertMaterial({ color: 0xfacc15, emissive: 0x78350f, emissiveIntensity: 0.45 })
+    boxMat
   );
   box.position.y = 0.58;
+  const trimMat = new THREE.MeshLambertMaterial({ color: 0xf97316, emissive: 0xff8a24, emissiveIntensity: 0.25 });
+  trimMat.userData.isLootboxGlowMat = true;
   const trim = new THREE.Mesh(
     new THREE.BoxGeometry(1.22, 0.22, 1.22),
-    new THREE.MeshLambertMaterial({ color: 0xf97316 })
+    trimMat
   );
   trim.position.y = 0.58;
   g.add(box, trim);
@@ -694,6 +698,25 @@ function getHaloTexture() {
   return sharedHaloTex;
 }
 
+let sharedBoxAuraTex = null;
+function getBoxAuraTexture() {
+  if (sharedBoxAuraTex) return sharedBoxAuraTex;
+  const c = document.createElement('canvas');
+  c.width = 64;
+  c.height = 64;
+  const ctx = c.getContext('2d');
+  const grad = ctx.createRadialGradient(32, 32, 4, 32, 32, 31);
+  grad.addColorStop(0, 'rgba(255, 246, 178, 0.72)');
+  grad.addColorStop(0.32, 'rgba(255, 214, 78, 0.42)');
+  grad.addColorStop(0.68, 'rgba(251, 146, 20, 0.14)');
+  grad.addColorStop(1, 'rgba(250, 204, 21, 0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 64, 64);
+  sharedBoxAuraTex = new THREE.CanvasTexture(c);
+  sharedBoxAuraTex.colorSpace = THREE.SRGBColorSpace;
+  return sharedBoxAuraTex;
+}
+
 export class WeaponSystem {
   constructor({ scene, particles, audio }) {
     this.scene = scene;
@@ -701,6 +724,8 @@ export class WeaponSystem {
     this.audio = audio;
 
     this.lootboxTemplate = null;
+    this._lootboxGlowMats = [];
+    this.isNightMode = false;
     this.weaponTemplates = new Map();
     this.rocketProjTemplate = null;
     this.holoRingTemplate = null;
@@ -1317,6 +1342,7 @@ export class WeaponSystem {
             maxTexSize: 256,
             simplifyMaterials: true
           });
+          this._prepareLootboxMaterials(group);
           this.lootboxTemplate = group;
           this._refreshActiveLootboxModels();
         } catch { }
@@ -1464,6 +1490,57 @@ export class WeaponSystem {
     }
   }
 
+  _prepareLootboxMaterials(group) {
+    if (!group) return;
+    group.traverse((obj) => {
+      if (!obj.isMesh || !obj.material) return;
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      for (const m of mats) {
+        if (!m) continue;
+        // GLTF pbrMetallicRoughness without metallicFactor defaults to 1.0 metal, which crushes diffuse albedo once metalnessMap is simplified
+        if (m.metalness !== undefined) m.metalness = 0.10;
+        if (m.roughness !== undefined) m.roughness = 0.34;
+        if (m.map && !m.emissiveMap) m.emissiveMap = m.map;
+        if (m.emissive) m.emissive.setHex(0xffd564);
+        m.userData.isLootboxGlowMat = true;
+        if (!this._lootboxGlowMats.includes(m)) this._lootboxGlowMats.push(m);
+        m.needsUpdate = true;
+      }
+    });
+    this._syncLootboxNightGlow();
+  }
+
+  _syncLootboxNightGlow() {
+    const isNight = Boolean(this.isNightMode);
+    const emInt = isNight ? 1.05 : 0.24;
+    for (const m of this._lootboxGlowMats) {
+      if (m) m.emissiveIntensity = emInt;
+    }
+    for (const lb of this.lootboxes) {
+      if (lb.meshGroup && !lb.hasRealModel) {
+        lb.meshGroup.traverse((obj) => {
+          if (obj.isMesh && obj.material?.userData?.isLootboxGlowMat) {
+            obj.material.emissiveIntensity = isNight ? 1.15 : 0.32;
+          }
+        });
+      }
+      if (lb.halo) {
+        lb.halo.scale.setScalar(isNight ? 1.18 : 1.0);
+        if (lb.halo.material) lb.halo.material.opacity = isNight ? 0.96 : 0.78;
+      }
+      if (lb.auraSprite) {
+        lb.auraSprite.visible = true;
+        lb.auraSprite.scale.setScalar(isNight ? 2.55 : 1.65);
+        if (lb.auraSprite.material) lb.auraSprite.material.opacity = isNight ? 0.62 : 0.18;
+      }
+    }
+  }
+
+  setNightMode(isNight) {
+    this.isNightMode = Boolean(isNight);
+    this._syncLootboxNightGlow();
+  }
+
   _refreshActiveLootboxModels() {
     if (!this.lootboxTemplate) return;
     for (const lb of this.lootboxes) {
@@ -1473,6 +1550,7 @@ export class WeaponSystem {
         lb.hasRealModel = true;
       }
     }
+    this._syncLootboxNightGlow();
   }
 
   _pickRandomLootSpot(track, trackProgress, zoneMin, zoneMax) {
@@ -1516,10 +1594,11 @@ export class WeaponSystem {
     const haloMat = new THREE.MeshBasicMaterial({
       map: getHaloTexture(),
       transparent: true,
-      opacity: 0.9,
+      opacity: this.isNightMode ? 0.96 : 0.78,
       blending: THREE.AdditiveBlending,
       depthWrite: false
     });
+    const auraTex = getBoxAuraTexture();
 
     for (let i = 0; i < zones.length; i++) {
       const [zMin, zMax] = zones[i];
@@ -1530,7 +1609,22 @@ export class WeaponSystem {
 
       const halo = new THREE.Mesh(haloGeo, haloMat);
       halo.position.y = 0.08;
+      halo.scale.setScalar(this.isNightMode ? 1.18 : 1.0);
       container.add(halo);
+
+      const auraSprite = new THREE.Sprite(
+        new THREE.SpriteMaterial({
+          map: auraTex,
+          color: 0xffe484,
+          transparent: true,
+          opacity: this.isNightMode ? 0.62 : 0.18,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false
+        })
+      );
+      auraSprite.position.y = 1.15;
+      auraSprite.scale.setScalar(this.isNightMode ? 2.55 : 1.65);
+      container.add(auraSprite);
 
       const meshGroup = new THREE.Group();
       meshGroup.position.y = 0.55;
@@ -1546,6 +1640,8 @@ export class WeaponSystem {
       this.scene.add(container);
       this.lootboxes.push({
         container,
+        halo,
+        auraSprite,
         meshGroup,
         hasRealModel,
         zoneIdx: i,
@@ -1557,6 +1653,7 @@ export class WeaponSystem {
         phase: Math.random() * Math.PI * 2
       });
     }
+    this._syncLootboxNightGlow();
   }
 
   clearLootboxes() {
@@ -2891,11 +2988,24 @@ export class WeaponSystem {
     }
 
     // 1. Update & check pickups for the 3 once-per-map ? lootboxes (no respawn!)
+    let firstActivePhase = null;
     for (const lb of this.lootboxes) {
       if (lb.active) {
         lb.phase += dt * 3.1;
         lb.meshGroup.rotation.y += dt * 2.1;
         lb.meshGroup.position.y = 0.52 + Math.sin(lb.phase) * 0.20;
+        if (firstActivePhase === null) firstActivePhase = lb.phase;
+        if (lb.auraSprite) {
+          lb.auraSprite.position.y = lb.meshGroup.position.y + 0.62;
+          const pulse = 0.5 + 0.5 * Math.sin(lb.phase * 1.35);
+          if (this.isNightMode) {
+            lb.auraSprite.scale.setScalar(2.42 + pulse * 0.34);
+            lb.auraSprite.material.opacity = 0.54 + pulse * 0.18;
+          } else {
+            lb.auraSprite.scale.setScalar(1.58 + pulse * 0.16);
+            lb.auraSprite.material.opacity = 0.14 + pulse * 0.08;
+          }
+        }
 
         // Local player pickup check across all local split-screen cars
         for (let lIdx = 0; lIdx < activeLocals.length && lb.active; lIdx++) {
@@ -2954,6 +3064,13 @@ export class WeaponSystem {
             this._mp.onLootboxClaim(lb.zoneIdx, ai.id, aiDef.id);
           }
         }
+      }
+    }
+
+    if (this.isNightMode && firstActivePhase !== null && this._lootboxGlowMats.length) {
+      const nightPulse = 0.96 + 0.22 * (0.5 + 0.5 * Math.sin(firstActivePhase * 1.35));
+      for (const m of this._lootboxGlowMats) {
+        if (m) m.emissiveIntensity = nightPulse;
       }
     }
 

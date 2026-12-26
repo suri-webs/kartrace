@@ -43,6 +43,12 @@ export class WeatherRain {
     this._carDropCount = 72;
     this._activeCarPtsRef = null;
     this._activeCarNrmRef = null;
+    this._roofCheckAccum = 0.1;
+    this._lastRoofCamX = NaN;
+    this._lastRoofCamZ = NaN;
+    this._cachedUnderwater = false;
+    this._cachedUnderRoof = false;
+    this._cachedRoofY = 9999.0;
 
     // 1. Slanted Velocity-Stretched GPU Rain Streaks (1 draw call, zero CPU particle updates)
     const dropCount = 900;
@@ -530,27 +536,49 @@ export class WeatherRain {
     let underwater = false;
     let underRoof = false;
     let roofY = 9999.0;
-    if (track?.sampleRoof) {
-      const camRoof = track.sampleRoof(camera.position.x, camera.position.y + 0.2, camera.position.z);
-      if (camRoof) {
-        if (camRoof.isWater) {
-          underwater = true;
-          roofY = camRoof.y;
-        } else {
-          underRoof = true;
-          roofY = camRoof.y;
+    const needRoofCheck = Boolean(track?.sampleRoof) && (track?.hasWater || this.rainIntensity > 0.015);
+    if (needRoofCheck) {
+      this._roofCheckAccum += dt;
+      const camMovedSq =
+        Number.isFinite(this._lastRoofCamX)
+          ? (camera.position.x - this._lastRoofCamX) ** 2 + (camera.position.z - this._lastRoofCamZ) ** 2
+          : 99;
+      if (this._roofCheckAccum >= 0.075 || camMovedSq >= 1.44) {
+        this._roofCheckAccum = 0;
+        this._lastRoofCamX = camera.position.x;
+        this._lastRoofCamZ = camera.position.z;
+        const camRoof = track.sampleRoof(camera.position.x, camera.position.y + 0.2, camera.position.z);
+        if (camRoof) {
+          if (camRoof.isWater) {
+            underwater = true;
+            roofY = camRoof.y;
+          } else {
+            underRoof = true;
+            roofY = camRoof.y;
+          }
         }
-      }
-      if (!underwater && groundX !== null && groundZ !== null) {
-        const carRoof = track.sampleRoof(groundX, groundY + 0.45, groundZ);
-        if (carRoof?.isWater) {
-          underwater = true;
-          roofY = carRoof.y;
-        } else if (!underRoof && carRoof) {
-          underRoof = true;
-          roofY = carRoof.y;
+        if (!underwater && groundX !== null && groundZ !== null) {
+          const carRoof = track.sampleRoof(groundX, groundY + 0.45, groundZ);
+          if (carRoof?.isWater) {
+            underwater = true;
+            roofY = carRoof.y;
+          } else if (!underRoof && carRoof) {
+            underRoof = true;
+            roofY = carRoof.y;
+          }
         }
+        this._cachedUnderwater = underwater;
+        this._cachedUnderRoof = underRoof;
+        this._cachedRoofY = roofY;
+      } else {
+        underwater = this._cachedUnderwater;
+        underRoof = this._cachedUnderRoof;
+        roofY = this._cachedRoofY;
       }
+    } else {
+      this._cachedUnderwater = false;
+      this._cachedUnderRoof = false;
+      this._cachedRoofY = 9999.0;
     }
     this.uniforms.uUnderwater.value = underwater ? 1.0 : 0.0;
     this.uniforms.uUnderRoof.value = underRoof ? 1.0 : 0.0;

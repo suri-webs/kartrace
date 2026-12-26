@@ -37,7 +37,7 @@ const canvas = document.getElementById('game-canvas');
 let _viewW = window.innerWidth || 1280;
 let _viewH = window.innerHeight || 720;
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25));
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.0));
 renderer.setSize(_viewW, _viewH);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.12;
@@ -305,7 +305,8 @@ const skyMat = new THREE.ShaderMaterial({
 
     float hgPhase(float cosTheta, float g) {
       float g2 = g * g;
-      return (1.0 - g2) / (4.0 * 3.14159265 * pow(max(0.001, 1.0 + g2 - 2.0 * g * cosTheta), 1.5));
+      float d = max(0.001, 1.0 + g2 - 2.0 * g * cosTheta);
+      return (1.0 - g2) / (12.5663706 * d * sqrt(d));
     }
 
     void main() {
@@ -513,6 +514,7 @@ function applyMapEnvironment(meta) {
   nightMoonGroup.visible = isNight;
   setWaterNightMode(isNight);
   track?.setNightMode?.(isNight);
+  weapons?.setNightMode?.(isNight);
   const mapEnv = getMapEnvironmentTexture(renderer, meta, isNight);
   if (mapEnv && scene.environment !== mapEnv) {
     scene.environment = mapEnv;
@@ -1416,9 +1418,9 @@ async function switchTrack(trackId) {
     setupGridAndCars();
     populateMenuThumbnails(renderer, scene.environment);
     const key = `track:${meta.id}`;
-    if (!compiledAssetKeys.has(key)) {
+    if (!compiledAssetKeys.has(key) && track?.root) {
       compiledAssetKeys.add(key);
-      renderer.compileAsync?.(scene, camera)?.catch?.(() => { });
+      renderer.compileAsync?.(track.root, camera, scene)?.catch?.(() => { });
     }
   } catch (err) {
     console.error('Map switch failed:', err);
@@ -1474,9 +1476,9 @@ async function switchCar(carId) {
     }
     populateMenuThumbnails(renderer, scene.environment);
     const key = `car:${carId}`;
-    if (!compiledAssetKeys.has(key)) {
+    if (!compiledAssetKeys.has(key) && playerCar?.root) {
       compiledAssetKeys.add(key);
-      renderer.compileAsync?.(scene, camera)?.catch?.(() => { });
+      renderer.compileAsync?.(playerCar.root, camera, scene)?.catch?.(() => { });
     }
   } catch (err) {
     console.error('Car switch failed:', err);
@@ -1510,9 +1512,9 @@ async function switchCharacter(characterId) {
     }
     populateMenuThumbnails(renderer, scene.environment);
     const key = `char:${characterId}`;
-    if (!compiledAssetKeys.has(key)) {
+    if (!compiledAssetKeys.has(key) && playerCar?.root) {
       compiledAssetKeys.add(key);
-      renderer.compileAsync?.(scene, camera)?.catch?.(() => { });
+      renderer.compileAsync?.(playerCar.root, camera, scene)?.catch?.(() => { });
     }
   } catch (err) {
     console.error('Character switch failed:', err);
@@ -1712,21 +1714,21 @@ function applyQuality() {
   const dpr = window.devicePixelRatio || 1;
   const splitActive = isSplitRace && splitConfig.layout2P !== 'single' && (state === 'countdown' || state === 'racing' || state === 'finished');
   if (config.quality === 'high') {
-    renderer.setPixelRatio(Math.min(dpr, splitActive ? 0.95 : 1.12));
-    renderer.shadowMap.enabled = false;
-    sunLight.castShadow = false;
-    camera.far = splitActive ? 780 : 920;
-  } else if (config.quality === 'balanced') {
-    // Crisp native 1:1 sharpness + full map draw range + zero supersampling lag
     renderer.setPixelRatio(Math.min(dpr, splitActive ? 0.90 : 1.0));
     renderer.shadowMap.enabled = false;
     sunLight.castShadow = false;
-    camera.far = splitActive ? 720 : 820;
-  } else {
-    renderer.setPixelRatio(Math.min(dpr, 0.85));
+    camera.far = splitActive ? 600 : 720;
+  } else if (config.quality === 'balanced') {
+    // Crisp native sharpness + full visible draw range + zero supersampling lag
+    renderer.setPixelRatio(Math.min(dpr, splitActive ? 0.85 : 0.92));
     renderer.shadowMap.enabled = false;
     sunLight.castShadow = false;
-    camera.far = 680;
+    camera.far = splitActive ? 540 : 640;
+  } else {
+    renderer.setPixelRatio(Math.min(dpr, 0.78));
+    renderer.shadowMap.enabled = false;
+    sunLight.castShadow = false;
+    camera.far = 500;
   }
   camera.updateProjectionMatrix();
   for (const extra of splitExtras) {
@@ -5843,7 +5845,7 @@ function animate(now) {
       playerCar.setDamage?.(0);
       hud.showBanner('BACK IN CAR! DRIVE ON!', 1.4);
     }
-    // Stagger seated AI driver rig updates across frames + further throttle distant bots
+    // Stagger seated AI driver rig updates across frames + throttle distant bots aggressively
     _aiGirlFrame = (_aiGirlFrame + 1) % 3;
     for (let i = 0; i < aiRacers.length; i++) {
       const ai = aiRacers[i];
@@ -5851,9 +5853,9 @@ function animate(now) {
       ai._girlAccumDt = (ai._girlAccumDt || 0) + dt;
       const distSq = ai.position ? ai.position.distanceToSquared(playerPhysics.position) : 0;
       const isUrgent = ai.destroyed || ai.girl?.isEjected?.() || ai.onFootState;
-      const farThrottleOk = distSq < 1225 || (ai._girlAccumDt >= 0.11);
-      if (isUrgent || ((i % 3) === _aiGirlFrame && farThrottleOk)) {
-        const stepDt = Math.min(0.12, ai._girlAccumDt);
+      const minStep = distSq > 2025 ? 0.22 : distSq > 1225 ? 0.12 : 0;
+      if (isUrgent || ((i % 3) === _aiGirlFrame && ai._girlAccumDt >= minStep)) {
+        const stepDt = Math.min(0.14, ai._girlAccumDt);
         ai._girlAccumDt = 0;
         ai.updateGirl({ dt: stepDt, mode: 'seated', walkProgress: 1 });
       }

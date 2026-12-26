@@ -2564,16 +2564,16 @@ export function createCarInstance({ carId = 'cartoon_sports', liveryColor = null
         const cy = carRoot.position.y;
         const cz = carRoot.position.z;
         const cyaw = carRoot.rotation.y;
-        const posTol = isPlayer ? 0.30 : 1.05;
-        const yawTol = isPlayer ? 0.05 : 0.14;
+        const posTol = isPlayer ? 0.58 : 1.75;
+        const yawTol = isPlayer ? 0.085 : 0.22;
         const moved =
           !Number.isFinite(lastShadowX) ||
           Math.abs(cx - lastShadowX) > posTol ||
-          Math.abs(cy - lastShadowY) > 0.07 ||
+          Math.abs(cy - lastShadowY) > 0.09 ||
           Math.abs(cz - lastShadowZ) > posTol ||
           Math.abs(cyaw - lastShadowYaw) > yawTol ||
-          Math.abs(pitch - lastShadowPitch) > 0.035 ||
-          Math.abs(roll - lastShadowRoll) > 0.035;
+          Math.abs(pitch - lastShadowPitch) > 0.05 ||
+          Math.abs(roll - lastShadowRoll) > 0.05;
         if (moved) {
           lastShadowX = cx;
           lastShadowY = cy;
@@ -2654,7 +2654,7 @@ export function createCarInstance({ carId = 'cartoon_sports', liveryColor = null
               shadowPosAttr.setY(i, THREE.MathUtils.clamp(dy, -2.4, 0.65) + 0.056);
             }
           }
-            shadowPosAttr.needsUpdate = true;
+          shadowPosAttr.needsUpdate = true;
           if (isNightMode) {
             const beamStartZ = halfL * 0.92;
             const farZ = beamStartZ + beamL * 0.78;
