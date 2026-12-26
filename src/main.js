@@ -4131,13 +4131,23 @@ function emitWaterSplash(carModel, physics, dt, minInterval = 0.045) {
 let _aiGirlFrame = 0;
 let _aiGirlAccumDt = 0;
 
-function mergeGamepadIntoInput(kbIn, ctrl, out) {
+let _p0KbSmoothSteer = 0;
+
+function mergeGamepadIntoInput(kbIn, ctrl, out, dt = 1 / 60) {
   out.throttle = Boolean(kbIn.throttle || ctrl.throttle);
   out.throttleAmount = kbIn.throttle ? 1 : (ctrl.throttleAmount || 0);
   out.brake = Boolean(kbIn.brake || ctrl.brake);
   out.brakeAmount = kbIn.brake ? 1 : (ctrl.brakeAmount || 0);
   const kbSteer = (kbIn.left ? 1 : 0) - (kbIn.right ? 1 : 0);
-  out.steer = kbSteer !== 0 ? kbSteer : (ctrl.steer || 0);
+  const safeDt = Math.min(0.05, Math.max(0.001, dt || 1 / 60));
+  const reversing = kbSteer !== 0 && _p0KbSmoothSteer * kbSteer < -0.02;
+  const kbRate = kbSteer === 0 ? 9.5 : (reversing ? 10.8 : 6.8);
+  _p0KbSmoothSteer = THREE.MathUtils.lerp(_p0KbSmoothSteer, kbSteer, 1 - Math.exp(-kbRate * safeDt));
+  if (kbSteer === 0 && Math.abs(_p0KbSmoothSteer) < 0.004) _p0KbSmoothSteer = 0;
+  const ctrlSteer = ctrl.steer || 0;
+  out.steer = kbSteer !== 0
+    ? _p0KbSmoothSteer
+    : (Math.abs(ctrlSteer) > 0.04 ? ctrlSteer : _p0KbSmoothSteer);
   out.left = Boolean(kbIn.left || ctrl.left);
   out.right = Boolean(kbIn.right || ctrl.right);
   out.handbrake = Boolean(kbIn.handbrake || ctrl.handbrake);
@@ -4507,14 +4517,19 @@ function finishSplitMatch() {
   }, 2100);
 }
 
-function copyCtrlToSplitCarInput(ctrl, out) {
+function copyCtrlToSplitCarInput(ctrl, out, dt = 1 / 60) {
   out.throttle = ctrl.throttle;
   out.throttleAmount = ctrl.throttleAmount;
   out.brake = ctrl.brake;
   out.brakeAmount = ctrl.brakeAmount;
   out.left = ctrl.left;
   out.right = ctrl.right;
-  out.steer = ctrl.steer;
+  const rawSteer = ctrl.steer || 0;
+  const safeDt = Math.min(0.05, Math.max(0.001, dt || 1 / 60));
+  const reversing = rawSteer !== 0 && (out.steer || 0) * rawSteer < -0.02;
+  const rate = rawSteer === 0 ? 11.0 : (reversing ? 12.5 : 8.8);
+  out.steer = THREE.MathUtils.lerp(out.steer || 0, rawSteer, 1 - Math.exp(-rate * safeDt));
+  if (rawSteer === 0 && Math.abs(out.steer) < 0.004) out.steer = 0;
   out.handbrake = ctrl.handbrake;
   out.boost = ctrl.boost;
   return out;
@@ -4739,7 +4754,7 @@ function stepSplitRacing(dt, now) {
       }
 
       const driverInCar = !lp.girl?.isEjected?.();
-      copyCtrlToSplitCarInput(ctrl, lp.carInput);
+      copyCtrlToSplitCarInput(ctrl, lp.carInput, dt);
       if (driverInCar && ctrl.boost) lp.car.triggerBackfire?.(0.18);
       const carDriveInput = driverInCar ? lp.carInput : _idleCarInput;
       const telem = lp.physics.step(dt, carDriveInput, peerCars);
@@ -5419,7 +5434,7 @@ function animate(now) {
   }
 
   const p0Ctrl = gamepadManager.getSlotInput(0);
-  mergeGamepadIntoInput(input, p0Ctrl, _mergedCarInput);
+  mergeGamepadIntoInput(input, p0Ctrl, _mergedCarInput, dt);
   if (p0Ctrl.camJustPressed && (state === 'racing' || state === 'countdown')) {
     const modeName = cameraRig.cycleMode();
     const isCockpit = cameraRig.modeIdx === 3;

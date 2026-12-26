@@ -1315,25 +1315,16 @@ export class CarPhysics {
       const spd = Math.hypot(vFwd, vLat);
 
       const speedNorm = THREE.MathUtils.clamp(spd / speedDenom, 0, 1);
-      // Smooth abrupt digital A/D key steps (~130ms ramp) while keeping continuous corner corrections nimble
-      if (!this.isAI) {
-        const deltaStep = Math.abs(steerInput - (this._smoothSteerInput || 0));
-        const inRate = deltaStep > 0.35 ? 9.5 : 16.0;
-        this._smoothSteerInput = THREE.MathUtils.lerp(this._smoothSteerInput || 0, steerInput, 1 - Math.exp(-inRate * subDt));
-      } else {
-        this._smoothSteerInput = steerInput;
-      }
-
-      // Speed-progressive wheel lock: smooth agile low/mid hairpins, calm planted high-speed cornering
-      const lowSteer = THREE.MathUtils.clamp((carPhys.maxSteerLow ?? 0.58) * 1.05, 0.56, 0.66);
-      const highSteer = THREE.MathUtils.clamp((carPhys.maxSteerHigh ?? 0.22) * 1.02, 0.21, 0.265) * (handbrake ? 1.16 : 1.0);
-      const maxSteer = THREE.MathUtils.lerp(lowSteer, highSteer, Math.pow(speedNorm, 0.82));
-      const targetSteer = this._smoothSteerInput * maxSteer;
-      const baseSteerSmooth = (carPhys.steerSmooth ?? 7.5) * (!this.isAI ? 0.86 : 0.96);
-      const isReversingSteer = this._smoothSteerInput !== 0 && targetSteer * this.steerAngle < -0.002;
-      const steerRate = Math.abs(this._smoothSteerInput) > 0.01
-        ? THREE.MathUtils.lerp(baseSteerSmooth * 1.18, baseSteerSmooth * 0.90, speedNorm) * (isReversingSteer ? (1.32 + rainWet * 0.20) : 1.0)
-        : THREE.MathUtils.lerp(10.5, 8.2, speedNorm);
+      // Speed-progressive wheel lock: nimble low-speed hairpins, silky planted high-speed cornering
+      const lowSteer = (carPhys.maxSteerLow ?? 0.56) * 0.98;
+      const highSteer = (carPhys.maxSteerHigh ?? 0.21) * 0.85 * (handbrake ? 1.12 : 1.0);
+      const maxSteer = THREE.MathUtils.lerp(lowSteer, highSteer, Math.pow(speedNorm, 0.60));
+      const targetSteer = steerInput * maxSteer;
+      const baseSteerSmooth = carPhys.steerSmooth ?? 7.2;
+      const isReversingSteer = steerInput !== 0 && targetSteer * this.steerAngle < -0.002;
+      const steerRate = steerInput !== 0
+        ? THREE.MathUtils.lerp(baseSteerSmooth * 0.96, baseSteerSmooth * 0.66, speedNorm) * (isReversingSteer ? (1.42 + rainWet * 0.22) : 1.0)
+        : THREE.MathUtils.lerp(9.6, 7.0, speedNorm);
       this.steerAngle = THREE.MathUtils.lerp(this.steerAngle, targetSteer, 1 - Math.exp(-steerRate * subDt));
 
       this.velocity.x += fx * (netForwardAccel * subDt);
@@ -1387,7 +1378,7 @@ export class CarPhysics {
         this.angularVel += yawAccel * subDt;
         // Weighted yaw damping + self-aligning caster torque so corners carve smoothly without snap or spinout
         const driftAngle = Math.atan2(vLat, absFwd);
-        const baseYawDamp = THREE.MathUtils.lerp(2.25, 3.35, speedNorm);
+        const baseYawDamp = THREE.MathUtils.lerp(2.15, 3.45, speedNorm);
         const yawDamp = handbrake || Math.abs(driftAngle) > 0.22 ? THREE.MathUtils.lerp(2.5, 3.1, speedNorm) : baseYawDamp;
         this.angularVel *= Math.exp(-yawDamp * subDt);
         const alignThresh = 0.46 - rainWet * 0.04;
