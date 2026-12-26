@@ -49,7 +49,7 @@ export const CHARACTER_CATALOG = {
     facingYaw: 0,
     poseType: 'procedural_natural',
     seatScaleMul: 0.94,
-    seatButtBelowTop: 0.830,
+    seatButtBelowTop: 0.812,
     seatRearZ: -0.156,
     lockedByDefault: true,
     unlockPassword: 'Hinata@2004',

@@ -3,6 +3,8 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { decimateGeometry, mergeIndexedGeometries } from './GeometryOptimizer.js';
 import { getCarMeta } from '../data/carCatalog.js';
+import { parseGlbFromCache } from './AssetCache.js';
+import { upgradeToClearcoatFlakeMaterial } from './ClearcoatFlakeShader.js';
 
 const cachedCars = new Map();
 const pendingCarLoads = new Map();
@@ -10,6 +12,15 @@ const aiDecimatedGeoCache = new Map();
 const cachedCarRainPts = new Map();
 let carTextureAnisotropy = 4;
 let sharedShadowTex = null;
+let sharedCarLoader = null;
+
+function getSharedCarLoader() {
+  if (!sharedCarLoader) {
+    sharedCarLoader = new GLTFLoader();
+    sharedCarLoader.setMeshoptDecoder(MeshoptDecoder);
+  }
+  return sharedCarLoader;
+}
 
 export function setCarTextureAnisotropy(val) {
   carTextureAnisotropy = Math.max(1, Math.min(4, Number(val) || 4));
@@ -23,6 +34,7 @@ let sharedNozzleGlowTex = null;
 let sharedBrakeGlowTex = null;
 let sharedHeadlightGlowTex = null;
 let sharedHeadlightBeamTex = null;
+let sharedTaillightPoolTex = null;
 
 function getSharedHeadlightGlowTexture() {
   if (sharedHeadlightGlowTex) return sharedHeadlightGlowTex;
@@ -31,10 +43,10 @@ function getSharedHeadlightGlowTexture() {
   c.height = 64;
   const ctx = c.getContext('2d');
   const g = ctx.createRadialGradient(32, 32, 2, 32, 32, 30);
-  g.addColorStop(0.0, 'rgba(255, 254, 240, 1.0)');
-  g.addColorStop(0.28, 'rgba(225, 242, 255, 0.85)');
-  g.addColorStop(0.62, 'rgba(180, 218, 255, 0.25)');
-  g.addColorStop(1.0, 'rgba(150, 200, 255, 0)');
+  g.addColorStop(0.0, 'rgba(255, 248, 224, 1.0)');
+  g.addColorStop(0.28, 'rgba(255, 214, 132, 0.78)');
+  g.addColorStop(0.62, 'rgba(255, 168, 64, 0.24)');
+  g.addColorStop(1.0, 'rgba(220, 120, 28, 0)');
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, 64, 64);
   sharedHeadlightGlowTex = new THREE.CanvasTexture(c);
@@ -50,18 +62,87 @@ function getSharedHeadlightBeamTexture() {
   c.width = W;
   c.height = H;
   const ctx = c.getContext('2d');
+  const img = ctx.createImageData(W, H);
+  const data = img.data;
+
+  const smoothstep = (e0, e1, x) => {
+    const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0)));
+    return t * t * (3 - 2 * t);
+  };
+
+  for (let y = 0; y < H; y++) {
+    // v = 0 at bumper edge (y = H - 1), v = 1 at far tip of throw (y = 0)
+    const v = 1 - y / (H - 1);
+    const rampIn = smoothstep(0.0, 0.085, v);
+    const longFade = Math.pow(Math.max(0, 1 - v), 1.12);
+    const edgeOut = smoothstep(1.0, 0.68, v);
+
+    // Wide spreading fan envelope so outer edges melt invisibly into dark asphalt
+    const fanHalf = 0.16 + 0.78 * Math.pow(v, 0.82);
+
+    for (let x = 0; x < W; x++) {
+      const nx = (x - (W - 1) * 0.5) / ((W - 1) * 0.5); // [-1, 1]
+      const absX = Math.abs(nx);
+
+      // Twin headlight emitters near front bumper corners gently flaring outward forward
+      const beamCenter = 0.068 + 0.095 * v;
+      const beamSigma = 0.105 + 0.245 * Math.pow(v, 0.88);
+      const dxL = (nx + beamCenter) / beamSigma;
+      const dxR = (nx - beamCenter) / beamSigma;
+      const twinCore = Math.exp(-dxL * dxL * 1.45) + Math.exp(-dxR * dxR * 1.45);
+
+      // Broad warm low-beam side spill across surrounding lanes & curbs
+      const spillW = nx / (0.20 + 0.42 * Math.pow(v, 0.78));
+      const wideSpill = Math.exp(-spillW * spillW * 1.55) * 0.52;
+
+      // Lateral feather so quad border alpha is strictly 0
+      const latMask = 1 - smoothstep(fanHalf * 0.45, Math.min(0.98, fanHalf + 0.04), absX);
+
+      const raw = (twinCore * 0.72 + wideSpill) * rampIn * longFade * edgeOut * latMask;
+      const inten = Math.max(0, Math.min(1, raw * 0.92));
+
+      // Warm halogen gold near lenses -> rich amber mid-throw -> warm dusk orange outer falloff
+      const hot = smoothstep(0.32, 0.92, inten);
+      const mid = smoothstep(0.06, 0.58, inten);
+      const r = 215 + 40 * mid;
+      const g = 108 + 76 * mid + 46 * hot;
+      const b = 26 + 52 * mid + 92 * hot;
+
+      const idx = (y * W + x) * 4;
+      data[idx] = Math.round(r);
+      data[idx + 1] = Math.round(g);
+      data[idx + 2] = Math.round(b);
+      data[idx + 3] = Math.round(Math.pow(inten, 0.92) * 255);
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  sharedHeadlightBeamTex = new THREE.CanvasTexture(c);
+  sharedHeadlightBeamTex.colorSpace = THREE.SRGBColorSpace;
+  sharedHeadlightBeamTex.minFilter = THREE.LinearMipmapLinearFilter;
+  sharedHeadlightBeamTex.magFilter = THREE.LinearFilter;
+  return sharedHeadlightBeamTex;
+}
+
+function getSharedTaillightPoolTexture() {
+  if (sharedTaillightPoolTex) return sharedTaillightPoolTex;
+  const W = 128;
+  const H = 128;
+  const c = document.createElement('canvas');
+  c.width = W;
+  c.height = H;
+  const ctx = c.getContext('2d');
   ctx.clearRect(0, 0, W, H);
 
-  // Soft, realistic feathered twin-headlight road pool (zero hard quad edges!)
-  const drawBeamPool = (cx, cy, rx, ry, alpha) => {
+  const drawTail = (cx, cy, rx, ry, alpha) => {
     ctx.save();
     ctx.translate(cx, cy);
     ctx.scale(1, ry / rx);
     const g = ctx.createRadialGradient(0, 0, 2, 0, 0, rx);
-    g.addColorStop(0.0, `rgba(255, 250, 228, ${alpha})`);
-    g.addColorStop(0.28, `rgba(235, 242, 255, ${alpha * 0.58})`);
-    g.addColorStop(0.60, `rgba(185, 214, 255, ${alpha * 0.20})`);
-    g.addColorStop(1.0, 'rgba(150, 190, 255, 0)');
+    g.addColorStop(0.0, `rgba(255, 72, 46, ${alpha})`);
+    g.addColorStop(0.35, `rgba(235, 34, 22, ${alpha * 0.55})`);
+    g.addColorStop(0.72, `rgba(145, 14, 10, ${alpha * 0.16})`);
+    g.addColorStop(1.0, 'rgba(80, 6, 4, 0)');
     ctx.fillStyle = g;
     ctx.beginPath();
     ctx.arc(0, 0, rx, 0, Math.PI * 2);
@@ -69,30 +150,22 @@ function getSharedHeadlightBeamTexture() {
     ctx.restore();
   };
 
-  // Left & right main low-beam feathered pools extending forward (y=256 is bumper, y=0 is far road)
-  drawBeamPool(W * 0.36, H * 0.56, 62, 108, 0.72);
-  drawBeamPool(W * 0.64, H * 0.56, 62, 108, 0.72);
-  // Blended warm center throw right ahead of the hood
-  drawBeamPool(W * 0.50, H * 0.72, 74, 68, 0.52);
-  // Subtle hot spots just in front of each headlight lens
-  drawBeamPool(W * 0.34, H * 0.84, 30, 32, 0.78);
-  drawBeamPool(W * 0.66, H * 0.84, 30, 32, 0.78);
+  drawTail(W * 0.34, H * 0.66, 36, 44, 0.80);
+  drawTail(W * 0.66, H * 0.66, 36, 44, 0.80);
+  drawTail(W * 0.50, H * 0.56, 48, 46, 0.44);
 
-  // Smooth bottom/edge mask so nothing ever clips against the plane border
   ctx.globalCompositeOperation = 'destination-in';
-  const mask = ctx.createRadialGradient(W * 0.5, H * 0.62, 14, W * 0.5, H * 0.56, W * 0.48);
+  const mask = ctx.createRadialGradient(W * 0.5, H * 0.54, 8, W * 0.5, H * 0.52, W * 0.48);
   mask.addColorStop(0.0, 'rgba(255, 255, 255, 1.0)');
-  mask.addColorStop(0.65, 'rgba(255, 255, 255, 0.85)');
+  mask.addColorStop(0.65, 'rgba(255, 255, 255, 0.72)');
   mask.addColorStop(1.0, 'rgba(255, 255, 255, 0)');
   ctx.fillStyle = mask;
   ctx.fillRect(0, 0, W, H);
   ctx.globalCompositeOperation = 'source-over';
 
-  sharedHeadlightBeamTex = new THREE.CanvasTexture(c);
-  sharedHeadlightBeamTex.colorSpace = THREE.SRGBColorSpace;
-  sharedHeadlightBeamTex.minFilter = THREE.LinearMipmapLinearFilter;
-  sharedHeadlightBeamTex.magFilter = THREE.LinearFilter;
-  return sharedHeadlightBeamTex;
+  sharedTaillightPoolTex = new THREE.CanvasTexture(c);
+  sharedTaillightPoolTex.colorSpace = THREE.SRGBColorSpace;
+  return sharedTaillightPoolTex;
 }
 let sharedUnitPanelGeo = null;
 const sharedPanelMatCache = new Map();
@@ -369,20 +442,8 @@ export async function preloadCarModel(carIdOrMeta = 'cartoon_sports', onProgress
   }
 
   const loadPromise = (async () => {
-    const loader = new GLTFLoader();
-    loader.setMeshoptDecoder(MeshoptDecoder);
-    const gltf = await new Promise((resolve, reject) => {
-      loader.load(
-        meta.file,
-        resolve,
-        (xhr) => {
-          if (xhr.lengthComputable && onProgress) {
-            onProgress(xhr.loaded / xhr.total);
-          }
-        },
-        reject
-      );
-    });
+    const loader = getSharedCarLoader();
+    const gltf = await parseGlbFromCache(loader, meta.file, onProgress);
 
     // Restore KHR_materials_pbrSpecularGlossiness colors dropped by Three.js GLTFLoader (e.g. Cartoon GT)
     const jsonMats = gltf.parser?.json?.materials;
@@ -550,10 +611,11 @@ export async function preloadCarModel(carIdOrMeta = 'cartoon_sports', onProgress
           const cleanN = (obj.name || '').toLowerCase();
           const matN = (obj.material?.name || '').toLowerCase();
           if (exhaustKey && (cleanN.includes(exhaustKey) || matN.includes(exhaustKey))) return;
+          if (/glass|window|headlight|light|lamp/.test(cleanN) || /glass|window|headlight|light|lamp/.test(matN)) return;
           const triCount = obj.geometry.index
             ? obj.geometry.index.count / 3
             : obj.geometry.attributes.position.count / 3;
-          if (triCount > 5000) {
+          if (triCount > 3200) {
             obj.matrixWorld.decompose(new THREE.Vector3(), new THREE.Quaternion(), worldScale);
             const nodeScale = Math.max(Math.abs(worldScale.x), Math.abs(worldScale.y), Math.abs(worldScale.z)) || 1;
             obj.geometry = decimateGeometry(obj.geometry, rawCell / nodeScale, { smoothSculpt: false });
@@ -688,6 +750,112 @@ function buildWheelParts(meshes, toChassisFn, filterBucketFn, chassisPivot, isFr
   return created;
 }
 
+function getCarFlakeOptions(meta, mat, isClearcoatTrim = false) {
+  const style = meta?.coatStyle || 'metallic';
+  if (style === 'wood_satin' || (meta?.isWoodCar && style !== 'coachwork')) {
+    return {
+      roughness: 0.44,
+      metalness: 0.03,
+      envMapIntensity: 0.72,
+      clearcoat: 0.42,
+      clearcoatRoughness: 0.24,
+      flakeConfig: {
+        space: 'object',
+        flakeScale: 68.0,
+        flakeIntensity: 0.0,
+        flakeSparkle: 0.0,
+        flopStrength: 0.04,
+        orangePeel: 0.003
+      }
+    };
+  }
+  if (isClearcoatTrim) {
+    return {
+      roughness: mat?.roughnessMap ? Math.min(mat.roughness ?? 1.0, 0.85) : 0.28,
+      metalness: mat?.metalnessMap ? Math.max(mat.metalness ?? 1.0, 0.85) : 0.20,
+      envMapIntensity: 0.92,
+      clearcoat: 0.84,
+      clearcoatRoughness: 0.09,
+      flakeConfig: {
+        space: 'object',
+        flakeScale: 108.0,
+        flakeIntensity: 0.06,
+        flakeSparkle: 0.14,
+        flopStrength: 0.08,
+        orangePeel: 0.008
+      }
+    };
+  }
+  if (style === 'coachwork') {
+    return {
+      roughness: mat?.roughnessMap ? Math.min(mat.roughness ?? 1.0, 0.88) : 0.24,
+      metalness: mat?.metalnessMap ? Math.max(mat.metalness ?? 1.0, 0.88) : 0.48,
+      envMapIntensity: 0.95,
+      clearcoat: 0.78,
+      clearcoatRoughness: 0.11,
+      flakeConfig: {
+        space: 'object',
+        flakeScale: 92.0,
+        flakeIntensity: 0.24,
+        flakeSparkle: 0.42,
+        flopStrength: 0.10,
+        orangePeel: 0.009
+      }
+    };
+  }
+  if (style === 'supercar_candy') {
+    return {
+      roughness: mat?.roughnessMap ? Math.min(mat.roughness ?? 1.0, 0.82) : 0.17,
+      metalness: mat?.metalnessMap ? Math.max(mat.metalness ?? 1.0, 0.90) : 0.74,
+      envMapIntensity: 1.08,
+      clearcoat: 0.95,
+      clearcoatRoughness: 0.055,
+      flakeConfig: {
+        space: 'object',
+        flakeScale: 160.0,
+        flakeIntensity: 0.44,
+        flakeSparkle: 0.38,
+        flopStrength: 0.22,
+        orangePeel: 0.007
+      }
+    };
+  }
+  if (style === 'metallic_atlas') {
+    return {
+      roughness: mat?.roughnessMap ? Math.min(mat.roughness ?? 1.0, 0.90) : 0.21,
+      metalness: mat?.metalnessMap ? Math.max(mat.metalness ?? 1.0, 0.90) : 0.62,
+      envMapIntensity: 1.0,
+      clearcoat: 0.88,
+      clearcoatRoughness: 0.075,
+      flakeConfig: {
+        space: 'object',
+        flakeScale: 150.0,
+        flakeIntensity: 0.36,
+        flakeSparkle: 0.30,
+        flopStrength: 0.16,
+        orangePeel: 0.007
+      }
+    };
+  }
+  // 'showcar_metallic' & 'metallic'
+  const isShowcar = style === 'showcar_metallic';
+  return {
+    roughness: mat?.roughnessMap ? Math.min(mat.roughness ?? 1.0, 0.85) : 0.19,
+    metalness: mat?.metalnessMap ? Math.max(mat.metalness ?? 1.0, 0.90) : (isShowcar ? 0.70 : 0.64),
+    envMapIntensity: isShowcar ? 1.06 : 1.0,
+    clearcoat: isShowcar ? 0.92 : 0.88,
+    clearcoatRoughness: isShowcar ? 0.065 : 0.075,
+    flakeConfig: {
+      space: 'object',
+      flakeScale: isShowcar ? 155.0 : 148.0,
+      flakeIntensity: isShowcar ? 0.42 : 0.38,
+      flakeSparkle: isShowcar ? 0.36 : 0.32,
+      flopStrength: isShowcar ? 0.18 : 0.15,
+      orangePeel: 0.007
+    }
+  };
+}
+
 function optimizeCarMaterial(obj, meta, liveryColor, isPlayer, cleanObjName = '', parentCleanName = '', instMatCache = null) {
   const mat = obj.material;
   if (!mat) return null;
@@ -711,32 +879,48 @@ function optimizeCarMaterial(obj, meta, liveryColor, isPlayer, cleanObjName = ''
   }
 
   if (Array.isArray(meta.forceOpaqueMats) && meta.forceOpaqueMats.includes(matName)) {
-    let opaqueMat = instMatCache?.get(mat);
+    const oKey = `opaque::${mat.uuid || matName}`;
+    let opaqueMat = instMatCache?.get(oKey);
     if (!opaqueMat) {
       opaqueMat = mat.clone();
       opaqueMat.transparent = false;
       opaqueMat.depthWrite = true;
       opaqueMat.alphaTest = meta.forceOpaqueAlphaTest ?? 0.2;
       opaqueMat.name = mat.name;
-      instMatCache?.set(mat, opaqueMat);
+      instMatCache?.set(oKey, opaqueMat);
     }
     obj.material = opaqueMat;
   }
 
-  if (matName === meta.paintMat) {
-    let paintMat = instMatCache?.get(mat);
+  const isWheelOrSeatNode =
+    (Array.isArray(meta.wheelNodes) && meta.wheelNodes.some((w) => cleanObjName.includes(w) || parentCleanName.includes(w))) ||
+    cleanObjName.includes('wheel') || cleanObjName.includes('tire') || cleanObjName.includes('rim') || cleanObjName.includes('seat') ||
+    parentCleanName.includes('wheel') || parentCleanName.includes('tire') || parentCleanName.includes('rim') || parentCleanName.includes('seat');
+  const isPaintList = Array.isArray(meta.paintMats) && meta.paintMats.includes(matName);
+  const isPrimaryPaint = Boolean(meta.paintMat) && matName === meta.paintMat;
+  const isClearcoatTrim = Array.isArray(meta.clearcoatTrimMats) && meta.clearcoatTrimMats.includes(matName) && !isWheelOrSeatNode;
+
+  if ((isPrimaryPaint || isPaintList || isClearcoatTrim) && !isWheelOrSeatNode) {
+    const activeSrc = obj.material;
+    const pKey = `${isClearcoatTrim ? 'trim' : 'paint'}::${activeSrc.uuid || matName}::${liveryColor || ''}`;
+    let paintMat = instMatCache?.get(pKey);
     if (!paintMat) {
-      paintMat = mat.clone();
-      if (liveryColor) paintMat.color.set(liveryColor);
-      paintMat.color.multiplyScalar(0.88);
-      if (paintMat.envMapIntensity !== undefined) paintMat.envMapIntensity = 0.88;
-      if (typeof paintMat.roughness === 'number') paintMat.roughness = THREE.MathUtils.clamp(paintMat.roughness, 0.18, 0.28);
-      if ('clearcoat' in paintMat) {
-        paintMat.clearcoat = isPlayer ? Math.max(paintMat.clearcoat || 0, 0.55) : 0;
-        paintMat.clearcoatRoughness = 0.12;
+      const flakeOpts = getCarFlakeOptions(meta, activeSrc, isClearcoatTrim);
+      paintMat = upgradeToClearcoatFlakeMaterial(activeSrc, {
+        clone: true,
+        ...flakeOpts
+      });
+      if (!isClearcoatTrim) {
+        if (liveryColor && (isPrimaryPaint || !activeSrc.map)) {
+          paintMat.color.set(liveryColor);
+        }
+        if (paintMat.color) paintMat.color.multiplyScalar(0.90);
+      }
+      if (paintMat.envMapIntensity !== undefined) {
+        paintMat.envMapIntensity = isPlayer ? flakeOpts.envMapIntensity : flakeOpts.envMapIntensity * 0.94;
       }
       paintMat.name = mat.name;
-      instMatCache?.set(mat, paintMat);
+      instMatCache?.set(pKey, paintMat);
     }
     obj.material = paintMat;
     return null;
@@ -757,64 +941,87 @@ function optimizeCarMaterial(obj, meta, liveryColor, isPlayer, cleanObjName = ''
     return rMat;
   }
 
-  // Lightweight high-quality PBR materials for BOTH player and AI cars (fast shaders, zero stutter)
+  // Lightweight high-quality PBR materials for non-paint trim, wheels, and interior
   const activeMat = obj.material;
-  let cloned = instMatCache?.get(activeMat);
+  const stdKey = `std::${activeMat.uuid || matName}`;
+  let cloned = instMatCache?.get(stdKey);
   if (!cloned) {
     cloned = activeMat.clone();
     cloned.name = activeMat.name;
-    const isTrimOrWheel = matName.includes('wheel') || matName.includes('rim') || matName.includes('tire') || matName.includes('light');
+    const isTrimOrWheel = isWheelOrSeatNode || matName.includes('wheel') || matName.includes('rim') || matName.includes('tire') || matName.includes('light');
     if (cloned.color) {
       cloned.color.multiplyScalar(isTrimOrWheel ? 0.94 : 0.88);
     }
-    if (cloned.envMapIntensity !== undefined) cloned.envMapIntensity = isPlayer ? 0.78 : 0.52;
-    if (!isPlayer) {
-      if ('clearcoat' in cloned) cloned.clearcoat = 0;
-      if ('sheen' in cloned) cloned.sheen = 0;
-      if ('iridescence' in cloned) cloned.iridescence = 0;
-    }
-    instMatCache?.set(activeMat, cloned);
+    if (cloned.envMapIntensity !== undefined) cloned.envMapIntensity = isPlayer ? 0.72 : 0.56;
+    if ('clearcoat' in cloned) cloned.clearcoat = 0;
+    if ('sheen' in cloned) cloned.sheen = 0;
+    if ('iridescence' in cloned) cloned.iridescence = 0;
+    instMatCache?.set(stdKey, cloned);
   }
   obj.material = cloned;
   return null;
 }
 
 let richCarShadowTex = null;
+const HEADLIGHT_LENS_OFFSETS = {
+  cartoon_sports: [[-0.48, -0.02, 1.38], [0.48, -0.02, 1.38]],
+  awesome_jdm: [[-0.56, -0.06, 1.40], [0.56, -0.06, 1.40]],
+  fennec: [[-0.50, -0.06, 1.45], [0.50, -0.06, 1.45]],
+  cyberpunk: [[-0.48, -0.19, 1.46], [0.48, -0.19, 1.46]],
+  modern_sports: [[-0.63, 0.08, 1.28], [0.63, 0.08, 1.28]],
+  cartoon_racer: [[-0.52, -0.06, 1.38], [0.52, -0.06, 1.38]],
+  flintstone: [[-0.46, -0.20, 0.90], [0.46, -0.20, 0.90]],
+  steam_car: [[-0.44, -0.22, 1.24], [0.44, -0.22, 1.24]]
+};
 /**
- * Build a soft grounded chassis + four-wheel ambient occlusion shadow texture.
+ * Build a silky-soft feathered chassis + four-wheel ambient occlusion shadow texture.
  * @returns {THREE.CanvasTexture}
  */
 function getCarShadowTexture() {
   if (richCarShadowTex) return richCarShadowTex;
   const c = document.createElement('canvas');
-  c.width = 128;
-  c.height = 128;
+  c.width = 256;
+  c.height = 256;
   const ctx = c.getContext('2d');
-  ctx.clearRect(0, 0, 128, 128);
+  ctx.clearRect(0, 0, 256, 256);
 
+  // Soft wide ambient penumbra
   ctx.save();
-  ctx.translate(64, 64);
-  ctx.scale(0.95, 1.0);
-  const outer = ctx.createRadialGradient(0, 0, 10, 0, 0, 62);
-  outer.addColorStop(0.0, 'rgba(0, 0, 0, 0.86)');
-  outer.addColorStop(0.42, 'rgba(0, 0, 0, 0.72)');
-  outer.addColorStop(0.72, 'rgba(0, 0, 0, 0.36)');
-  outer.addColorStop(0.9, 'rgba(0, 0, 0, 0.1)');
+  ctx.translate(128, 128);
+  ctx.scale(0.92, 1.0);
+  const outer = ctx.createRadialGradient(0, 0, 12, 0, 0, 124);
+  outer.addColorStop(0.0, 'rgba(0, 0, 0, 0.68)');
+  outer.addColorStop(0.28, 'rgba(0, 0, 0, 0.52)');
+  outer.addColorStop(0.55, 'rgba(0, 0, 0, 0.25)');
+  outer.addColorStop(0.78, 'rgba(0, 0, 0, 0.08)');
+  outer.addColorStop(0.92, 'rgba(0, 0, 0, 0.018)');
   outer.addColorStop(1.0, 'rgba(0, 0, 0, 0)');
   ctx.fillStyle = outer;
   ctx.beginPath();
-  ctx.arc(0, 0, 62, 0, Math.PI * 2);
+  ctx.arc(0, 0, 124, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Soft elongated underbody contact core
+  ctx.scale(0.74, 0.86);
+  const core = ctx.createRadialGradient(0, 0, 8, 0, 0, 112);
+  core.addColorStop(0.0, 'rgba(0, 0, 0, 0.44)');
+  core.addColorStop(0.50, 'rgba(0, 0, 0, 0.20)');
+  core.addColorStop(1.0, 'rgba(0, 0, 0, 0)');
+  ctx.fillStyle = core;
+  ctx.beginPath();
+  ctx.arc(0, 0, 112, 0, Math.PI * 2);
   ctx.fill();
   ctx.restore();
 
-  for (const [wx, wz] of [[34, 30], [94, 30], [34, 98], [94, 98]]) {
-    const wg = ctx.createRadialGradient(wx, wz, 2, wx, wz, 20);
-    wg.addColorStop(0.0, 'rgba(0, 0, 0, 0.42)');
-    wg.addColorStop(0.55, 'rgba(0, 0, 0, 0.16)');
+  // Subtle soft wheel grounding pools
+  for (const [wx, wz] of [[72, 62], [184, 62], [72, 194], [184, 194]]) {
+    const wg = ctx.createRadialGradient(wx, wz, 3, wx, wz, 42);
+    wg.addColorStop(0.0, 'rgba(0, 0, 0, 0.24)');
+    wg.addColorStop(0.55, 'rgba(0, 0, 0, 0.08)');
     wg.addColorStop(1.0, 'rgba(0, 0, 0, 0)');
     ctx.fillStyle = wg;
     ctx.beginPath();
-    ctx.arc(wx, wz, 20, 0, Math.PI * 2);
+    ctx.arc(wx, wz, 42, 0, Math.PI * 2);
     ctx.fill();
   }
 
@@ -954,10 +1161,18 @@ export function createCarInstance({ carId = 'cartoon_sports', liveryColor = null
       if (typeof obj.material.roughness === 'number' && obj.material.userData.origRoughness === undefined) {
         obj.material.userData.origRoughness = obj.material.roughness;
       }
+      if (typeof obj.material.clearcoat === 'number' && obj.material.userData.origClearcoat === undefined) {
+        obj.material.userData.origClearcoat = obj.material.clearcoat;
+        obj.material.userData.origClearcoatRoughness = obj.material.clearcoatRoughness ?? 0.1;
+      }
       damageMaterials.push(obj.material);
     }
 
-    if (origMatName === meta.paintMat && obj.material && !paintMaterials.includes(obj.material)) {
+    const isWheelOrSeatObj =
+      cleanName.includes('wheel') || cleanName.includes('tire') || cleanName.includes('rim') || cleanName.includes('seat') ||
+      parentCleanName.includes('wheel') || parentCleanName.includes('tire') || parentCleanName.includes('rim') || parentCleanName.includes('seat');
+    const isInPaintMats = Array.isArray(meta.paintMats) && meta.paintMats.includes(origMatName) && !isWheelOrSeatObj;
+    if ((origMatName === meta.paintMat || isInPaintMats) && obj.material && !paintMaterials.includes(obj.material)) {
       obj.material.userData.origColorHex = obj.material.color.getHex();
       paintMaterials.push(obj.material);
     }
@@ -1087,21 +1302,37 @@ export function createCarInstance({ carId = 'cartoon_sports', liveryColor = null
 
   // Extract hinged driver-side car door via exact planar polygon clipping (zero jagged/torn triangles on any car mesh!)
   const doorSide = (meta.seat?.x ?? -0.22) > 0.05 ? 1 : -1;
-  let frontWheelZ = halfL * 0.58;
+  let frontWheelZ = halfL * 0.54;
   let rearWheelZ = -halfL * 0.58;
+  let wheelTrackX = halfW * 0.80;
   let avgWheelRadius = 0.34;
+  let groundRestH = halfH;
   if (wheels.length >= 2) {
-    let fSum = 0, fCnt = 0, rSum = 0, rCnt = 0, radSum = 0;
+    let fSum = 0, fCnt = 0, rSum = 0, rCnt = 0, xSum = 0, xCnt = 0, radSum = 0, minTireY = Infinity;
     for (const w of wheels) {
       const wz = w.steerPivot.position.z;
+      const wx = Math.abs(w.steerPivot.position.x);
       if (wz >= 0) { fSum += wz; fCnt++; }
       else { rSum += wz; rCnt++; }
+      if (wx > 0.15) { xSum += wx; xCnt++; }
       radSum += (w.radius || 0.34);
+      const tBot = w.steerPivot.position.y - (w.radius || 0.34);
+      if (tBot < minTireY) minTireY = tBot;
     }
     if (fCnt) frontWheelZ = fSum / fCnt;
     if (rCnt) rearWheelZ = rSum / rCnt;
+    if (xCnt) wheelTrackX = xSum / xCnt;
     avgWheelRadius = radSum / wheels.length;
+    if (Number.isFinite(minTireY)) {
+      groundRestH = Math.max(halfH, -minTireY);
+    }
   }
+  const wheelFootprint = {
+    wOffX: wheelTrackX,
+    wOffFront: frontWheelZ,
+    wOffRear: rearWheelZ
+  };
+  rollPivot.position.y = groundRestH;
   const seatZRef = meta.seat?.z ?? -0.12;
   const dMinZ = Math.max(rearWheelZ + avgWheelRadius + 0.08, Math.max(-0.42, seatZRef - 0.20));
   const dMaxZ = Math.max(dMinZ + 0.36, Math.min(frontWheelZ - avgWheelRadius - 0.05, Math.min(0.48, dMinZ + 0.62)));
@@ -1316,6 +1547,10 @@ export function createCarInstance({ carId = 'cartoon_sports', liveryColor = null
       if (typeof doorMat.roughness === 'number' && doorMat.userData.origRoughness === undefined) {
         doorMat.userData.origRoughness = doorMat.roughness;
       }
+      if (typeof doorMat.clearcoat === 'number' && doorMat.userData.origClearcoat === undefined) {
+        doorMat.userData.origClearcoat = doorMat.clearcoat;
+        doorMat.userData.origClearcoatRoughness = doorMat.clearcoatRoughness ?? 0.1;
+      }
       damageMaterials.push(doorMat);
     }
 
@@ -1429,8 +1664,8 @@ export function createCarInstance({ carId = 'cartoon_sports', liveryColor = null
     }
   }
 
-  const shadowW = Math.max(halfW * 2.45, 1.56);
-  const shadowL = meta.targetLength * 1.18;
+  const shadowW = Math.max(halfW * 2.85, 1.85);
+  const shadowL = meta.targetLength * 1.32;
   const halfShadowW = shadowW * 0.5;
   const halfShadowL = shadowL * 0.5;
   const shadowSegX = isPlayer ? 4 : 2;
@@ -1458,7 +1693,7 @@ export function createCarInstance({ carId = 'cartoon_sports', liveryColor = null
   const shadowPlane = new THREE.Mesh(shadowGeo, shadowMat);
   shadowPlane.position.y = 0.05;
   shadowPlane.frustumCulled = false;
-  shadowPlane.renderOrder = 2;
+  shadowPlane.renderOrder = 3;
   carRoot.add(shadowPlane);
 
   // Realistic volumetric multi-fin exhaust afterburner flames positioned at exact silencer tip(s)
@@ -1579,37 +1814,133 @@ export function createCarInstance({ carId = 'cartoon_sports', liveryColor = null
     }
   }
 
-  // Collect actual car headlight / taillight materials so they glow natively from inside the lamps (zero floating sprites!)
+  // Collect actual car headlight / taillight materials so they glow natively from inside the lamps
   const nightHeadlightMats = [];
   const nightTaillightMats = [];
   const seenNightMats = new Set();
   model?.traverse?.((obj) => {
     if (!obj.isMesh || !obj.material) return;
     const objN = (obj.name || '').toLowerCase();
+    const isFrontObj = /headlight|head_light|front_light|frontlight|windows_light|lanternf|lanterrf/.test(objN);
     const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-    for (const m of mats) {
-      if (!m || seenNightMats.has(m) || !m.emissive) continue;
+    mats.forEach((m, mi) => {
+      if (!m || !m.emissive) return;
       const matN = (m.name || '').toLowerCase();
       const key = `${objN} ${matN}`;
-      const isHeadlight = /headlight|head_light|front_light|frontlight|fari|phare|farol|hl_|_hl/.test(key);
-      const isTaillight = /taillight|tail_light|rear_light|rearlight|brake|stop_light|stoplight/.test(key);
+      const isHeadlight = isFrontObj || /headlight|head_light|front_light|frontlight|^light$|fari|phare|farol|hl_|_hl/.test(matN);
+      const isTaillight = !isFrontObj && /taillight|tail_light|rear_light|rearlight|brake|stop_light|stoplight/.test(key);
+      // Clone shared lamp materials on explicit front headlight meshes (e.g. Ferrari 488_LAMPS) so front glows white & rear stays red
+      let targetMat = m;
+      if (isHeadlight && isFrontObj && seenNightMats.has(m)) {
+        targetMat = m.clone();
+        if (Array.isArray(obj.material)) obj.material[mi] = targetMat;
+        else obj.material = targetMat;
+      }
+      if (seenNightMats.has(targetMat)) return;
       if (isHeadlight || isTaillight) {
-        seenNightMats.add(m);
+        seenNightMats.add(targetMat);
         const rec = {
-          mat: m,
-          origEmissive: m.emissive.clone(),
-          origIntensity: m.emissiveIntensity ?? 1
+          mat: targetMat,
+          origEmissive: targetMat.emissive.clone(),
+          origIntensity: targetMat.emissiveIntensity ?? 1
         };
         if (isHeadlight) nightHeadlightMats.push(rec);
         else nightTaillightMats.push(rec);
       }
-    }
+    });
   });
 
-  // Night mode lights group (real 3D SpotLight handles road lighting; actual lamps glow natively)
+  // Flush front headlight lens glow ONLY when car GLB lacks separate headlight materials (avoid floating circles over native lights)
   const nightLightsGroup = new THREE.Group();
   nightLightsGroup.visible = false;
   rollPivot.add(nightLightsGroup);
+
+  if (nightHeadlightMats.length === 0) {
+    const lensOffsets = HEADLIGHT_LENS_OFFSETS[meta.id] || [
+      [-halfW * 0.58, -0.06, halfL - 0.14],
+      [halfW * 0.58, -0.06, halfL - 0.14]
+    ];
+    const lensGlowMat = new THREE.SpriteMaterial({
+      map: getSharedHeadlightGlowTexture(),
+      color: 0xfff3d4,
+      transparent: true,
+      opacity: isPlayer ? 0.54 : 0.64,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false
+    });
+    for (const [lx, ly, lz] of lensOffsets) {
+      const glow = new THREE.Sprite(lensGlowMat);
+      glow.position.set(lx, ly, lz);
+      glow.scale.set(0.42, 0.34, 1);
+      nightLightsGroup.add(glow);
+    }
+  }
+
+  const nightBeamGroup = new THREE.Group();
+  nightBeamGroup.visible = false;
+  nightBeamGroup.renderOrder = 2;
+  carRoot.add(nightBeamGroup);
+
+  const beamW = Math.max(halfW * 11.4, 10.6);
+  const beamL = isPlayer ? 19.5 : 16.5;
+  const beamSegX = 2;
+  const beamSegZ = isPlayer ? 4 : 3;
+  const beamGeo = new THREE.PlaneGeometry(beamW, beamL, beamSegX, beamSegZ);
+  beamGeo.rotateX(-Math.PI / 2);
+  beamGeo.rotateY(Math.PI);
+  beamGeo.translate(0, 0, halfL * 0.92 + beamL * 0.50);
+  const beamPosAttr = beamGeo.attributes.position;
+  beamPosAttr.setUsage(THREE.DynamicDrawUsage);
+  const beamVertCount = beamPosAttr.count;
+  const beamBaseX = new Float32Array(beamVertCount);
+  const beamBaseZ = new Float32Array(beamVertCount);
+  for (let i = 0; i < beamVertCount; i++) {
+    beamBaseX[i] = beamPosAttr.getX(i);
+    beamBaseZ[i] = beamPosAttr.getZ(i);
+  }
+  const beamBaseOpacity = isPlayer ? 0.64 : 0.48;
+  const beamMat = new THREE.MeshBasicMaterial({
+    map: getSharedHeadlightBeamTexture(),
+    color: 0xffe4aa,
+    transparent: true,
+    opacity: beamBaseOpacity,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+    toneMapped: false
+  });
+  const headlightBeamMesh = new THREE.Mesh(beamGeo, beamMat);
+  headlightBeamMesh.position.y = 0.048;
+  headlightBeamMesh.frustumCulled = false;
+  nightBeamGroup.add(headlightBeamMesh);
+
+  const tailGlowW = Math.max(halfW * 3.5, 2.9);
+  const tailGlowL = 2.7;
+  const tailGlowGeo = new THREE.PlaneGeometry(tailGlowW, tailGlowL, 1, 1);
+  tailGlowGeo.rotateX(-Math.PI / 2);
+  tailGlowGeo.translate(0, 0, -(halfL * 0.65 + tailGlowL * 0.42));
+  const tailGlowMat = new THREE.MeshBasicMaterial({
+    map: getSharedTaillightPoolTexture(),
+    color: 0xff3b24,
+    transparent: true,
+    opacity: 0.28,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+    toneMapped: false
+  });
+  const tailGlowMesh = new THREE.Mesh(tailGlowGeo, tailGlowMat);
+  tailGlowMesh.position.y = 0.046;
+  tailGlowMesh.frustumCulled = false;
+  nightBeamGroup.add(tailGlowMesh);
+
+  let isNightMode = false;
+  let lastBeamFarDy = 0;
 
   // Roof/Hood Weapon Turret Mount & Recoil Pivot (proportional to each car's body dimensions)
   const weaponScale = meta.weaponScale ?? THREE.MathUtils.clamp((meta.targetLength / 3.2) * 0.65 + (halfW / 0.88) * 0.35, 0.68, 1.15);
@@ -1800,9 +2131,15 @@ export function createCarInstance({ carId = 'cartoon_sports', liveryColor = null
   const applyBodyState = () => {
     const targets = damageMaterials.length ? damageMaterials : paintMaterials;
     for (const dm of targets) {
+      const hasFlakeCoat = typeof dm.clearcoat === 'number' && Boolean(dm.userData?.flakeConfig);
       if (frozenState) {
         if (dm.color) dm.color.setHex(0x7dd3fc);
         if (dm.emissive) dm.emissive.setHex(0x0c4a6e);
+        if (hasFlakeCoat) {
+          const origCc = dm.userData.origClearcoat ?? 0.85;
+          dm.clearcoat = Math.max(0.02, Math.min(0.96, origCc + 0.12));
+          dm.clearcoatRoughness = 0.08;
+        }
       } else {
         if (dm.color) {
           _dmgOrigCol.setHex(dm.userData.origColorHex ?? 0xffffff);
@@ -1812,6 +2149,12 @@ export function createCarInstance({ carId = 'cartoon_sports', liveryColor = null
         if (typeof dm.roughness === 'number') {
           const origR = dm.userData.origRoughness ?? 0.35;
           dm.roughness = THREE.MathUtils.lerp(origR, 0.94, damageLevel);
+        }
+        if (hasFlakeCoat) {
+          const origCc = dm.userData.origClearcoat ?? 0.85;
+          const origCcr = dm.userData.origClearcoatRoughness ?? 0.10;
+          dm.clearcoat = Math.max(0.02, THREE.MathUtils.lerp(origCc, 0.04, damageLevel));
+          dm.clearcoatRoughness = THREE.MathUtils.lerp(origCcr, 0.72, damageLevel);
         }
         if (dm.emissive) {
           dm.emissive.setHex(!meta.isWoodCar && damageLevel >= 0.85 ? 0x1e0600 : 0x000000);
@@ -1875,9 +2218,11 @@ export function createCarInstance({ carId = 'cartoon_sports', liveryColor = null
   };
   const resolvedPrimaryColorHex = computePrimaryColorHex();
 
-  // Sample exact local car body points (roof, hood, windshield, trunk) ONCE per car model so raindrops land cleanly on car surfaces
-  let rainSurfacePoints = cachedCarRainPts.get(meta.id) || null;
-  if (!rainSurfacePoints && isPlayer) {
+  // Sample exact local car body points & normals (roof, hood, windshield, trunk) ONCE per car model so raindrops hug slanted glass/roof cleanly
+  let cachedRain = cachedCarRainPts.get(meta.id) || null;
+  let rainSurfacePoints = cachedRain?.points || null;
+  let rainSurfaceNormals = cachedRain?.normals || null;
+  if (!cachedRain && isPlayer) {
     carRoot.updateMatrixWorld(true);
     const excludedRainNodes = new Set([
       ...pipeFlames,
@@ -1895,19 +2240,22 @@ export function createCarInstance({ carId = 'cartoon_sports', liveryColor = null
     collectRainMeshes(rollPivot);
 
     const pts = [];
+    const nrms = [];
     const rCast = new THREE.Raycaster();
     rCast.firstHitOnly = true;
     const rOrig = new THREE.Vector3();
     const rDown = new THREE.Vector3(0, -1, 0);
     const rHits = [];
+    const nMat = new THREE.Matrix3();
+    const wNorm = new THREE.Vector3();
     const cols = 8;
-    const rows = 10;
-    const minY = halfH * 0.84;
+    const rows = 12;
+    const minY = halfH * 0.86;
     if (rainBodyMeshes.length > 0) {
       for (let rz = 0; rz < rows; rz++) {
         for (let rx = 0; rx < cols; rx++) {
-          const lx = (((rx + 0.18 + Math.random() * 0.64) / cols) - 0.5) * (halfW * 1.44);
-          const lz = (((rz + 0.18 + Math.random() * 0.64) / rows) - 0.5) * (halfL * 1.76);
+          const lx = (((rx + 0.16 + Math.random() * 0.68) / cols) - 0.5) * (halfW * 1.44);
+          const lz = (((rz + 0.16 + Math.random() * 0.68) / rows) - 0.5) * (halfL * 1.76);
           rOrig.set(lx, halfH * 2.2 + 0.8, lz);
           rCast.set(rOrig, rDown);
           rCast.near = 0;
@@ -1915,32 +2263,49 @@ export function createCarInstance({ carId = 'cartoon_sports', liveryColor = null
           rHits.length = 0;
           rCast.intersectObjects(rainBodyMeshes, false, rHits);
           if (rHits.length && rHits[0].point.y >= minY) {
-            pts.push(lx, rHits[0].point.y - halfH, lz);
+            const hit = rHits[0];
+            wNorm.set(0, 1, 0);
+            if (hit.face?.normal && hit.object?.matrixWorld) {
+              nMat.getNormalMatrix(hit.object.matrixWorld);
+              wNorm.copy(hit.face.normal).applyMatrix3(nMat).normalize();
+              if (wNorm.y < 0) wNorm.negate();
+            }
+            if (wNorm.y >= 0.25) {
+              pts.push(lx, hit.point.y - halfH, lz);
+              nrms.push(wNorm.x, wNorm.y, wNorm.z);
+            }
           }
         }
       }
     }
     const DROP_SLOTS = 72;
-    const packed = new Float32Array(DROP_SLOTS * 3);
+    const packedPts = new Float32Array(DROP_SLOTS * 3);
+    const packedNrms = new Float32Array(DROP_SLOTS * 3);
     if (pts.length >= 3) {
       const nHits = pts.length / 3;
       for (let i = 0; i < DROP_SLOTS; i++) {
-        const src = (i % nHits) * 3;
-        const jx = (i >= nHits) ? (Math.random() - 0.5) * 0.12 : 0;
-        const jz = (i >= nHits) ? (Math.random() - 0.5) * 0.12 : 0;
-        packed[i * 3] = pts[src] + jx;
-        packed[i * 3 + 1] = pts[src + 1];
-        packed[i * 3 + 2] = pts[src + 2] + jz;
+        const si = Math.floor((i * nHits) / DROP_SLOTS) * 3;
+        packedPts[i * 3] = pts[si];
+        packedPts[i * 3 + 1] = pts[si + 1];
+        packedPts[i * 3 + 2] = pts[si + 2];
+        packedNrms[i * 3] = nrms[si];
+        packedNrms[i * 3 + 1] = nrms[si + 1];
+        packedNrms[i * 3 + 2] = nrms[si + 2];
       }
     } else {
       for (let i = 0; i < DROP_SLOTS; i++) {
-        packed[i * 3] = (Math.random() - 0.5) * halfW * 1.1;
-        packed[i * 3 + 1] = halfH * 0.65;
-        packed[i * 3 + 2] = (Math.random() - 0.5) * halfL * 1.2;
+        packedPts[i * 3] = (Math.random() - 0.5) * halfW * 1.1;
+        packedPts[i * 3 + 1] = halfH * 0.65;
+        packedPts[i * 3 + 2] = (Math.random() - 0.5) * halfL * 1.2;
+        packedNrms[i * 3] = 0;
+        packedNrms[i * 3 + 1] = 1;
+        packedNrms[i * 3 + 2] = 0;
       }
     }
-    cachedCarRainPts.set(meta.id, packed);
-    rainSurfacePoints = packed;
+    cachedRain = { points: packedPts, normals: packedNrms };
+    cachedCarRainPts.set(meta.id, cachedRain);
+    rainSurfacePoints = packedPts;
+    rainSurfaceNormals = packedNrms;
   }
 
   return {
@@ -1950,7 +2315,9 @@ export function createCarInstance({ carId = 'cartoon_sports', liveryColor = null
     halfW,
     halfH,
     halfL,
+    wheelFootprint,
     rainSurfacePoints,
+    rainSurfaceNormals,
     weaponScale,
     isWoodCar: Boolean(meta.isWoodCar),
     noExhaustFlame: Boolean(meta.noExhaustFlame),
@@ -1969,7 +2336,10 @@ export function createCarInstance({ carId = 'cartoon_sports', liveryColor = null
     },
     setNightLights(enabled) {
       const on = Boolean(enabled);
+      isNightMode = on;
+      if (on) lastShadowX = NaN;
       nightLightsGroup.visible = on;
+      nightBeamGroup.visible = on;
       for (const rec of nightHeadlightMats) {
         if (on) {
           rec.mat.emissive.setHex(0xfff4d6);
@@ -2105,15 +2475,15 @@ export function createCarInstance({ carId = 'cartoon_sports', liveryColor = null
       flameTimer = Math.max(flameTimer, duration);
     },
     updateVisuals({
-      dt,
-      speed,
+      dt = 0.016,
+      speed = 0,
       steerAngle = 0,
-      pitch,
-      roll,
+      pitch = 0,
+      roll = 0,
       flipPitch = 0,
       flipRoll = 0,
       airHeight = 0,
-      braking,
+      braking = false,
       continuousFlame = 0,
       track = null
     }) {
@@ -2154,29 +2524,41 @@ export function createCarInstance({ carId = 'cartoon_sports', liveryColor = null
 
       const dmgSagRoll = bentFactor * 0.085;
       const dmgSagPitch = bentFactor * 0.042;
-      const dmgDropY = bentFactor * 0.075;
-      if (Math.abs(flipRoll) > 0.04 || Math.abs(flipPitch) > 0.04 || airHeight > 0.01) {
+      const dmgLift = Math.abs(Math.sin(dmgSagRoll)) * halfW * 0.90 + Math.abs(Math.sin(dmgSagPitch)) * halfL * 0.88;
+      if (Math.abs(flipRoll) >= 0.65 || Math.abs(flipPitch) >= 0.65) {
         rollPivot.rotation.x = pitch + dmgSagPitch + flipPitch;
         rollPivot.rotation.z = roll + dmgSagRoll + flipRoll;
         rollPivot.updateMatrix();
         const e = rollPivot.matrix.elements;
         const supportH = Math.abs(e[1]) * halfW + Math.abs(e[5]) * halfH + Math.abs(e[9]) * halfL;
-        rollPivot.position.y = airHeight + supportH;
+        rollPivot.position.y = airHeight + Math.max(groundRestH, supportH);
+      } else if (airHeight > 0.14 || Math.abs(flipRoll) > 0.08 || Math.abs(flipPitch) > 0.08) {
+        rollPivot.rotation.x = pitch + dmgSagPitch + flipPitch;
+        rollPivot.rotation.z = roll + dmgSagRoll + flipRoll;
+        const cosAtt = Math.max(0.5, Math.cos(rollPivot.rotation.x) * Math.cos(rollPivot.rotation.z));
+        const tiltMargin = 0.006 + Math.abs(Math.sin(rollPivot.rotation.z)) * halfW * 0.07 + Math.abs(Math.sin(rollPivot.rotation.x)) * halfL * 0.07;
+        rollPivot.position.y = airHeight + groundRestH * cosAtt + tiltMargin + dmgLift;
       } else {
-        // Subtle speed-scaled tarmac micro-suspension feel without camera jitter
-        const absSpd = Math.abs(speed);
-        const roadBuzz = absSpd > 8 ? Math.sin(wheelSpinAccum * 3.1) * Math.min(0.009, absSpd * 0.00018) : 0;
-        rollPivot.rotation.x = THREE.MathUtils.lerp(rollPivot.rotation.x, pitch + dmgSagPitch + roadBuzz, 1 - Math.exp(-11 * dt));
-        rollPivot.rotation.z = THREE.MathUtils.lerp(rollPivot.rotation.z, roll + dmgSagRoll, 1 - Math.exp(-10 * dt));
-        const tiltLift =
-          Math.abs(Math.sin(rollPivot.rotation.z)) * halfW * 0.18 +
-          Math.abs(Math.sin(rollPivot.rotation.x)) * halfL * 0.12 +
-          0.025;
-        rollPivot.position.y = THREE.MathUtils.lerp(rollPivot.position.y, halfH + tiltLift - dmgDropY + roadBuzz * 0.55, 1 - Math.exp(-16 * dt));
+        // Keep chassis planted cleanly with weighted suspension cushioning (zero micro-hop or twitch)
+        const attFollow = dt >= 0.25 ? 1 : 1 - Math.exp(-32 * dt);
+        const rollFollow = dt >= 0.25 ? 1 : 1 - Math.exp(-22 * dt);
+        const heaveFollow = dt >= 0.25 ? 1 : 1 - Math.exp(-38 * dt);
+        rollPivot.rotation.x = THREE.MathUtils.lerp(rollPivot.rotation.x, pitch + dmgSagPitch + flipPitch, attFollow);
+        rollPivot.rotation.z = THREE.MathUtils.lerp(rollPivot.rotation.z, roll + dmgSagRoll + flipRoll, rollFollow);
+        const cosAtt = Math.max(0.5, Math.cos(rollPivot.rotation.x) * Math.cos(rollPivot.rotation.z));
+        const tiltMargin = 0.006 + Math.abs(Math.sin(rollPivot.rotation.z)) * halfW * 0.07 + Math.abs(Math.sin(rollPivot.rotation.x)) * halfL * 0.07;
+        rollPivot.position.y = THREE.MathUtils.lerp(rollPivot.position.y, airHeight + groundRestH * cosAtt + tiltMargin + dmgLift, heaveFollow);
       }
 
-      // Ground-conforming 5-point shadow drape: 5 BVH raycasts on player (vs 10), single center sample + tilt on AI (zero closure GC!)
-      shadowMat.opacity = THREE.MathUtils.clamp(1.0 - airHeight * 0.25, 0.16, 1.0);
+      // Ground-conforming 5-point shadow drape + road-hugging headlight/taillight pools (zero GC!)
+      const maxShadowOp = isNightMode ? 0.80 : 0.86;
+      shadowMat.opacity = THREE.MathUtils.clamp((1.0 - airHeight * 0.25) * maxShadowOp, 0.12, maxShadowOp);
+      if (isNightMode) {
+        const airFade = THREE.MathUtils.clamp(1.0 - airHeight * 0.28, 0.18, 1.0);
+        beamMat.opacity = beamBaseOpacity * airFade;
+        tailGlowMat.opacity = (braking ? 0.48 : 0.28) * airFade;
+        tailGlowMesh.rotation.set(pitch * 0.85, 0, roll * 0.85, 'YXZ');
+      }
       if (track?.sampleGround) {
         const cx = carRoot.position.x;
         const cy = carRoot.position.y;
@@ -2272,7 +2654,32 @@ export function createCarInstance({ carId = 'cartoon_sports', liveryColor = null
               shadowPosAttr.setY(i, THREE.MathUtils.clamp(dy, -2.4, 0.65) + 0.056);
             }
           }
-          shadowPosAttr.needsUpdate = true;
+            shadowPosAttr.needsUpdate = true;
+          if (isNightMode) {
+            const beamStartZ = halfL * 0.92;
+            const farZ = beamStartZ + beamL * 0.78;
+            let farDy = centerDy - farZ * sinPitch;
+            if (isPlayer) {
+              const fg = track.sampleGround(cx + farZ * sinY, safeRayStart + 1.8, cz + farZ * cosY);
+              if (fg) {
+                const hitFarDy = fg.y - cy;
+                if (Math.abs(hitFarDy - farDy) < 2.2) farDy = hitFarDy;
+              }
+            }
+            lastBeamFarDy = farDy;
+            headlightBeamMesh.position.y = 0;
+            headlightBeamMesh.rotation.set(0, 0, 0);
+            const frontBumperDy = 0.5 * (shadowSampleDy[0] + shadowSampleDy[1]);
+            for (let i = 0; i < beamVertCount; i++) {
+              const bx = beamBaseX[i];
+              const bz = beamBaseZ[i];
+              const t = THREE.MathUtils.clamp((bz - beamStartZ) / beamL, 0, 1);
+              const baseDy = THREE.MathUtils.lerp(frontBumperDy, farDy, t / 0.78);
+              const dy = baseDy + bx * sinRoll * (1 - t * 0.45);
+              beamPosAttr.setY(i, THREE.MathUtils.clamp(dy, -3.2, 2.2) + 0.048);
+            }
+            beamPosAttr.needsUpdate = true;
+          }
         }
       } else {
         if (shadowPlane.position.y === 0) {
@@ -2281,6 +2688,14 @@ export function createCarInstance({ carId = 'cartoon_sports', liveryColor = null
         }
         shadowPlane.position.y = 0.05;
         shadowPlane.rotation.set(pitch, 0, roll, 'YXZ');
+        if (isNightMode) {
+          if (headlightBeamMesh.position.y === 0) {
+            for (let i = 0; i < beamVertCount; i++) beamPosAttr.setY(i, 0);
+            beamPosAttr.needsUpdate = true;
+          }
+          headlightBeamMesh.position.y = 0.048;
+          headlightBeamMesh.rotation.set(pitch * 0.85, 0, roll * 0.85, 'YXZ');
+        }
       }
 
       const isBraking = Boolean(braking);

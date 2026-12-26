@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
+import { fetchGlbArrayBuffer } from './AssetCache.js';
 import { getCharacterSpec, resolveVisibleCharacterId } from '../data/characterCatalog.js';
 import {
   buildSyntheticHinataKimonoRig,
@@ -490,7 +491,15 @@ function optimizeCharacterGlbBuffer(arrayBuffer, stripUnusedPbr = false) {
   const jsonBytes = new Uint8Array(arrayBuffer, 20, origJsonLen);
   const rawJson = new TextDecoder('utf-8').decode(jsonBytes);
   const needsSpecGloss = rawJson.includes('KHR_materials_pbrSpecularGlossiness');
-  if (!needsSpecGloss && !stripUnusedPbr) return arrayBuffer;
+  const needsStrip =
+    stripUnusedPbr &&
+    (rawJson.includes('"TANGENT"') ||
+      rawJson.includes('"TEXCOORD_1"') ||
+      rawJson.includes('"TEXCOORD_2"') ||
+      rawJson.includes('metallicRoughnessTexture') ||
+      rawJson.includes('occlusionTexture') ||
+      rawJson.includes('KHR_materials_clearcoat'));
+  if (!needsSpecGloss && !needsStrip) return arrayBuffer;
 
   const gltf = JSON.parse(rawJson);
   if (Array.isArray(gltf.materials)) {
@@ -567,9 +576,7 @@ export async function preloadRacerGirl(characterId = 'racer_girl') {
 
   const promise = (async () => {
     const loader = getSharedGirlLoader();
-    const resp = await fetch(spec.file);
-    if (!resp.ok) throw new Error(`HTTP ${resp.status} loading ${spec.file}`);
-    const rawBuf = await resp.arrayBuffer();
+    const rawBuf = await fetchGlbArrayBuffer(spec.file);
     const glbBuf = optimizeCharacterGlbBuffer(rawBuf, Boolean(spec.tintWithLivery) || id === 'asuka');
     const gltf = await new Promise((resolve, reject) => {
       loader.parse(glbBuf, '', resolve, reject);
@@ -652,7 +659,7 @@ export async function preloadRacerGirl(characterId = 'racer_girl') {
             id === 'hinata_kimono' ||
             id === 'hooters_ingrid' ||
             id === 'asuka';
-          const texLimit = isSyntheticHigh ? 1536 : 1024;
+          const texLimit = isSyntheticHigh ? 1280 : 1024;
           if (m.map) {
             m.map = shrinkTex(m.map, texLimit);
             m.map.colorSpace = THREE.SRGBColorSpace;
@@ -1619,8 +1626,8 @@ export function createRacerGirlInstance({ carModel, characterId = 'racer_girl', 
     const hasSculptSeatBias = activeSpec.poseType === 'procedural_natural';
     const isNaturalSeat = hasSculptSeatBias || activeSpec.poseType === 'procedural_natural_sym';
     const isRelaxedSeat = activeSpec.poseType === 'procedural_relaxed';
-    const thighPitch = hasSculptSeatBias ? -1.18 : (isNaturalSeat || isRelaxedSeat) ? -1.46 : -1.86;
-    const calfPitch = hasSculptSeatBias ? 0.82 : (isNaturalSeat || isRelaxedSeat) ? 0.88 : 0.58;
+    const thighPitch = hasSculptSeatBias ? -1.76 : isNaturalSeat ? -1.66 : isRelaxedSeat ? -1.46 : -1.86;
+    const calfPitch = hasSculptSeatBias ? 0.08 : isNaturalSeat ? 0.24 : isRelaxedSeat ? 0.88 : 0.58;
     const upperArmPitch = hasSculptSeatBias ? -0.26 : (isNaturalSeat || isRelaxedSeat) ? -0.70 : -0.86;
     const upperArmYaw = activeSpec.poseType === 'procedural_tpose' ? 0.16 : -0.05;
     const forearmPitch = hasSculptSeatBias ? -0.68 : (isNaturalSeat || isRelaxedSeat) ? -0.76 : -0.78;
@@ -1630,8 +1637,8 @@ export function createRacerGirlInstance({ carModel, characterId = 'racer_girl', 
 
     // Fold thighs forward-up and extend calves forward into footwell (never hanging down under car underbody!)
     const legF = Math.min(1, f * 1.55);
-    const lThighTarget = (hasSculptSeatBias ? -0.32 : 0) + thighPitch;
-    const rThighTarget = (hasSculptSeatBias ? 0.16 : 0) + thighPitch;
+    const lThighTarget = (hasSculptSeatBias ? -0.14 : 0) + thighPitch;
+    const rThighTarget = thighPitch;
     bendBoneInCharSpace(girlRoot, bones.lThigh, _charRight, lThighTarget * legF, true);
     if (isNaturalSeat) bendBoneInCharSpace(girlRoot, bones.lThigh, _charFwd, 0.092 * legF, false);
     bendBoneInCharSpace(girlRoot, bones.rThigh, _charRight, rThighTarget * legF, isNaturalSeat);
@@ -1757,6 +1764,11 @@ export function createRacerGirlInstance({ carModel, characterId = 'racer_girl', 
 
     enterCarFromFoot() {
       if (!ejectState || ejectState.phase !== 'onfoot' || !ejectState.nearCarDoor) return false;
+      standParent.updateWorldMatrix(true, false);
+      const rx = Math.cos(standParent.rotation.y);
+      const rz = -Math.sin(standParent.rotation.y);
+      const sideDot = (ejectState.pos.x - standParent.position.x) * rx + (ejectState.pos.z - standParent.position.z) * rz;
+      ejectState.entrySide = Math.abs(sideDot) > 0.25 ? (sideDot >= 0 ? 1 : -1) : doorSide;
       ejectState.phase = 'waitupright';
       ejectState.phaseAge = 0;
       ejectState.nearCarDoor = false;
@@ -2044,7 +2056,7 @@ export function createRacerGirlInstance({ carModel, characterId = 'racer_girl', 
 
     setState({ dt, mode = 'outside', walkProgress = 0, steerAngle = 0, accelLong = 0, lateralG = 0, curbRumble = 0, bumpShock = 0, flipRoll = 0, flipPitch = 0, airHeight = 0, footInput = null, camYaw = 0, collideCars = null }) {
       idleBreathAge += dt;
-      smoothSteer = THREE.MathUtils.lerp(smoothSteer, steerAngle || 0, 1 - Math.exp(-10 * dt));
+      smoothSteer = THREE.MathUtils.lerp(smoothSteer, steerAngle || 0, 1 - Math.exp(-6.5 * dt));
       stepHumanPhysics(dt, { accelLong, lateralG, curbRumble, bumpShock });
       const carUpright = Math.abs(flipRoll) < 0.28 && Math.abs(flipPitch) < 0.28 && airHeight < 0.22;
 
@@ -2501,8 +2513,9 @@ export function createRacerGirlInstance({ carModel, characterId = 'racer_girl', 
           prevWasInAir = inAirHop;
 
           const distDoor = Math.hypot(ej.pos.x - _tmpDoorPos.x, ej.pos.z - _tmpDoorPos.z);
-          ej.nearCarDoor = (distDoor < 2.6 || carDist < 2.95) && carUpright && !ej.wallJump;
-          carModel.setDoorOpen?.(ej.nearCarDoor ? 0.38 : 0);
+          const yDelta = Math.abs(ej.pos.y - standParent.position.y);
+          ej.nearCarDoor = (distDoor < 3.0 || carDist < 3.55) && yDelta < 3.2 && !ej.wallJump;
+          carModel.setDoorOpen?.(ej.nearCarDoor && carUpright ? 0.38 : 0);
           return;
         }
 
@@ -2552,26 +2565,27 @@ export function createRacerGirlInstance({ carModel, characterId = 'racer_girl', 
         }
 
         if (ej.phase === 'waitupright') {
-          // Stand calmly beside car until car flips upright onto all 4 wheels, then open door and climb in
+          // Stand calmly beside entry door side and climb cleanly inside (never stall when car was wedged/tilted)
+          const sideSign = ej.entrySide ?? doorSide;
           stepAnimClipOrProcedural(dt, 'idle', ej.age);
           setParentTo('world');
           applyScale(standScale);
           standParent.updateWorldMatrix(true, false);
-          _tmpDoorPos.set(doorSide * 1.12, 0, seatZ).applyMatrix4(standParent.matrixWorld);
+          _tmpDoorPos.set(sideSign * 1.12, 0, seatZ).applyMatrix4(standParent.matrixWorld);
           ej.pos.set(_tmpDoorPos.x, groundY + standGroundY, _tmpDoorPos.z);
-          ej.yaw = standParent.rotation.y + (-doorSide * Math.PI * 0.5);
+          ej.yaw = standParent.rotation.y + (-sideSign * Math.PI * 0.5);
           anchor.position.copy(ej.pos);
           anchor.rotation.set(0, ej.yaw, 0);
           if (softBank) {
             softBank.step(dt, { isGrounded: true });
             applySoftBodyOverlay();
           }
-          if (carUpright) {
-            const openFrac = THREE.MathUtils.clamp(ej.phaseAge / 0.42, 0, 1);
+          if (carUpright || isPlayer) {
+            const openFrac = THREE.MathUtils.clamp(ej.phaseAge / 0.38, 0, 1);
             // Smooth hand reach forward to pull car door open
             const reachGrab = Math.sin(openFrac * Math.PI);
-            carModel.setDoorOpen?.(THREE.MathUtils.clamp((openFrac - 0.15) / 0.70, 0, 1));
-            applyDoorReachPose(reachGrab, openFrac, false);
+            carModel.setDoorOpen?.(sideSign === doorSide ? THREE.MathUtils.clamp((openFrac - 0.15) / 0.70, 0, 1) : 0.85);
+            if (sideSign === doorSide) applyDoorReachPose(reachGrab, openFrac, false);
             if (openFrac >= 0.92) {
               ej.phase = 'climb';
               ej.phaseAge = 0;
@@ -2584,6 +2598,7 @@ export function createRacerGirlInstance({ carModel, characterId = 'racer_girl', 
         }
 
         // Phase 'climb': step calmly into upright car & pull gate shut with outer hand
+        const sideSign = ej.entrySide ?? doorSide;
         stepAnimClipOrProcedural(dt, 'seated', ej.age);
         setParentTo('seat');
         const cT = THREE.MathUtils.clamp(ej.phaseAge / 0.62, 0, 1);
@@ -2593,14 +2608,14 @@ export function createRacerGirlInstance({ carModel, characterId = 'racer_girl', 
         carModel.setDoorOpen?.(doorClose);
         anchor.visible = !hideInCockpit || cT < 0.85;
         anchor.position.set(
-          THREE.MathUtils.lerp(doorSide * 0.92, seatX, st),
+          THREE.MathUtils.lerp(sideSign * 0.92, seatX, st),
           THREE.MathUtils.lerp(-halfH + 0.05, seatY, st),
           seatZ
         );
-        anchor.rotation.set(0, THREE.MathUtils.lerp(-doorSide * Math.PI * 0.42, 0, st), 0);
+        anchor.rotation.set(0, THREE.MathUtils.lerp(-sideSign * Math.PI * 0.42, 0, st), 0);
         applyScale(THREE.MathUtils.lerp(standScale, seatScale, st));
         applySeatedLimbs(st, smoothSteer * 0.55);
-        if (cT > 0.58 && cT < 0.98) {
+        if (sideSign === doorSide && cT > 0.58 && cT < 0.98) {
           const closeReach = Math.sin(((cT - 0.58) / 0.40) * Math.PI);
           applyDoorReachPose(closeReach * 0.65, 1 - doorClose, true);
         }

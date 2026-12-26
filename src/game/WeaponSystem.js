@@ -4,6 +4,7 @@ import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.j
 import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { decimateGeometry, mergeIndexedGeometries } from './GeometryOptimizer.js';
 import { WORLD_KIND } from './TrackLoader.js';
+import { parseGlbFromCache } from './AssetCache.js';
 
 export const WEAPON_DEFS = [
   {
@@ -1306,10 +1307,7 @@ export class WeaponSystem {
     }
     const loader = this._sharedLoader;
 
-    const loadGltf = (url) =>
-      new Promise((resolve, reject) => {
-        loader.load(url, resolve, undefined, reject);
-      });
+    const loadGltf = (url) => parseGlbFromCache(loader, url);
 
     this._preloadPromise = (async () => {
       const boxTask = (async () => {
@@ -3172,7 +3170,7 @@ export class WeaponSystem {
         const wHit = track.probeWorld(this._tmpPrevPos, this._tmpDir, stepDist + 0.35);
         if (wHit) {
           this._spawnWorldImpact(wHit.point, wHit.face?.normal, wHit.kind, p.def, this._tmpDir);
-          if (p.def.id !== 'snowball') {
+          if (!p.isRemoteProj && p.def.id !== 'snowball') {
             for (let lIdx = 0; lIdx < activeLocals.length; lIdx++) {
               const lr = activeLocals[lIdx];
               if (lr.finished || (lr.id === p.ownerId && p.traveled < 8.5)) continue;
@@ -3181,6 +3179,9 @@ export class WeaponSystem {
                 lp.applyWeaponHit(lp.position.x - wHit.point.x, lp.position.z - wHit.point.z, p.def.id);
                 if (lr.car?.setWrecked) {
                   lr.car.setWrecked(true, this.particles, lp.velocity, lp.position.y);
+                }
+                if (onWeaponImpact && lr.id !== p.ownerId) {
+                  onWeaponImpact({ shooterId: p.ownerId, targetId: lr.id, weaponId: p.def.id, isLocalVictim: true });
                 }
               }
             }

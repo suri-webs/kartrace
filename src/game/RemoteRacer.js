@@ -76,10 +76,12 @@ export class RemoteRacer {
       name: this.name,
       slotIndex: Number(gridSlot) || 0,
       health: 1,
-      heightOffset: 1.84
+      carModel: this.car,
+      carId: this.carId
     });
     this.car.root.add(this._tag.sprite);
     this.isMicOn = false;
+    this._nightLights = false;
     this.isSpeaking = false;
 
     this.position = new THREE.Vector3();
@@ -261,6 +263,8 @@ export class RemoteRacer {
       });
       this.scene.add(this.car.root);
       this.car.root.add(this._tag.sprite);
+      this._tag.setCarModel?.(this.car, this.carId);
+      if (this._nightLights) this.car.setNightLights?.(true);
       this.characterId = targetCharId;
       this.girl = createRacerGirlInstance({
         carModel: this.car,
@@ -486,9 +490,9 @@ export class RemoteRacer {
 
     if (this.hasSnapshot && raceStarted) {
       // Continuous velocity dead-reckoning + smooth error pull avoids rubberband snaps on jittery ping
-      const activeAge = Math.min(0.28, this.lastSnapshotAge);
-      const velFade = this.lastSnapshotAge > 0.25 ? Math.exp(-(this.lastSnapshotAge - 0.25) * 4.5) : 1.0;
-      const lead = Math.min(0.11, activeAge * 0.72 + Math.min(0.035, this._snapInterval * 0.45));
+      const activeAge = Math.min(0.24, this.lastSnapshotAge);
+      const velFade = this.lastSnapshotAge > 0.24 ? Math.exp(-(this.lastSnapshotAge - 0.24) * 4.5) : 1.0;
+      const lead = Math.min(0.22, activeAge * velFade + Math.min(0.032, this._snapInterval * 0.40));
 
       this.position.x += this.serverVel.x * velFade * dt;
       this.position.y += this.serverVel.y * velFade * dt;
@@ -505,7 +509,7 @@ export class RemoteRacer {
         this.position.copy(this._predPos);
         this.yaw = this.targetYaw;
       } else {
-        const posBlend = 1 - Math.exp(-9.5 * dt);
+        const posBlend = 1 - Math.exp(-8.5 * dt);
         const rotBlend = 1 - Math.exp(-12.5 * dt);
         this.position.lerp(this._predPos, posBlend);
         this.yaw = lerpAngle(this.yaw, this.targetYaw, rotBlend);
@@ -652,6 +656,11 @@ export class RemoteRacer {
       flipPitch: this.flipPitch + this._localPitch,
       airHeight: Math.max(this.airHeight, this._localAirY)
     });
+  }
+
+  setNightLights(enabled) {
+    this._nightLights = Boolean(enabled);
+    this.car?.setNightLights?.(this._nightLights);
   }
 
   destroyInstance() {

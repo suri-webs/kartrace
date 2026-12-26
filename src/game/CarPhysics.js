@@ -32,6 +32,9 @@ export class CarPhysics {
     this.shiftCooldown = 0;
     this.shiftCutTimer = 0;
     this.steerAngle = 0;
+    this._smoothSteerInput = 0;
+    this._dynPitch = 0;
+    this._dynRoll = 0;
     this.surface = SURFACE.ROAD;
     this.pitch = 0;
     this.roll = 0;
@@ -70,6 +73,7 @@ export class CarPhysics {
     this._probeOrigin = new THREE.Vector3();
     this._probeDir = new THREE.Vector3();
     this._wheelY = [0, 0, 0, 0];
+    this._supportWheelY = [0, 0, 0, 0];
     this._telem = {
       speedKmh: 0,
       signedSpeedMs: 0,
@@ -101,9 +105,18 @@ export class CarPhysics {
     this.carProfile = carProfile || {};
   }
 
-  setCarDimensions(halfW = 0.90, halfL = 1.56) {
+  setCarDimensions(halfW = 0.90, halfL = 1.56, wheelFootprint = null) {
     this.halfW = Math.max(0.65, Number(halfW) || 0.90);
     this.halfL = Math.max(1.10, Number(halfL) || 1.56);
+    if (wheelFootprint && Number.isFinite(wheelFootprint.wOffFront) && Number.isFinite(wheelFootprint.wOffRear)) {
+      this.wheelFootprint = {
+        wOffX: THREE.MathUtils.clamp(Number(wheelFootprint.wOffX) || this.halfW * 0.80, 0.45, this.halfW * 0.96),
+        wOffFront: THREE.MathUtils.clamp(Number(wheelFootprint.wOffFront), 0.45, this.halfL * 0.92),
+        wOffRear: -THREE.MathUtils.clamp(Math.abs(Number(wheelFootprint.wOffRear)), 0.45, this.halfL * 0.92)
+      };
+    } else {
+      this.wheelFootprint = null;
+    }
   }
 
   resetToPose(pos, yaw) {
@@ -125,6 +138,9 @@ export class CarPhysics {
     this.shiftCooldown = 0;
     this.shiftCutTimer = 0;
     this.steerAngle = 0;
+    this._smoothSteerInput = 0;
+    this._dynPitch = 0;
+    this._dynRoll = 0;
     this.airHeight = 0;
     this.airVelY = 0;
     this.flipRoll = 0;
@@ -139,12 +155,303 @@ export class CarPhysics {
     this.flipPitchVel = 0;
     this.upsideDownTimer = 0;
     this.prevGroundY = this.position.y;
+    this.prevFrontY = null;
+    this._peakClimbVel = 0;
+    this._peakClimbPitch = 0;
+    this._climbHoldTimer = 0;
     this.groundVertVel = 0;
     this.landingPitchKick = 0;
     this.throttleLevel = 0;
     this.damage = 0;
     this.damageCooldown = 0;
     this.damageRecoveryDelay = 0;
+    this._alignToGroundImmediate();
+  }
+
+  _getWheelFootprint() {
+    if (this.wheelFootprint) return this.wheelFootprint;
+    const wOffX = Math.max(0.58, this.halfW * 0.80);
+    const wOffFront = Math.max(0.68, this.halfL * 0.54);
+    const wOffRear = -Math.max(0.76, this.halfL * 0.60);
+    return { wOffX, wOffFront, wOffRear };
+  }
+
+  _computeSupportY(wheelY, hitMask, wOffX, wOffFront, wOffRear, pitchA, rollA, centerG, centerOnRoad, baseAvgY, pitchB = pitchA, rollB = rollA) {
+    let supportY = baseAvgY;
+    const sinPA = Math.sin(pitchA);
+    const sinRA = Math.sin(rollA);
+    const sinPB = Math.sin(pitchB);
+    const sinRB = Math.sin(rollB);
+    for (let i = 0; i < 4; i++) {
+      if (!hitMask[i]) continue;
+      const wxLocal = i % 2 === 0 ? wOffX : -wOffX;
+      const wzLocal = i < 2 ? wOffFront : wOffRear;
+      const reqA = wheelY[i] - (wxLocal * sinRA - wzLocal * sinPA);
+      if (reqA > supportY) supportY = reqA;
+      if (pitchB !== pitchA || rollB !== rollA) {
+        const reqB = wheelY[i] - (wxLocal * sinRB - wzLocal * sinPB);
+        if (reqB > supportY) supportY = reqB;
+      }
+    }
+    if (centerOnRoad && centerG && centerG.y - 0.015 > supportY) {
+      supportY = centerG.y - 0.015;
+    }
+    return supportY;
+  }
+
+  _resolveTireSupportY(wxOff, wzOff, rayY, baseY, baseSurface, fx, fz, rx, rz) {
+    if (this.isAI || (baseSurface !== SURFACE.ROAD && baseSurface !== SURFACE.CURB)) {
+      return baseY;
+    }
+    let bestY = baseY;
+    for (let k = 0; k < 2; k++) {
+      const dz = k === 0 ? -0.16 : 0.08;
+      const gt = this.track.sampleGround(
+        this.position.x + rx * wxOff + fx * (wzOff + dz),
+        rayY,
+        this.position.z + rz * wxOff + fz * (wzOff + dz)
+      );
+      if (gt && (gt.surface === SURFACE.ROAD || gt.surface === SURFACE.CURB) && gt.y > bestY && gt.y - baseY < 0.65) {
+        bestY = gt.y;
+      }
+    }
+    const outerX = wxOff + Math.sign(wxOff || 1) * 0.12;
+    const gtOuter = this.track.sampleGround(
+      this.position.x + rx * outerX + fx * (wzOff - 0.14),
+      rayY,
+      this.position.z + rz * outerX + fz * (wzOff - 0.14)
+    );
+    if (
+      gtOuter &&
+      (gtOuter.surface === SURFACE.ROAD || gtOuter.surface === SURFACE.CURB) &&
+      gtOuter.normal.y > 0.80 &&
+      gtOuter.y > bestY &&
+      gtOuter.y - baseY < 0.42
+    ) {
+      bestY = gtOuter.y;
+    }
+    return bestY;
+  }
+
+  _sampleWheelHeights(wOffX, wOffFront, wOffRear, rayY, roadRefY) {
+    const fx = Math.sin(this.yaw);
+    const fz = Math.cos(this.yaw);
+    const rx = Math.cos(this.yaw);
+    const rz = -Math.sin(this.yaw);
+    const flipSmall = Math.abs(this.flipRoll || 0) < 0.55 && Math.abs(this.flipPitch || 0) < 0.55;
+    const pAtt = flipSmall ? (this.pitch || 0) : 0;
+    const rAtt = flipSmall ? (this.roll || 0) : 0;
+    const cosP = Math.cos(pAtt);
+    const sinP = Math.sin(pAtt);
+    const cosR = Math.cos(rAtt);
+    const sinR = Math.sin(rAtt);
+    const offsetsX = [wOffX, -wOffX, wOffX, -wOffX];
+    const offsetsZ = [wOffFront, wOffFront, wOffRear, wOffRear];
+    let avgY = 0;
+    let hits = 0;
+    let roadHits = 0;
+    let roadSumY = 0;
+    let curbHits = 0;
+    let offHits = 0;
+    for (let i = 0; i < 4; i++) {
+      const wxOff = offsetsX[i] * cosR + 0.48 * sinR;
+      const wzOff = offsetsZ[i] * cosP - 0.48 * sinP;
+      const g = this.track.sampleGround(
+        this.position.x + rx * wxOff + fx * wzOff,
+        rayY,
+        this.position.z + rz * wxOff + fz * wzOff
+      );
+      if (g && g.y >= roadRefY - 5.2) {
+        this._wheelY[i] = g.y;
+        this._supportWheelY[i] = this._resolveTireSupportY(wxOff, wzOff, rayY, g.y, g.surface, fx, fz, rx, rz);
+        this._groundHitsMask[i] = true;
+        this._groundSurfaceMask[i] = g.surface;
+        avgY += g.y;
+        hits++;
+        if (g.surface === SURFACE.ROAD) {
+          roadHits++;
+          roadSumY += g.y;
+        } else if (g.surface === SURFACE.CURB) {
+          curbHits++;
+          roadSumY += g.y;
+        } else {
+          offHits++;
+        }
+      } else {
+        this._wheelY[i] = this.position.y;
+        this._supportWheelY[i] = this.position.y;
+        this._groundHitsMask[i] = false;
+      }
+    }
+    const validSurfaceHits = roadHits + curbHits;
+    const refAvgY = validSurfaceHits > 0 ? roadSumY / validSurfaceHits : (hits > 0 ? avgY / hits : roadRefY);
+    return { hits, avgY: refAvgY, rawSumY: avgY, validSurfaceHits, curbHits, offHits };
+  }
+
+  _sanitizeCornerWheelSpikes(wheelY, supportWheelY, hits, validSurfaceHits, roadAvgY) {
+    if (this.airHeight > 0.06 || hits < 4) return false;
+    let clamped = false;
+    for (let i = 0; i < 4; i++) {
+      const y = wheelY[i];
+      if (validSurfaceHits >= 2 && this._groundSurfaceMask[i] === SURFACE.OFFTRACK && y > roadAvgY + 0.45) {
+        const cap = roadAvgY + 0.20;
+        wheelY[i] = cap;
+        supportWheelY[i] = Math.min(supportWheelY[i], cap);
+        clamped = true;
+        continue;
+      }
+      const adjMax = Math.max(wheelY[i ^ 1], wheelY[i ^ 2]);
+      if (y - adjMax > 0.78) {
+        let oMin = Infinity;
+        let oMax = -Infinity;
+        for (let j = 0; j < 4; j++) {
+          if (j === i) continue;
+          if (wheelY[j] < oMin) oMin = wheelY[j];
+          if (wheelY[j] > oMax) oMax = wheelY[j];
+        }
+        if (oMax - oMin < 0.42) {
+          const cap = adjMax + 0.32;
+          wheelY[i] = cap;
+          supportWheelY[i] = Math.min(supportWheelY[i], cap);
+          clamped = true;
+        }
+      }
+    }
+    return clamped;
+  }
+
+  _syncPostMoveGround(dt, preX, preZ, preYaw) {
+    if (!this.track?.sampleGround || !this.trackProgress) return null;
+    const moveSq = (this.position.x - preX) ** 2 + (this.position.z - preZ) ** 2 + Math.abs(this.yaw - preYaw) * 0.05;
+    if (moveSq < 0.0001) return null;
+
+    const { wOffX, wOffFront, wOffRear } = this._getWheelFootprint();
+    const proj = this.trackProgress.project(this.position, this.hintIndex);
+    this.hintIndex = proj.index;
+    const roadRefY = proj.roadRefY;
+    const rayY = this.position.y + this.airHeight + 1.15;
+    const res = this._sampleWheelHeights(wOffX, wOffFront, wOffRear, rayY, roadRefY);
+    if (res.hits === 0) return null;
+
+    let avgY = res.avgY;
+    const wheelY = this._wheelY;
+    if (this._sanitizeCornerWheelSpikes(wheelY, this._supportWheelY, res.hits, res.validSurfaceHits, avgY)) {
+      let sSum = 0;
+      let rSum = 0;
+      let rCnt = 0;
+      for (let i = 0; i < 4; i++) {
+        if (!this._groundHitsMask[i]) continue;
+        sSum += wheelY[i];
+        const s = this._groundSurfaceMask[i];
+        if (s === SURFACE.ROAD || s === SURFACE.CURB) {
+          rSum += wheelY[i];
+          rCnt++;
+        }
+      }
+      avgY = rCnt > 0 ? rSum / rCnt : sSum / res.hits;
+    }
+    if (res.validSurfaceHits === 0 && proj.distanceFromCenter < 24 && avgY < roadRefY - 4.8) {
+      avgY = roadRefY;
+    }
+
+    const fY = (wheelY[0] + wheelY[1]) * 0.5;
+    const rY = (wheelY[2] + wheelY[3]) * 0.5;
+    const lY = (wheelY[0] + wheelY[2]) * 0.5;
+    const rtY = (wheelY[1] + wheelY[3]) * 0.5;
+    const wheelSpanX = wOffX * 2;
+    const wheelSpanZ = wOffFront - wOffRear;
+
+    if (this.airHeight <= 0.28) {
+      // Hold launch/bridge attitude when one axle overhangs a sheer cliff/bridge drop (>1.6m vertical drop)
+      if (Math.abs(rY - fY) <= 1.6) {
+        const targetSlopePitch = THREE.MathUtils.clamp(Math.atan2(rY - fY, wheelSpanZ), -0.48, 0.48);
+        this.slopePitch = THREE.MathUtils.lerp(this.slopePitch || 0, targetSlopePitch, 1 - Math.exp(-24 * dt));
+      }
+      if (Math.abs(lY - rtY) <= 1.2) {
+        const targetSlopeRoll = THREE.MathUtils.clamp(Math.atan2(lY - rtY, wheelSpanX), -0.40, 0.40);
+        this.slopeRoll = THREE.MathUtils.lerp(this.slopeRoll || 0, targetSlopeRoll, 1 - Math.exp(-24 * dt));
+      }
+    }
+
+    const unevenSpread = Math.max(Math.abs(fY - rY), Math.abs(lY - rtY));
+    const centerG = (res.validSurfaceHits < 4 || unevenSpread > 0.12)
+      ? this.track.sampleGround(this.position.x, rayY, this.position.z)
+      : null;
+    const centerOnRoad = Boolean(
+      centerG &&
+      centerG.y >= roadRefY - 5.2 &&
+      (centerG.surface === SURFACE.ROAD || centerG.surface === SURFACE.CURB)
+    );
+
+    const flipSmall = Math.abs(this.flipRoll) < 0.65 && Math.abs(this.flipPitch) < 0.65;
+    const estRollBias = THREE.MathUtils.clamp((this.roll || 0) - (this.slopeRoll || 0), -0.075, 0.075);
+    const estPitchBias = THREE.MathUtils.clamp((this.pitch || 0) - (this.slopePitch || 0), -0.065, 0.085);
+    const postSupWheels = this.isAI ? wheelY : this._supportWheelY;
+    const supportY = flipSmall
+      ? this._computeSupportY(
+          postSupWheels, this._groundHitsMask, wOffX, wOffFront, wOffRear,
+          this.slopePitch + this.flipPitch, this.slopeRoll + this.flipRoll, centerG, centerOnRoad, avgY,
+          this.slopePitch + estPitchBias + this.flipPitch, this.slopeRoll + estRollBias + this.flipRoll
+        )
+      : avgY;
+    this._stepSupportY = flipSmall ? supportY : null;
+    this._stepCenterG = centerG;
+    this._stepCenterOnRoad = centerOnRoad;
+    this._stepAvgY = avgY;
+
+    const worldY = this.position.y + this.airHeight;
+    if (worldY < supportY) {
+      this.position.y = supportY;
+      if (this.airHeight > 0 && this.airVelY < -10.5) {
+        this.landingPitchKick = THREE.MathUtils.clamp(-this.airVelY * 0.009, 0.014, 0.085);
+        this.airVelY = Math.min(0.75, -this.airVelY * 0.042);
+        this.airHeight = 0.004;
+      } else {
+        this.airHeight = 0;
+        if (this.airVelY < 0) this.airVelY = 0;
+      }
+    } else if (this.airHeight <= 0.015 && this.airVelY <= 0) {
+      if (supportY >= this.position.y) {
+        this.position.y = supportY;
+        this.airHeight = 0;
+      } else if (this.position.y - supportY <= 0.45) {
+        this.position.y = THREE.MathUtils.lerp(this.position.y, supportY, 1 - Math.exp(-70 * dt));
+        if (this.position.y < supportY - 0.004) this.position.y = supportY - 0.004;
+        this.airHeight = 0;
+      } else {
+        this.position.y = supportY;
+        this.airHeight = Math.max(0.04, worldY - supportY);
+      }
+    } else if (Math.abs(avgY - this.position.y) < 2.8) {
+      this.position.y = THREE.MathUtils.lerp(this.position.y, avgY, 1 - Math.exp(-18 * dt));
+      this.airHeight = Math.max(0, worldY - this.position.y);
+    }
+    return res.hits;
+  }
+
+  _alignToGroundImmediate() {
+    if (!this.track?.sampleGround || !this.trackProgress) return;
+    const { wOffX, wOffFront, wOffRear } = this._getWheelFootprint();
+    const proj = this.trackProgress.project(this.position, this.hintIndex);
+    this.hintIndex = proj.index;
+    const rayY = Math.max(this.position.y + 3.0, proj.roadRefY + 3.0);
+    const res = this._sampleWheelHeights(wOffX, wOffFront, wOffRear, rayY, proj.roadRefY);
+    if (res.hits > 0) {
+      const fY = (this._wheelY[0] + this._wheelY[1]) * 0.5;
+      const rY = (this._wheelY[2] + this._wheelY[3]) * 0.5;
+      const lY = (this._wheelY[0] + this._wheelY[2]) * 0.5;
+      const rtY = (this._wheelY[1] + this._wheelY[3]) * 0.5;
+      this.slopePitch = THREE.MathUtils.clamp(Math.atan2(rY - fY, wOffFront - wOffRear), -0.48, 0.48);
+      this.slopeRoll = THREE.MathUtils.clamp(Math.atan2(lY - rtY, wOffX * 2), -0.40, 0.40);
+      this.pitch = this.slopePitch;
+      this.roll = this.slopeRoll;
+      this.position.y = this._computeSupportY(
+        this._wheelY, this._groundHitsMask, wOffX, wOffFront, wOffRear,
+        this.slopePitch, this.slopeRoll, null, false, res.rawSumY / res.hits
+      );
+      this.prevGroundY = this.position.y;
+      this.prevFrontY = fY;
+    }
   }
 
   recoverInPlace({ yaw = null } = {}) {
@@ -165,6 +472,9 @@ export class CarPhysics {
     this.shiftCooldown = 0;
     this.shiftCutTimer = 0;
     this.steerAngle = 0;
+    this._smoothSteerInput = 0;
+    this._dynPitch = 0;
+    this._dynRoll = 0;
     this.airHeight = 0;
     this.airVelY = 0;
     this.flipRoll = 0;
@@ -179,12 +489,17 @@ export class CarPhysics {
     this.justEjected = null;
     this.justCrashedBlast = false;
     this.prevGroundY = this.position.y;
+    this.prevFrontY = null;
+    this._peakClimbVel = 0;
+    this._peakClimbPitch = 0;
+    this._climbHoldTimer = 0;
     this.groundVertVel = 0;
     this.landingPitchKick = 0;
     this.throttleLevel = 0;
     this.damage = 0;
     this.damageCooldown = 0.5;
     this.damageRecoveryDelay = 0;
+    this._alignToGroundImmediate();
   }
 
   shiftUp() {
@@ -202,7 +517,7 @@ export class CarPhysics {
   _resolveWallCollision(dirX, dirZ, distLimit) {
     this._probeDir.set(dirX, 0, dirZ).normalize();
     const baseY = this.position.y + this.airHeight;
-    this._probeOrigin.set(this.position.x, baseY + 0.72, this.position.z);
+    this._probeOrigin.set(this.position.x, baseY + 0.56, this.position.z);
     const highHit = this.track.probeWall(this._probeOrigin, this._probeDir, distLimit);
     this._probeOrigin.set(this.position.x, baseY + 0.30, this.position.z);
     const lowHit = this.track.probeWall(this._probeOrigin, this._probeDir, distLimit);
@@ -212,8 +527,8 @@ export class CarPhysics {
       const lnx = lowHit.face.normal.x;
       const lnz = lowHit.face.normal.z;
       const lny = Math.abs(lowHit.face.normal.y);
-      // Accept low bumper-height hit only on genuine steep vertical walls/rails (never drivable slopes/mud lips)
-      if (Math.hypot(lnx, lnz) > 0.55 && lny < 0.45) {
+      // Accept low bumper-height hit only on genuine vertical walls/rails (never wooden ramp bevel planks or road lips)
+      if (Math.hypot(lnx, lnz) > 0.78 && lny < 0.22) {
         if (!hit || lowHit.distance < hit.distance) {
           hit = lowHit;
         }
@@ -221,7 +536,7 @@ export class CarPhysics {
     }
 
     if (hit && hit.face) {
-      const pushOut = distLimit - hit.distance;
+      const rawPen = Math.max(0, distLimit - hit.distance);
       let nx = hit.face.normal.x;
       let nz = hit.face.normal.z;
       const nl = Math.hypot(nx, nz);
@@ -232,14 +547,18 @@ export class CarPhysics {
           nx = -nx;
           nz = -nz;
         }
-        this.position.x += nx * (pushOut + 0.012);
-        this.position.z += nz * (pushOut + 0.012);
+        // Project ray penetration onto outward wall normal so oblique fence corners never teleport sideways
+        const cosHit = Math.abs(nx * this._probeDir.x + nz * this._probeDir.z);
+        const maxPush = cosHit > 0.70 ? 0.85 : 0.24;
+        const perpPush = Math.min(rawPen * Math.max(0.28, cosHit), maxPush);
+        this.position.x += nx * (perpPush + 0.004);
+        this.position.z += nz * (perpPush + 0.004);
 
         const vn = this.velocity.x * nx + this.velocity.z * nz;
         if (vn < 0) {
           const impactSpd = Math.abs(vn);
-          if (impactSpd > 2.2) {
-            if (impactSpd > 5.0) {
+          if (impactSpd > 3.6) {
+            if (impactSpd > 4.2) {
               this.lastWallImpact = Math.max(this.lastWallImpact, Math.min(1, impactSpd / 22));
             }
             if (impactSpd > 7.5 && this.damageCooldown <= 0) {
@@ -247,32 +566,34 @@ export class CarPhysics {
               this.damageCooldown = 0.38;
               this.damageRecoveryDelay = 5.5;
             }
-            this.velocity.x -= 1.04 * vn * nx;
-            this.velocity.z -= 1.04 * vn * nz;
-            this.velocity.multiplyScalar(Math.max(0.95, 1 - impactSpd * 0.008));
+            this.velocity.x -= 1.03 * vn * nx;
+            this.velocity.z -= 1.03 * vn * nz;
+            this.velocity.multiplyScalar(Math.max(0.95, 1 - (impactSpd - 2.5) * 0.007));
           } else {
-            // Pure tangential wall slide at low normal speed so car never wedges or stalls at 0-2 km/h
+            // Pure tangential wall slide on gentle scrapes so car glides smoothly along barriers without bounce jitter
             this.velocity.x -= vn * nx;
             this.velocity.z -= vn * nz;
           }
 
-          // Realistic directional crash flip: head-on pitches nose/tail; side/corner hit rolls car onto side/roof
-          if (impactSpd > 14.5 && this.airHeight < 0.25) {
+          // Realistic directional crash flip: only high-speed head-on slams pitch/flip car (corner guardrail scrapes stay planted!)
+          if (impactSpd > 19.5 && this.airHeight < 0.25) {
             const fwdDot = Math.abs(nx * this._forward.x + nz * this._forward.z);
-            const sideDot = nx * this._right.x + nz * this._right.z;
-            const sideSign = sideDot >= 0 ? -1 : 1;
-            const severity = THREE.MathUtils.clamp((impactSpd - 14.5) / 40, 0.2, 1.0);
+            if (fwdDot > 0.52) {
+              const sideDot = nx * this._right.x + nz * this._right.z;
+              const sideSign = sideDot >= 0 ? -1 : 1;
+              const severity = THREE.MathUtils.clamp((impactSpd - 19.5) / 35, 0.2, 1.0);
 
-            this.airVelY = Math.max(this.airVelY, 2.0 + severity * 3.4);
-            if (fwdDot > 0.65) {
-              // Head-on / rear impact lifts rear/front into a realistic pitch flip + slight twist
-              const hitDirSign = (nx * this._forward.x + nz * this._forward.z) < 0 ? 1 : -1;
-              this.flipPitchVel += hitDirSign * (3.2 + severity * 3.6);
-              this.flipRollVel += sideSign * (1.8 + severity * 2.4);
-            } else {
-              // Side or glancing barrier impact trips the suspension into a realistic rollover (90-180 deg)
-              this.flipRollVel += sideSign * (3.4 + severity * 4.0);
-              this.flipPitchVel += (Math.random() - 0.5) * 1.4;
+              this.airVelY = Math.max(this.airVelY, 1.6 + severity * 3.0);
+              if (fwdDot > 0.68) {
+                // Head-on / rear impact lifts rear/front into a realistic pitch flip + slight twist
+                const hitDirSign = (nx * this._forward.x + nz * this._forward.z) < 0 ? 1 : -1;
+                this.flipPitchVel += hitDirSign * (3.2 + severity * 3.6);
+                this.flipRollVel += sideSign * (1.8 + severity * 2.4);
+              } else {
+                // Hard angled corner wreck trips the suspension into a rollover
+                this.flipRollVel += sideSign * (3.0 + severity * 3.6);
+                this.flipPitchVel += (Math.random() - 0.5) * 1.2;
+              }
             }
           }
         }
@@ -280,6 +601,28 @@ export class CarPhysics {
       }
     }
     return false;
+  }
+
+  _probeBoxWalls(skipFwdProbe, checkRear) {
+    if (!skipFwdProbe) {
+      this._resolveWallCollision(this._forward.x, this._forward.z, 1.72);
+    }
+    const sideLim = Math.max(0.88, this.halfW + 0.02);
+    this._resolveWallCollision(this._right.x, this._right.z, sideLim);
+    this._resolveWallCollision(-this._right.x, -this._right.z, sideLim);
+    // Probe front diagonal bumper corners aligned with side hull so curved barriers repel without sudden snaps
+    const diagDist = Math.min((this.halfW + 0.02) / 0.58, (this.halfL * 0.92) / 0.815);
+    const fx = this._forward.x * 0.815;
+    const fz = this._forward.z * 0.815;
+    const rx = this._right.x * 0.58;
+    const rz = this._right.z * 0.58;
+    this._resolveWallCollision(fx + rx, fz + rz, diagDist);
+    this._resolveWallCollision(fx - rx, fz - rz, diagDist);
+    if (checkRear) {
+      this._resolveWallCollision(-this._forward.x, -this._forward.z, 1.70);
+      this._resolveWallCollision(-fx + rx, -fz + rz, diagDist);
+      this._resolveWallCollision(-fx - rx, -fz - rz, diagDist);
+    }
   }
 
   applyWeaponHit(dirX = 0, dirZ = 1, weaponId = 'rocket') {
@@ -368,6 +711,9 @@ export class CarPhysics {
   }
 
   step(dt, input, aiCars = []) {
+    const preStepX = this.position.x;
+    const preStepZ = this.position.z;
+    const preStepYaw = this.yaw;
     this.justFellHazard = null;
     this.justEjected = this.pendingEjection || null;
     this.pendingEjection = null;
@@ -411,15 +757,15 @@ export class CarPhysics {
     const curProj = this.trackProgress.project(this.position, this.hintIndex);
     this.hintIndex = curProj.index;
     const roadRefY = curProj.roadRefY;
-    const rayStartY = Math.max(this.position.y + 2.0, roadRefY + 3.0);
+    const rayStartY = this.position.y + this.airHeight + 1.15;
 
     const wheelY = this._wheelY;
-    const useAltAiSample =
+    const reuseParkedGround =
       this.isAI &&
       this.prevGroundY !== null &&
-      this.airHeight <= 0.05 &&
-      Math.abs(this.slopePitch || 0) < 0.09 &&
-      Math.abs(this.slopeRoll || 0) < 0.09;
+      this.airHeight <= 0.005 &&
+      speedMag < 0.05 &&
+      Math.abs(this.angularVel) < 0.02;
 
     let avgY = 0;
     let hits = 0;
@@ -428,31 +774,24 @@ export class CarPhysics {
     let curbHits = 0;
     let offHits = 0;
 
-    const wOffX = Math.max(0.62, this.halfW * 0.88);
-    const wOffFront = Math.max(0.95, this.halfL * 0.82);
-    const wOffRear = -Math.max(0.85, this.halfL * 0.72);
+    const { wOffX, wOffFront, wOffRear } = this._getWheelFootprint();
     const wheelSpanX = wOffX * 2;
     const wheelSpanZ = wOffFront - wOffRear;
+    this._stepSupportY = null;
+    this._stepCenterG = null;
+    this._stepCenterOnRoad = false;
+    this._stepAvgY = this.position.y;
 
-    if (useAltAiSample) {
-      this._groundTick = (this._groundTick + 1) & 1;
+    const flipAttSmall = Math.abs(this.flipRoll || 0) < 0.55 && Math.abs(this.flipPitch || 0) < 0.55;
+    const pAttStep = flipAttSmall ? (this.pitch || 0) : 0;
+    const rAttStep = flipAttSmall ? (this.roll || 0) : 0;
+    const cosPStep = Math.cos(pAttStep);
+    const sinPStep = Math.sin(pAttStep);
+    const cosRStep = Math.cos(rAttStep);
+    const sinRStep = Math.sin(rAttStep);
+
+    if (reuseParkedGround) {
       for (let i = 0; i < 4; i++) {
-        const doSample = (i === 0 || i === 3) ? this._groundTick === 0 : this._groundTick === 1;
-        if (doSample) {
-          const wxLocal = (i % 2 === 0 ? wOffX : -wOffX);
-          const wzLocal = (i < 2 ? wOffFront : wOffRear);
-          const wx = this.position.x + this._right.x * wxLocal + this._forward.x * wzLocal;
-          const wz = this.position.z + this._right.z * wxLocal + this._forward.z * wzLocal;
-          const g = this.track.sampleGround(wx, rayStartY, wz);
-          if (g && g.y >= roadRefY - 5.2) {
-            wheelY[i] = g.y;
-            this._groundHitsMask[i] = true;
-            this._groundSurfaceMask[i] = g.surface;
-          } else {
-            wheelY[i] = roadRefY;
-            this._groundHitsMask[i] = false;
-          }
-        }
         if (this._groundHitsMask[i]) {
           avgY += wheelY[i];
           hits++;
@@ -477,11 +816,17 @@ export class CarPhysics {
       for (let i = 0; i < 4; i++) {
         const wxLocal = (i % 2 === 0 ? wOffX : -wOffX);
         const wzLocal = (i < 2 ? wOffFront : wOffRear);
-        const wx = this.position.x + this._right.x * wxLocal + this._forward.x * wzLocal;
-        const wz = this.position.z + this._right.z * wxLocal + this._forward.z * wzLocal;
+        const wxOff = wxLocal * cosRStep + 0.48 * sinRStep;
+        const wzOff = wzLocal * cosPStep - 0.48 * sinPStep;
+        const wx = this.position.x + this._right.x * wxOff + this._forward.x * wzOff;
+        const wz = this.position.z + this._right.z * wxOff + this._forward.z * wzOff;
         const g = this.track.sampleGround(wx, rayStartY, wz);
         if (g && g.y >= roadRefY - 5.2) {
           wheelY[i] = g.y;
+          this._supportWheelY[i] = this._resolveTireSupportY(
+            wxOff, wzOff, rayStartY, g.y, g.surface,
+            this._forward.x, this._forward.z, this._right.x, this._right.z
+          );
           this._groundHitsMask[i] = true;
           this._groundSurfaceMask[i] = g.surface;
           avgY += g.y;
@@ -517,7 +862,27 @@ export class CarPhysics {
       // Prefer road/curb height if any wheel is on tarmac/curb so micro-seams never drop car
       const validSurfaceHits = roadHits + curbHits;
       avgY = validSurfaceHits > 0 ? roadSumY / validSurfaceHits : avgY / hits;
-      const centerG = (validSurfaceHits < 4)
+      if (this._sanitizeCornerWheelSpikes(wheelY, this._supportWheelY, hits, validSurfaceHits, avgY)) {
+        let sSum = 0;
+        let rSum = 0;
+        let rCnt = 0;
+        for (let i = 0; i < 4; i++) {
+          if (!this._groundHitsMask[i]) continue;
+          sSum += wheelY[i];
+          const s = this._groundSurfaceMask[i];
+          if (s === SURFACE.ROAD || s === SURFACE.CURB) {
+            rSum += wheelY[i];
+            rCnt++;
+          }
+        }
+        avgY = rCnt > 0 ? rSum / rCnt : sSum / hits;
+      }
+      const frontYRaw = (wheelY[0] + wheelY[1]) * 0.5;
+      const rearYRaw = (wheelY[2] + wheelY[3]) * 0.5;
+      const leftYRaw = (wheelY[0] + wheelY[2]) * 0.5;
+      const rightYRaw = (wheelY[1] + wheelY[3]) * 0.5;
+      const unevenWheelSpread = Math.max(Math.abs(frontYRaw - rearYRaw), Math.abs(leftYRaw - rightYRaw));
+      const centerG = (validSurfaceHits < 4 || unevenWheelSpread > 0.12)
         ? this.track.sampleGround(this.position.x, rayStartY, this.position.z)
         : null;
       const centerOnRoad = Boolean(
@@ -533,74 +898,248 @@ export class CarPhysics {
         this.position.y = fallFloor;
         this.airHeight = Math.max(0.08, worldYBefore - fallFloor);
         this.prevGroundY = fallFloor;
+        this.prevFrontY = null;
         offHits = 4;
       } else {
-        // Only sample center chassis height when fewer than 4 wheels hit valid road/curb surface
-        if (centerOnRoad) {
-          avgY = Math.max(avgY, centerG.y);
-        }
-        // Only rescue from genuine under-world gaps, never override valid banked road/curb raycasts or hazard water drops
+        // Rescue from genuine under-world gaps without overriding valid banked road/curb raycasts
         if (validSurfaceHits === 0 && !isOverHazardWater && curProj.distanceFromCenter < 24 && avgY < roadRefY - 4.8) {
           avgY = roadRefY;
         }
 
-      const prevUpVel = this.groundVertVel || 0;
-      if (this.prevGroundY === null) this.prevGroundY = avgY;
-      const clampedDt = Math.max(0.001, dt);
-      const rawGroundVel = (avgY - this.prevGroundY) / clampedDt;
-      if (Math.abs(rawGroundVel) < 28) {
-        this.groundVertVel = THREE.MathUtils.lerp(this.groundVertVel || 0, rawGroundVel, 1 - Math.exp(-16 * clampedDt));
-      }
-      this.prevGroundY = avgY;
-
-      const worldYBefore = this.position.y + this.airHeight;
-      const diff = avgY - this.position.y;
-      const launchUpVel = Math.max(prevUpVel, -(this.slopePitch || 0) * forwardSpeed);
-      const projectedWorldY = worldYBefore + Math.max(0, launchUpVel) * clampedDt - 8.75 * clampedDt * clampedDt;
-      const isLedgeDrop = diff < -0.50 && forwardSpeed > 1.2;
-      const isCrestPop = forwardSpeed > 11.5 && projectedWorldY - avgY > 0.30 && launchUpVel > 3.6;
-      const crestLaunch =
-        this.airHeight <= 0.02 &&
-        Math.abs(this.flipRoll) < 0.55 &&
-        (isCrestPop || isLedgeDrop);
-
-      if (crestLaunch) {
-        // Realistic ballistic ramp/bridge launch preserving upward & forward momentum smoothly
-        this.airHeight = Math.max(0.10, worldYBefore - avgY);
-        const minRampPop = diff < -1.8 && forwardSpeed > 7.5
-          ? THREE.MathUtils.clamp(forwardSpeed * 0.16, 1.2, 3.8)
-          : (isCrestPop ? 1.8 : 0.0);
-        this.airVelY = THREE.MathUtils.clamp(Math.max(launchUpVel, minRampPop), -2.5, 9.5);
-        this.position.y = avgY;
-      } else if (Math.abs(diff) < 1.8) {
-        this.position.y = THREE.MathUtils.lerp(this.position.y, avgY, 1 - Math.exp(-26 * dt));
-        if (this.airHeight > 0.01) {
-          this.airHeight = Math.max(0, worldYBefore - this.position.y);
+        const prevUpVel = this.groundVertVel || 0;
+        if (this.prevGroundY === null) this.prevGroundY = avgY;
+        const clampedDt = Math.max(0.001, dt);
+        const stepDrop = avgY - this.prevGroundY;
+        const rawGroundVel = stepDrop / clampedDt;
+        if (Math.abs(rawGroundVel) < 35) {
+          this.groundVertVel = THREE.MathUtils.lerp(this.groundVertVel || 0, rawGroundVel, 1 - Math.exp(-18 * clampedDt));
         }
-      } else {
-        this.position.y = avgY;
-        if (this.airHeight > 0.01) {
-          this.airHeight = Math.max(0, worldYBefore - this.position.y);
+        this.prevGroundY = avgY;
+
+        const prevFrontY = this.prevFrontY ?? frontYRaw;
+        this.prevFrontY = frontYRaw;
+        const frontStep = frontYRaw - prevFrontY;
+        const frontVelY = frontStep / clampedDt;
+        const frontDroppingOffLip = rearYRaw - frontYRaw > 0.52 || frontStep < -0.35;
+
+        // Track recent upward ramp climb momentum & pitch so ramp lips don't zero out launch speed when front wheels leave first
+        const pitchClimbVel = Math.max(0, -Math.sin(this.slopePitch || 0)) * Math.max(0, forwardSpeed);
+        const instClimbVel = Math.max(this.groundVertVel || 0, pitchClimbVel);
+        this._downhillTime = (this.airHeight <= 0.03 && !frontDroppingOffLip && (this.slopePitch || 0) > 0.06)
+          ? (this._downhillTime || 0) + clampedDt
+          : 0;
+        if (this._downhillTime >= 0.08) {
+          this._peakClimbVel = 0;
+          this._peakClimbPitch = 0;
+          this._climbHoldTimer = 0;
+        } else if (this.airHeight <= 0.03 && instClimbVel > 0.35 && validSurfaceHits >= 2) {
+          this._peakClimbVel = Math.max((this._peakClimbVel || 0) * Math.exp(-4.5 * clampedDt), instClimbVel);
+          this._peakClimbPitch = Math.min(this._peakClimbPitch || 0, this.slopePitch || 0);
+          this._climbHoldTimer = 0.24;
+        } else if ((this._climbHoldTimer || 0) > 0) {
+          this._climbHoldTimer = Math.max(0, this._climbHoldTimer - clampedDt);
+          this._peakClimbVel *= Math.exp(-1.8 * clampedDt);
+        } else {
+          this._peakClimbVel = 0;
+          this._peakClimbPitch = 0;
         }
-      }
-      this.velocity.y = 0;
 
-      const frontY = (wheelY[0] + wheelY[1]) * 0.5;
-      const rearY = (wheelY[2] + wheelY[3]) * 0.5;
-      const leftY = (wheelY[0] + wheelY[2]) * 0.5;
-      const rightY = (wheelY[1] + wheelY[3]) * 0.5;
+        const worldYBefore = this.position.y + this.airHeight;
+        const launchUpVel = Math.max(
+          prevUpVel,
+          -Math.sin(this.slopePitch || 0) * Math.max(0, forwardSpeed),
+          this._peakClimbVel || 0
+        );
+        const roadCurveDrop = launchUpVel - Math.max(this.groundVertVel || 0, frontVelY);
 
-      const targetSlopePitch =
-        this.airHeight > 0.22
-          ? THREE.MathUtils.clamp(-this.airVelY * 0.032, -0.34, 0.26)
-          : THREE.MathUtils.clamp(Math.atan2(rearY - frontY, wheelSpanZ), -0.30, 0.30);
-      const targetSlopeRoll =
-        this.airHeight > 0.22
-          ? 0
-          : THREE.MathUtils.clamp(Math.atan2(leftY - rightY, wheelSpanX), -0.32, 0.32);
-      const attitudeRate = this.airHeight > 0.22 ? 5.5 : 14.0;
-      this.slopePitch = THREE.MathUtils.lerp(this.slopePitch || 0, targetSlopePitch, 1 - Math.exp(-attitudeRate * dt));
-      this.slopeRoll = THREE.MathUtils.lerp(this.slopeRoll || 0, targetSlopeRoll, 1 - Math.exp(-attitudeRate * dt));
+        const targetSlopePitchPre =
+          this.airHeight > 0.28
+            ? THREE.MathUtils.clamp(-this.airVelY * 0.024, -0.30, 0.24)
+            : Math.abs(rearYRaw - frontYRaw) <= 1.6
+              ? THREE.MathUtils.clamp(Math.atan2(rearYRaw - frontYRaw, wheelSpanZ), -0.48, 0.48)
+              : (this.slopePitch || 0);
+        const targetSlopeRollPre =
+          this.airHeight > 0.28
+            ? 0
+            : Math.abs(leftYRaw - rightYRaw) <= 1.2
+              ? THREE.MathUtils.clamp(Math.atan2(leftYRaw - rightYRaw, wheelSpanX), -0.40, 0.40)
+              : (this.slopeRoll || 0);
+        const estRollBiasPre = THREE.MathUtils.clamp((this.roll || 0) - (this.slopeRoll || 0), -0.075, 0.075);
+        const estPitchBiasPre = THREE.MathUtils.clamp((this.pitch || 0) - (this.slopePitch || 0), -0.065, 0.085);
+        const flipActiveSmall = Math.abs(this.flipRoll) < 0.65 && Math.abs(this.flipPitch) < 0.65;
+        const supportYPre = flipActiveSmall
+          ? this._computeSupportY(
+              wheelY, this._groundHitsMask, wOffX, wOffFront, wOffRear,
+              targetSlopePitchPre + this.flipPitch, targetSlopeRollPre + this.flipRoll, centerG, centerOnRoad, avgY,
+              targetSlopePitchPre + estPitchBiasPre + this.flipPitch, targetSlopeRollPre + estRollBiasPre + this.flipRoll
+            )
+          : avgY;
+        const supDiff = supportYPre - this.position.y;
+
+        const isUpwardClimb = (this._peakClimbVel || 0) > 0.45 && (this._peakClimbPitch || 0) < -0.05;
+        const effectiveClimbPitch = isUpwardClimb
+          ? Math.min(this.slopePitch || 0, this._peakClimbPitch || 0)
+          : (this.slopePitch || 0);
+        const isGoingDownhill = !isUpwardClimb && (this.slopePitch || 0) > 0.08;
+        const levelOnRoad = validSurfaceHits >= 2 && Math.abs(targetSlopeRollPre) < 0.16 && Math.abs(leftYRaw - rightYRaw) < 0.42;
+        const sharpDrop = stepDrop < -0.48 || (frontStep < -0.52 && stepDrop < -0.20) || (supDiff < -0.56 && stepDrop < -0.24);
+        const rampTipping =
+          isUpwardClimb &&
+          levelOnRoad &&
+          forwardSpeed > 4.2 &&
+          ((rearYRaw - frontYRaw > 0.18 && (supDiff < -0.08 || frontStep < -0.14)) || supDiff < -0.22);
+
+        const isCrestCandidate =
+          this.airHeight <= 0.02 &&
+          levelOnRoad &&
+          Math.abs(this.flipRoll) < 0.55 &&
+          forwardSpeed > 13.5 &&
+          (this._peakClimbVel || 0) > 3.6 &&
+          (this._peakClimbPitch || 0) < -0.22 &&
+          (this.slopePitch || 0) > -0.16 &&
+          supDiff <= 0.04;
+        const isDropCandidate =
+          this.airHeight <= 0.02 &&
+          levelOnRoad &&
+          Math.abs(this.flipRoll) < 0.55 &&
+          forwardSpeed > 4.2 &&
+          (sharpDrop || rampTipping || frontDroppingOffLip || (isGoingDownhill && stepDrop < -0.22));
+
+        let aheadDrop = 0;
+        let tangentDrop = 0;
+        let aheadIsDrivable = false;
+        if ((isCrestCandidate || isDropCandidate) && this.track?.sampleGround) {
+          const lookDist = THREE.MathUtils.clamp(forwardSpeed * 0.18, 2.4, 4.6);
+          const gAhead = this.track.sampleGround(
+            this.position.x + this._forward.x * lookDist,
+            worldYBefore + 1.15,
+            this.position.z + this._forward.z * lookDist
+          );
+          if (gAhead) {
+            aheadIsDrivable = gAhead.surface === SURFACE.ROAD || gAhead.surface === SURFACE.CURB;
+            const aheadY = gAhead.y;
+            aheadDrop = worldYBefore - aheadY;
+            const refPitch = THREE.MathUtils.clamp(this.slopePitch || 0, 0, 0.28);
+            tangentDrop = (worldYBefore - Math.sin(refPitch) * lookDist) - aheadY;
+          } else if (sharpDrop) {
+            aheadDrop = worldYBefore - (roadRefY - 12.0);
+            tangentDrop = aheadDrop;
+          }
+        }
+
+        // Only launch if the road genuinely drops away ahead onto a drivable drop zone (never on wall scrapes, offtrack hills, or smooth downhills!)
+        const isCrestPop = isCrestCandidate && aheadIsDrivable && aheadDrop > 0.72 && tangentDrop > 0.62;
+        const isLipDrop =
+          (rampTipping && (aheadIsDrivable || sharpDrop) && aheadDrop > 0.78) ||
+          (isDropCandidate && !isGoingDownhill && (aheadIsDrivable || sharpDrop) && (sharpDrop ? aheadDrop > 0.80 : tangentDrop > 0.88)) ||
+          (isDropCandidate && isGoingDownhill && aheadIsDrivable && forwardSpeed > 5.0 && tangentDrop > 1.25 && aheadDrop > 1.65);
+        const crestLaunch = isCrestPop || isLipDrop;
+
+        if (crestLaunch) {
+          // Ballistic ramp/bridge takeoff with heavy gravity (no mini-bump, wall hop, or moon float!)
+          const lipHeight = Math.max(worldYBefore, this.position.y);
+          const launchBaseAvg = Math.min(avgY, lipHeight - 0.06);
+          this.position.y = launchBaseAvg;
+          this.airHeight = Math.max(0.06, lipHeight - launchBaseAvg);
+          const isRealUpwardRamp = isUpwardClimb && effectiveClimbPitch <= -0.05 && (this._peakClimbVel || 0) > 0.6;
+          if (isRealUpwardRamp) {
+            const rampPop =
+              (sharpDrop || aheadDrop > 0.85) && effectiveClimbPitch <= 0.10 && forwardSpeed > 4.5
+                ? THREE.MathUtils.clamp(forwardSpeed * 0.34, 2.4, 9.6)
+                : THREE.MathUtils.clamp(forwardSpeed * 0.26, 1.8, 7.2);
+            this.airVelY = THREE.MathUtils.clamp(Math.max(launchUpVel * 1.15, rampPop), 2.0, 10.2);
+          } else if (isGoingDownhill) {
+            this.airVelY = THREE.MathUtils.clamp(forwardSpeed * 0.16, 1.4, 3.8);
+          } else {
+            this.airVelY = THREE.MathUtils.clamp(forwardSpeed * 0.14, 0.8, 3.2);
+          }
+          this.slopePitch = Math.min(this.slopePitch || 0, this._peakClimbPitch || 0);
+          this._peakClimbVel = 0;
+          this._climbHoldTimer = 0;
+        } else {
+          const targetSlopePitch = targetSlopePitchPre;
+          const targetSlopeRoll = targetSlopeRollPre;
+          const attitudeRate = this.airHeight > 0.28 ? 8.5 : 24.0;
+          this.slopePitch = THREE.MathUtils.lerp(this.slopePitch || 0, targetSlopePitch, 1 - Math.exp(-attitudeRate * dt));
+          this.slopeRoll = THREE.MathUtils.lerp(this.slopeRoll || 0, targetSlopeRoll, 1 - Math.exp(-attitudeRate * dt));
+
+          // Always compute exact tire-contact support floor across slope + dynamic roll/pitch + flip recovery so NO tire sinks underground
+          const estRollBias = THREE.MathUtils.clamp((this.roll || 0) - (this.slopeRoll || 0), -0.075, 0.075);
+          const estPitchBias = THREE.MathUtils.clamp((this.pitch || 0) - (this.slopePitch || 0), -0.065, 0.085);
+          const sinPA = Math.sin(this.pitch + this.flipPitch);
+          const stepSupWheels = this.isAI ? wheelY : this._supportWheelY;
+          let supportY = flipActiveSmall
+            ? this._computeSupportY(
+                stepSupWheels, this._groundHitsMask, wOffX, wOffFront, wOffRear,
+                this.slopePitch + this.flipPitch, this.slopeRoll + this.flipRoll, centerG, centerOnRoad, avgY,
+                this.slopePitch + estPitchBias + this.flipPitch, this.slopeRoll + estRollBias + this.flipRoll
+              )
+            : avgY;
+          if (!this.isAI && flipActiveSmall && unevenWheelSpread > 0.14) {
+            const zMidF = wOffFront * 0.65;
+            const gfMid = this.track.sampleGround(
+              this.position.x + this._forward.x * (zMidF * cosPStep - 0.48 * sinPStep),
+              rayStartY,
+              this.position.z + this._forward.z * (zMidF * cosPStep - 0.48 * sinPStep)
+            );
+            if (gfMid && gfMid.y >= roadRefY - 5.2 && (gfMid.surface === SURFACE.ROAD || gfMid.surface === SURFACE.CURB)) {
+              const reqMidF = gfMid.y + zMidF * sinPA;
+              if (reqMidF > supportY) supportY = reqMidF;
+            }
+          }
+          this._stepSupportY = flipActiveSmall ? supportY : null;
+          this._stepCenterG = centerG;
+          this._stepCenterOnRoad = centerOnRoad;
+          this._stepAvgY = avgY;
+
+          const isGrounded = this.airHeight <= 0.015 && this.airVelY <= 0;
+          const isClearingLaunchLip =
+            this.airVelY > 0.05 &&
+            hits > 0 &&
+            frontYRaw < worldYBefore - 0.12 &&
+            rearYRaw > frontYRaw + 0.22;
+          if (worldYBefore < supportY && !isClearingLaunchLip) {
+            // Road/ramp/bank rose into tires: snap car onto support floor cleanly without sinking
+            this.position.y = supportY;
+            if (this.airHeight > 0 && this.airVelY < -10.5) {
+              this.landingPitchKick = THREE.MathUtils.clamp(-this.airVelY * 0.009, 0.014, 0.085);
+              this.airVelY = Math.min(0.75, -this.airVelY * 0.042);
+              this.airHeight = 0.004;
+            } else {
+              this.airHeight = 0;
+              if (this.airVelY < 0) this.airVelY = 0;
+            }
+          } else if (isGrounded) {
+            if (supportY >= this.position.y) {
+              this.position.y = supportY;
+              this.airHeight = 0;
+            } else if (worldYBefore - supportY > 0.45 && forwardSpeed > 3.8) {
+              this.position.y = supportY;
+              this.airHeight = Math.max(0.04, worldYBefore - supportY);
+            } else if (Math.abs(supportY - this.position.y) < 2.8) {
+              this.position.y = THREE.MathUtils.lerp(this.position.y, supportY, 1 - Math.exp(-70 * dt));
+              if (this.position.y < supportY - 0.006) this.position.y = supportY - 0.006;
+              this.airHeight = 0;
+            } else {
+              this.position.y = supportY;
+              this.airHeight = 0;
+            }
+          } else if (isClearingLaunchLip) {
+            const safeBase = Math.min(avgY, worldYBefore - 0.04);
+            this.position.y = safeBase;
+            this.airHeight = Math.max(0.04, worldYBefore - safeBase);
+          } else {
+            // Airborne well above surface: track ground avgY smoothly while keeping true worldYBefore altitude
+            if (Math.abs(avgY - this.position.y) < 2.8) {
+              this.position.y = THREE.MathUtils.lerp(this.position.y, avgY, 1 - Math.exp(-18 * dt));
+            } else {
+              this.position.y = avgY;
+            }
+            this.airHeight = Math.max(0, worldYBefore - this.position.y);
+          }
+        }
+        this.velocity.y = 0;
+
         this.groundNormal.set(
           -Math.sin(this.slopeRoll) * this._right.x + Math.sin(this.slopePitch) * this._forward.x,
           Math.cos(this.slopeRoll) * Math.cos(this.slopePitch),
@@ -628,7 +1167,7 @@ export class CarPhysics {
 
     const isAirborne = this.airHeight > 0.22;
 
-    if (offHits >= 2) this.surface = SURFACE.OFFTRACK;
+    if (offHits >= 3 || (offHits >= 2 && roadHits + curbHits <= 1)) this.surface = SURFACE.OFFTRACK;
     else if (curbHits >= 1) this.surface = SURFACE.CURB;
     else this.surface = SURFACE.ROAD;
 
@@ -756,15 +1295,15 @@ export class CarPhysics {
       newForward = 0;
     }
 
-    // Sub-stepped Real-Car Dynamic Bicycle Model (stable fixed substeps avoid 60Hz jitter oscillation)
-    const speedDenom = Math.max(18, 54 * speedScale);
-    const tireSubSteps = dt > 0.024 ? 3 : 2;
+    // Sub-stepped Real-Car Dynamic Bicycle Model (uniform fine substeps eliminate Euler oscillation & dt-threshold jumps)
+    const speedDenom = Math.max(22, 54 * speedScale);
+    const tireSubSteps = Math.max(3, Math.min(5, Math.ceil(dt / 0.0082)));
     const subDt = dt / tireSubSteps;
-    const Lf = 1.32;
-    const Lr = 1.40;
+    const Lf = 1.24;
+    const Lr = 1.32;
     const wheelbase = Lf + Lr;
-    const Iz = Math.max(1.15, (carPhys.inertiaZ ?? 1.18) * 1.16);
-    const brakeBias = brakeInput && forwardSpeed > 1 ? 0.12 : throttle && !brakeInput ? -0.05 : 0;
+    const Iz = Math.max(0.98, carPhys.inertiaZ ?? 1.12);
+    const brakeBias = brakeInput && forwardSpeed > 1 ? 0.13 : throttle && !brakeInput ? 0.0 : 0;
 
     for (let stepIdx = 0; stepIdx < tireSubSteps; stepIdx++) {
       const fx = Math.sin(this.yaw);
@@ -776,16 +1315,25 @@ export class CarPhysics {
       const spd = Math.hypot(vFwd, vLat);
 
       const speedNorm = THREE.MathUtils.clamp(spd / speedDenom, 0, 1);
-      // Speed-progressive wheel lock: nimble low-speed hairpins, silky planted high-speed cornering
-      const lowSteer = (carPhys.maxSteerLow ?? 0.56) * 0.96;
-      const highSteer = (carPhys.maxSteerHigh ?? 0.21) * 0.82 * (handbrake ? 1.10 : 1.0);
-      const maxSteer = THREE.MathUtils.lerp(lowSteer, highSteer, Math.pow(speedNorm, 0.56));
-      const targetSteer = steerInput * maxSteer;
-      const baseSteerSmooth = carPhys.steerSmooth ?? 7.2;
-      const isReversingSteer = steerInput !== 0 && targetSteer * this.steerAngle < -0.002;
-      const steerRate = steerInput !== 0
-        ? THREE.MathUtils.lerp(baseSteerSmooth * 0.94, baseSteerSmooth * 0.62, speedNorm) * (isReversingSteer ? (1.45 + rainWet * 0.25) : 1.0)
-        : THREE.MathUtils.lerp(9.6, 6.8, speedNorm);
+      // Smooth abrupt digital A/D key steps (~130ms ramp) while keeping continuous corner corrections nimble
+      if (!this.isAI) {
+        const deltaStep = Math.abs(steerInput - (this._smoothSteerInput || 0));
+        const inRate = deltaStep > 0.35 ? 9.5 : 16.0;
+        this._smoothSteerInput = THREE.MathUtils.lerp(this._smoothSteerInput || 0, steerInput, 1 - Math.exp(-inRate * subDt));
+      } else {
+        this._smoothSteerInput = steerInput;
+      }
+
+      // Speed-progressive wheel lock: smooth agile low/mid hairpins, calm planted high-speed cornering
+      const lowSteer = THREE.MathUtils.clamp((carPhys.maxSteerLow ?? 0.58) * 1.05, 0.56, 0.66);
+      const highSteer = THREE.MathUtils.clamp((carPhys.maxSteerHigh ?? 0.22) * 1.02, 0.21, 0.265) * (handbrake ? 1.16 : 1.0);
+      const maxSteer = THREE.MathUtils.lerp(lowSteer, highSteer, Math.pow(speedNorm, 0.82));
+      const targetSteer = this._smoothSteerInput * maxSteer;
+      const baseSteerSmooth = (carPhys.steerSmooth ?? 7.5) * (!this.isAI ? 0.86 : 0.96);
+      const isReversingSteer = this._smoothSteerInput !== 0 && targetSteer * this.steerAngle < -0.002;
+      const steerRate = Math.abs(this._smoothSteerInput) > 0.01
+        ? THREE.MathUtils.lerp(baseSteerSmooth * 1.18, baseSteerSmooth * 0.90, speedNorm) * (isReversingSteer ? (1.32 + rainWet * 0.20) : 1.0)
+        : THREE.MathUtils.lerp(10.5, 8.2, speedNorm);
       this.steerAngle = THREE.MathUtils.lerp(this.steerAngle, targetSteer, 1 - Math.exp(-steerRate * subDt));
 
       this.velocity.x += fx * (netForwardAccel * subDt);
@@ -796,7 +1344,7 @@ export class CarPhysics {
         this.yaw += this.angularVel * subDt;
       } else if (spd < 1.6) {
         const kinOmega = (vFwd / wheelbase) * Math.tan(this.steerAngle);
-        this.angularVel = THREE.MathUtils.lerp(this.angularVel, kinOmega, 1 - Math.exp(-12 * subDt));
+        this.angularVel = THREE.MathUtils.lerp(this.angularVel, kinOmega, 1 - Math.exp(-15 * subDt));
         this.yaw += this.angularVel * subDt;
         const nFx = Math.sin(this.yaw);
         const nFz = Math.cos(this.yaw);
@@ -807,43 +1355,44 @@ export class CarPhysics {
         this.velocity.x = nFx * curFwd + nLx * dampedLat;
         this.velocity.z = nFz * curFwd + nLz * dampedLat;
       } else {
-        const absFwd = Math.max(2.2, Math.abs(vFwd));
+        const absFwd = Math.max(1.9, Math.abs(vFwd));
         const vLatF = vLat + this.angularVel * Lf;
         const vLatR = vLat - this.angularVel * Lr;
         const effSteer = vFwd >= 0 ? this.steerAngle : -this.steerAngle;
         const alphaF = effSteer - Math.atan2(vLatF, absFwd);
         const alphaR = -Math.atan2(vLatR, absFwd);
 
-        const baseGripF = carPhys.gripF ?? 17.5;
-        const baseGripR = carPhys.gripR ?? 18.2;
+        const baseGripF = carPhys.gripF ?? 18.2;
+        const baseGripR = carPhys.gripR ?? 18.0;
         const powerDriftSlip = throttle > 0.65 && Math.abs(steerInput) > 0.35 && spd > 9
-          ? (0.88 - rainWet * (this.isAI ? 0.04 : 0.10))
+          ? (0.94 - rainWet * (this.isAI ? 0.04 : 0.10))
           : (1.0 - rainWet * (this.isAI ? 0.02 : 0.05));
-        const maxGripF = baseGripF * surfaceGrip * (1 + brakeBias) * (handbrake ? 1.00 : 1.0);
+        const cornerDownforceMul = surfaceGrip * (1.16 + 0.18 * speedNorm);
+        const maxGripF = baseGripF * cornerDownforceMul * (1 + brakeBias) * (handbrake ? 1.05 : 1.0);
         const maxGripR =
-          (handbrake ? baseGripR * (0.62 - rainWet * 0.08) : baseGripR * powerDriftSlip) *
-          surfaceGrip *
-          (1 - brakeBias);
-        // Smooth linear-to-peak tire stiffness: progressive wet-asphalt slip builds smooth, controllable drifts in rain
-        const wetStiffF = 1.0 - rainWet * (this.isAI ? 0.12 : 0.20);
-        const wetStiffR = 1.0 - rainWet * (this.isAI ? 0.14 : 0.26);
-        const stiffF = (carPhys.stiffF ?? 6.4) * 0.86 * wetStiffF;
-        const baseStiffR = (carPhys.stiffR ?? 7.0) * 0.88 * wetStiffR;
-        const stiffR = handbrake ? baseStiffR * 0.56 : baseStiffR * powerDriftSlip;
+          (handbrake ? baseGripR * (0.56 - rainWet * 0.08) : baseGripR * powerDriftSlip) *
+          cornerDownforceMul *
+          (1 - brakeBias * 0.65);
+        // Responsive front turn-in stiffness + planted rear tracking (full tail-out drifts via Space handbrake)
+        const wetStiffF = 1.0 - rainWet * (this.isAI ? 0.10 : 0.18);
+        const wetStiffR = 1.0 - rainWet * (this.isAI ? 0.14 : 0.24);
+        const stiffF = (carPhys.stiffF ?? 6.7) * 1.00 * wetStiffF;
+        const baseStiffR = (carPhys.stiffR ?? 6.8) * 1.04 * wetStiffR;
+        const stiffR = handbrake ? baseStiffR * 0.52 : baseStiffR * powerDriftSlip;
 
         const fyF = maxGripF * Math.tanh(stiffF * alphaF);
         const fyR = maxGripR * Math.tanh(stiffR * alphaR);
 
         const yawAccel = (fyF * Lf - fyR * Lr) / Iz;
         this.angularVel += yawAccel * subDt;
-        // Responsive yaw damping + stronger self-aligning caster torque in rain so wet drifts glide smoothly without spinning out
+        // Weighted yaw damping + self-aligning caster torque so corners carve smoothly without snap or spinout
         const driftAngle = Math.atan2(vLat, absFwd);
-        const baseYawDamp = THREE.MathUtils.lerp(2.1, 3.5, speedNorm);
-        const yawDamp = handbrake || Math.abs(driftAngle) > 0.22 ? THREE.MathUtils.lerp(2.6, 3.3, speedNorm) : baseYawDamp;
+        const baseYawDamp = THREE.MathUtils.lerp(2.25, 3.35, speedNorm);
+        const yawDamp = handbrake || Math.abs(driftAngle) > 0.22 ? THREE.MathUtils.lerp(2.5, 3.1, speedNorm) : baseYawDamp;
         this.angularVel *= Math.exp(-yawDamp * subDt);
-        const alignThresh = 0.48 - rainWet * 0.04;
+        const alignThresh = 0.46 - rainWet * 0.04;
         if (vFwd > 3.0 && Math.abs(driftAngle) > alignThresh) {
-          this.angularVel += Math.sign(driftAngle) * (Math.abs(driftAngle) - alignThresh) * ((handbrake ? 18.5 : 10.5) + rainWet * 2.8) * subDt;
+          this.angularVel += Math.sign(driftAngle) * (Math.abs(driftAngle) - alignThresh) * ((handbrake ? 18.8 : 11.2) + rainWet * 2.8) * subDt;
         }
 
         const midYaw = this.yaw + this.angularVel * subDt * 0.5;
@@ -928,42 +1477,11 @@ export class CarPhysics {
       this.position.x += this.velocity.x * (dt / substeps);
       this.position.z += this.velocity.z * (dt / substeps);
 
-      if (!skipFwdProbe) {
-        this._resolveWallCollision(this._forward.x, this._forward.z, 1.72);
-      }
-      this._resolveWallCollision(this._right.x, this._right.z, 0.90);
-      this._resolveWallCollision(-this._right.x, -this._right.z, 0.90);
-      if (newForward < -0.5) {
-        this._resolveWallCollision(-this._forward.x, -this._forward.z, 1.70);
-      }
+      this._probeBoxWalls(skipFwdProbe, newForward < -0.5 || Math.abs(steerInput) > 0.25);
     }
 
     // Track corridor safety barrier using exact perpendicular centerline distance (smooth wall slide, zero snap)
-    const proj = this.trackProgress.project(this.position, this.hintIndex);
-    this.hintIndex = proj.index;
-    const maxCorridor =
-      typeof mapCfg?.getMaxCorridorWidth === 'function'
-        ? mapCfg.getMaxCorridorWidth(proj.index, proj)
-        : (mapCfg?.maxCorridorWidth ?? 24);
-
-    if (proj.distanceFromCenter > maxCorridor) {
-      let cx = proj.point.x - this.position.x;
-      let cz = proj.point.z - this.position.z;
-      const cl = Math.hypot(cx, cz) || 1;
-      cx /= cl;
-      cz /= cl;
-      const push = proj.distanceFromCenter - maxCorridor;
-      this.position.x += cx * push;
-      this.position.z += cz * push;
-      const vn = this.velocity.x * cx + this.velocity.z * cz;
-      if (vn < 0) {
-        const imp = Math.abs(vn);
-        this.lastWallImpact = Math.max(this.lastWallImpact, Math.min(1, imp / 22));
-        this.velocity.x -= 1.03 * vn * cx;
-        this.velocity.z -= 1.03 * vn * cz;
-        this.velocity.multiplyScalar(Math.max(0.94, 1 - imp * 0.008));
-      }
-    }
+    const proj = this._clampToTrackCorridor(mapCfg, true);
 
     // Unified 2D OBB (Oriented Bounding Box) Car-to-Car collision solver for AI & Multiplayer identically
     const fxA = Math.sin(this.yaw);
@@ -974,6 +1492,7 @@ export class CarPhysics {
     const hlA = this.halfL * 0.94;
 
     const selfWorldY = this.position.y + this.airHeight;
+    let obbPushed = false;
     for (let ci = 0; ci < aiCars.length; ci++) {
       const ai = aiCars[ci];
       if (!ai || !ai.position) continue;
@@ -1030,25 +1549,30 @@ export class CarPhysics {
         nz = -nz;
       }
 
-      const overlap = Math.min(minOverlap, 0.42);
+      const overlap = minOverlap <= 0.10 ? minOverlap * 0.65 : Math.min(minOverlap, 0.24);
       const selfShare = ai.isRemote ? 0.55 : 0.50;
       this.position.x += nx * overlap * selfShare;
       this.position.z += nz * overlap * selfShare;
       ai.position.x -= nx * overlap * (1 - selfShare);
       ai.position.z -= nz * overlap * (1 - selfShare);
+      obbPushed = true;
 
       const relVn = (this.velocity.x - ai.velocity.x) * nx + (this.velocity.z - ai.velocity.z) * nz;
-      if (relVn < -0.25 || (ai.isRemote && minOverlap > 0.025)) {
-        const hitSpd = relVn < -0.25 ? Math.abs(relVn) : Math.max(4.5, minOverlap * 16);
-        const impulse = Math.max(4.5, hitSpd * 1.12);
+      if (relVn < -0.18 || (ai.isRemote && minOverlap > 0.055)) {
+        const hitSpd = relVn < -0.18 ? Math.abs(relVn) : Math.min(3.5, minOverlap * 14);
+        const restitution = hitSpd > 11 ? 0.32 : hitSpd > 3.5 ? 0.20 : 0.08;
+        const impulse = (1 + restitution) * hitSpd * 0.50;
         const selfMass = carPhys.massScale ?? 1.0;
         const aiMass = ai.physics?.carProfile?.massScale ?? 1.0;
-        const selfKnock = THREE.MathUtils.clamp(aiMass / Math.max(0.5, selfMass), 0.72, 1.35);
-        const aiKnock = THREE.MathUtils.clamp(selfMass / Math.max(0.5, aiMass), 0.72, 1.35);
-        this.velocity.x += nx * impulse * 0.65 * selfKnock;
-        this.velocity.z += nz * impulse * 0.65 * selfKnock;
-        this.velocity.multiplyScalar(0.92);
-        ai.applyImpact(-nx, -nz, Math.max(5.5, impulse * 1.35 * aiKnock), hitSpd);
+        const totalMass = Math.max(0.8, selfMass + aiMass);
+        const selfKnock = (2 * aiMass) / totalMass;
+        const aiKnock = (2 * selfMass) / totalMass;
+        this.velocity.x += nx * impulse * selfKnock * 0.85;
+        this.velocity.z += nz * impulse * selfKnock * 0.85;
+        if (hitSpd > 3.0) {
+          this.velocity.multiplyScalar(Math.max(0.93, 1 - (hitSpd - 3.0) * 0.006));
+        }
+        ai.applyImpact(-nx, -nz, impulse * aiKnock * 0.95, hitSpd);
         if (hitSpd > 18 && this.airHeight < 0.2) {
           const sideSign = (nx * this._right.x + nz * this._right.z) >= 0 ? -1 : 1;
           const sev = THREE.MathUtils.clamp((hitSpd - 18) / 35, 0.2, 1.0);
@@ -1060,9 +1584,20 @@ export class CarPhysics {
           this.damageCooldown = 0.38;
           this.damageRecoveryDelay = 5.5;
         }
-        this.lastWallImpact = Math.max(this.lastWallImpact, Math.min(1, hitSpd / 18));
+        if (hitSpd > 2.2) {
+          this.lastWallImpact = Math.max(this.lastWallImpact, Math.min(1, hitSpd / 18));
+        }
       }
     }
+
+    // Prevent car-to-car OBB separation from squeezing a car through a thin guardrail onto grass
+    if (obbPushed) {
+      this._probeBoxWalls(false, true);
+      this._clampToTrackCorridor(mapCfg, false);
+    }
+
+    const postHits = this._syncPostMoveGround(dt, preStepX, preStepZ, preStepYaw);
+    if (postHits !== null) hits = postHits;
 
     // Smooth RPM curve (scaled cleanly per map ceiling)
     const gCeilBase = (this.gear >= 1 ? GEAR_MAX_SPEEDS[this.gear] * speedScale * 0.9 : 16 * speedScale);
@@ -1076,30 +1611,42 @@ export class CarPhysics {
     const targetRpm = 1150 + gearFrac * 6000 + (throttle && speedMag < 2 ? 1800 : 0);
     this.rpm = THREE.MathUtils.lerp(this.rpm, THREE.MathUtils.clamp(targetRpm, 950, 7400), 1 - Math.exp(-14 * dt));
 
-    this.landingPitchKick = THREE.MathUtils.lerp(this.landingPitchKick || 0, 0, 1 - Math.exp(-10 * dt));
-    const dynamicPitch = -netForwardAccel * 0.0026 + this.landingPitchKick;
-    const dynamicRoll = isAirborne ? 0 : (this.angularVel * speedMag) * 0.0032 * (carPhys.rollFactor ?? 1.0);
-    this.pitch = (this.slopePitch || 0) + THREE.MathUtils.clamp(dynamicPitch, -0.065, 0.085);
-    this.roll = (this.slopeRoll || 0) + THREE.MathUtils.clamp(dynamicRoll, -0.075, 0.075);
+    this.landingPitchKick = THREE.MathUtils.lerp(this.landingPitchKick || 0, 0, 1 - Math.exp(-9 * dt));
+    const targetDynPitch = THREE.MathUtils.clamp(-netForwardAccel * 0.0026 + this.landingPitchKick, -0.065, 0.085);
+    const targetDynRoll = isAirborne ? 0 : THREE.MathUtils.clamp((this.angularVel * speedMag) * 0.0036 * (carPhys.rollFactor ?? 1.0), -0.082, 0.082);
+    this._dynPitch = THREE.MathUtils.lerp(this._dynPitch || 0, targetDynPitch, 1 - Math.exp(-8.5 * dt));
+    this._dynRoll = THREE.MathUtils.lerp(this._dynRoll || 0, targetDynRoll, 1 - Math.exp(-7.2 * dt));
+    this.pitch = (this.slopePitch || 0) + this._dynPitch;
+    this.roll = (this.slopeRoll || 0) + this._dynRoll;
 
-    // Step realistic gravity, weighted suspension landing & roof-scrape rollover physics
+    // Step heavy realistic gravity, planted suspension landing & roof-scrape rollover physics
     if (this.airHeight > 0 || this.airVelY > 0) {
-      this.airVelY -= 17.5 * dt;
+      this.airVelY -= 40.0 * dt;
       this.airHeight += this.airVelY * dt;
       if (this.airHeight <= 0) {
         const preLandVelY = this.airVelY;
         this.airHeight = 0;
-        this.landingPitchKick = THREE.MathUtils.clamp(-preLandVelY * 0.012, 0.018, 0.095);
-        if (preLandVelY < -6.2) {
-          this.airVelY = -preLandVelY * 0.16; // Weighted realistic suspension rebound
-          if (preLandVelY < -11.0) {
-            this.lastWallImpact = Math.max(this.lastWallImpact, Math.min(0.65, -preLandVelY / 22));
+        this.landingPitchKick = THREE.MathUtils.clamp(-preLandVelY * 0.009, 0.014, 0.085);
+        this.pitch = (this.slopePitch || 0) + THREE.MathUtils.clamp(-netForwardAccel * 0.0026 + this.landingPitchKick, -0.065, 0.085);
+        if (preLandVelY < -10.5) {
+          // Pure damped suspension absorption on landing without secondary tire micro-bounce
+          this.airVelY = 0;
+          if (preLandVelY < -14.0) {
+            this.lastWallImpact = Math.max(this.lastWallImpact, Math.min(0.65, -preLandVelY / 26));
           }
           // Scrub angular spin on tarmac hit
           this.flipRollVel *= 0.65;
           this.flipPitchVel *= 0.55;
         } else {
           this.airVelY = 0;
+        }
+        if (hits > 0 && Math.abs(this.flipRoll) < 0.65 && Math.abs(this.flipPitch) < 0.65) {
+          const landSupportY = this._computeSupportY(
+            wheelY, this._groundHitsMask, wOffX, wOffFront, wOffRear,
+            this.pitch + this.flipPitch, this.roll + this.flipRoll,
+            this._stepCenterG, this._stepCenterOnRoad, this._stepAvgY
+          );
+          if (this.position.y < landSupportY) this.position.y = landSupportY;
         }
       }
       this.flipRoll += this.flipRollVel * dt;
@@ -1143,6 +1690,17 @@ export class CarPhysics {
         this.upsideDownTimer = 0;
         this.flipRoll = THREE.MathUtils.lerp(this.flipRoll, 0, 1 - Math.exp(-11 * dt));
         this.flipPitch = THREE.MathUtils.lerp(this.flipPitch, 0, 1 - Math.exp(-11 * dt));
+      }
+      if (hits > 0 && Math.abs(this.flipRoll) < 0.65 && Math.abs(this.flipPitch) < 0.65) {
+        const finalSupWheels = this.isAI ? wheelY : this._supportWheelY;
+        const finalSupportY = this._computeSupportY(
+          finalSupWheels, this._groundHitsMask, wOffX, wOffFront, wOffRear,
+          this.pitch + this.flipPitch, this.roll + this.flipRoll,
+          this._stepCenterG, this._stepCenterOnRoad, this._stepAvgY
+        );
+        if (this.position.y < finalSupportY) {
+          this.position.y = finalSupportY;
+        }
       }
     }
 
@@ -1282,5 +1840,41 @@ export class CarPhysics {
         other.position.z -= nz * overlap * (1 - pushSelf);
       }
     }
+  }
+
+  _clampToTrackCorridor(mapCfg, applyBounce = true) {
+    const proj = this.trackProgress.project(this.position, this.hintIndex);
+    this.hintIndex = proj.index;
+    const maxCorridor =
+      typeof mapCfg?.getMaxCorridorWidth === 'function'
+        ? mapCfg.getMaxCorridorWidth(proj.index, proj)
+        : (mapCfg?.maxCorridorWidth ?? 24);
+
+    if (proj.distanceFromCenter > maxCorridor) {
+      let cx = proj.point.x - this.position.x;
+      let cz = proj.point.z - this.position.z;
+      const cl = Math.hypot(cx, cz) || 1;
+      cx /= cl;
+      cz /= cl;
+      const push = proj.distanceFromCenter - maxCorridor;
+      this.position.x += cx * push;
+      this.position.z += cz * push;
+      if (applyBounce) {
+        const vn = this.velocity.x * cx + this.velocity.z * cz;
+        if (vn < 0) {
+          const imp = Math.abs(vn);
+          if (imp > 3.2) {
+            this.lastWallImpact = Math.max(this.lastWallImpact, Math.min(1, imp / 22));
+            this.velocity.x -= 1.02 * vn * cx;
+            this.velocity.z -= 1.02 * vn * cz;
+            this.velocity.multiplyScalar(Math.max(0.94, 1 - (imp - 2.2) * 0.008));
+          } else {
+            this.velocity.x -= vn * cx;
+            this.velocity.z -= vn * cz;
+          }
+        }
+      }
+    }
+    return proj;
   }
 }

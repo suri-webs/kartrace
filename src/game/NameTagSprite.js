@@ -4,14 +4,27 @@ import * as THREE from 'three';
 export const SQUAD_SLOT_CSS = ['#eab308', '#f97316', '#38bdf8', '#22c55e'];
 export const SQUAD_SLOT_HEX = [0xeab308, 0xf97316, 0x38bdf8, 0x22c55e];
 
+export function getCarTagHeight(carModel = null, carId = null, hasWeapon = false) {
+  const isTallOpen = carId === 'steam_car' || (carModel?.seat?.y ?? 1.08) > 1.50;
+  const baseH = isTallOpen
+    ? 2.02
+    : Math.max(1.52, ((carModel?.halfH ?? 0.62) * 2) + 0.24);
+  return baseH + (hasWeapon ? 0.22 : 0);
+}
+
 export function createCarNameTag({
   name = 'RACER',
   slotIndex = 0,
   health = 1,
   isSpeaking = false,
   isMicOn = false,
-  heightOffset = 1.84
+  heightOffset = null,
+  carModel = null,
+  carId = null
 } = {}) {
+  const resolvedBaseY = Number.isFinite(heightOffset)
+    ? heightOffset
+    : getCarTagHeight(carModel, carId, Boolean(carModel?.roofMountPivot?.visible));
   const canvas = document.createElement('canvas');
   canvas.width = 320;
   canvas.height = 72;
@@ -31,8 +44,16 @@ export function createCarNameTag({
   const sprite = new THREE.Sprite(mat);
   // Compact car-width nameplate (~1.48m wide x 0.34m tall) floating just above the roof
   sprite.scale.set(1.48, 0.34, 1);
-  sprite.position.set(0, heightOffset, 0);
+  sprite.position.set(0, resolvedBaseY, 0);
   sprite.renderOrder = 10;
+
+  let boundCarModel = carModel;
+  let boundCarId = carId;
+  const syncHeight = (hasWeaponOpt) => {
+    if (!boundCarModel && hasWeaponOpt === undefined) return;
+    const weaponVis = hasWeaponOpt !== undefined ? Boolean(hasWeaponOpt) : Boolean(boundCarModel?.roofMountPivot?.visible);
+    sprite.position.y = getCarTagHeight(boundCarModel, boundCarId, weaponVis);
+  };
 
   let lastKey = '';
 
@@ -130,7 +151,17 @@ export function createCarNameTag({
 
   return {
     sprite,
-    update(opts) {
+    setCarModel(nextCar, nextCarId = null) {
+      boundCarModel = nextCar || null;
+      boundCarId = nextCarId;
+      syncHeight();
+    },
+    update(opts = {}) {
+      if (opts.carModel !== undefined) {
+        boundCarModel = opts.carModel;
+        if (opts.carId !== undefined) boundCarId = opts.carId;
+      }
+      syncHeight(opts.hasWeapon);
       redraw(opts);
     },
     setVisible(v) {

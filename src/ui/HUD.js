@@ -75,6 +75,8 @@ export class HUD {
     this.elTrackTitle = document.getElementById('hud-track-name');
     this.bannerTimer = 0;
     this._minimapFrame = 0;
+    this._minimapAccum = 0.1;
+    this._smoothRpm = 1100;
     this._cache = {};
 
     // Preload driver portraits & pre-bake 56x56 circular offscreen canvases (zero runtime clip/blur stalls!)
@@ -260,8 +262,8 @@ export class HUD {
     const vw = this._viewW || window.innerWidth || 1280;
     const vh = this._viewH || window.innerHeight || 720;
     if (this.elAimReticle) {
-      const rx = Math.round(aim.screenX * vw - 24);
-      const ry = Math.round(aim.screenY * vh - 24);
+      const rx = (aim.screenX * vw - 24).toFixed(1);
+      const ry = (aim.screenY * vh - 24).toFixed(1);
       this.elAimReticle.style.transform = `translate3d(${rx}px, ${ry}px, 0)`;
       const isLocked = Boolean(aim.lockedTargetId);
       if (this._cache.aimLocked !== isLocked) {
@@ -277,8 +279,8 @@ export class HUD {
         this.elAimTargetBox.classList.toggle('hidden', !showBox);
       }
       if (showBox) {
-        const bx = Math.round(aim.lockX * vw - 33);
-        const by = Math.round(aim.lockY * vh - 33);
+        const bx = (aim.lockX * vw - 33).toFixed(1);
+        const by = (aim.lockY * vh - 33).toFixed(1);
         this.elAimTargetBox.style.transform = `translate3d(${bx}px, ${by}px, 0)`;
         const lockLabel = `LOCKED • ${String(aim.lockName || 'TARGET').toUpperCase()} • ${aim.lockDist}M`;
         if (this.elAimTargetTag && this._cache.aimLockLabel !== lockLabel) {
@@ -299,8 +301,8 @@ export class HUD {
         node.shown = true;
         node.el.classList.remove('hidden');
       }
-      const cx = Math.round(c.sx * vw - 21);
-      const cy = Math.round(c.sy * vh - 21);
+      const cx = (c.sx * vw - 21).toFixed(1);
+      const cy = (c.sy * vh - 21).toFixed(1);
       node.el.style.transform = `translate3d(${cx}px, ${cy}px, 0)`;
       const dText = `${c.dist}M`;
       if (node.distEl && node.text !== dText) {
@@ -367,11 +369,16 @@ export class HUD {
       this._cache.repairPct = repairPct;
       this._cache.canDrive = canDrive;
       if (this.elDrivePrompt) {
-        const showPrompt = isOnFoot && nearCarDoor && canDrive;
+        const showPrompt = isOnFoot && (!canDrive || nearCarDoor);
         this.elDrivePrompt.classList.toggle('hidden', !showPrompt);
         if (showPrompt) {
-          this.elDrivePrompt.classList.remove('repairing');
-          this.elDrivePrompt.innerHTML = '<kbd>E</kbd> DRIVE CAR';
+          if (!canDrive) {
+            this.elDrivePrompt.classList.add('repairing');
+            this.elDrivePrompt.textContent = `🔧 REPAIRING ${repairPct}%`;
+          } else {
+            this.elDrivePrompt.classList.remove('repairing');
+            this.elDrivePrompt.innerHTML = '<kbd>E</kbd> DRIVE CAR';
+          }
         }
       }
       if (this.elFootHint) {
@@ -416,9 +423,11 @@ export class HUD {
       this._cache.gear = gearText;
       this.elGear.textContent = gearText;
     }
-    const rpmNorm = Math.max(0, Math.min(1, rpm / 7400));
+    const safeDt = Math.min(0.05, Math.max(0.002, dt || 0.016));
+    this._smoothRpm += (rpm - this._smoothRpm) * (1 - Math.exp(-18 * safeDt));
+    const rpmNorm = Math.max(0, Math.min(1, this._smoothRpm / 7400));
     if (this.elRpmArc) {
-      const dashOff = (this._dialArcLen * (1 - rpmNorm)).toFixed(1);
+      const dashOff = (Math.round(this._dialArcLen * (1 - rpmNorm) * 2) * 0.5).toFixed(1);
       if (this._cache.rpmDash !== dashOff) {
         this._cache.rpmDash = dashOff;
         this.elRpmArc.setAttribute('stroke-dashoffset', dashOff);
@@ -569,8 +578,9 @@ export class HUD {
       this.updateRoster(roster);
     }
 
-    this._minimapFrame = (this._minimapFrame + 1) & 3;
-    if (this._minimapFrame === 0) {
+    this._minimapAccum = (this._minimapAccum || 0) + (dt || 0.016);
+    if (this._minimapAccum >= 0.075) {
+      this._minimapAccum = 0;
       this.drawMinimap(playerPos, aiCars, lootboxes, playerCharacterId);
     }
   }

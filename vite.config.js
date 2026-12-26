@@ -1,46 +1,44 @@
 import { defineConfig } from 'vite';
 import fs from 'fs';
 import path from 'path';
+import crypto from 'crypto';
 import { attachWebSocketServer } from './server/multiplayerServer.js';
 
+const GLB_ASSETS = [
+  // Cars
+  ['/cartoon_sports_car.glb', 'assets/models/cars/cartoon_sports_car.glb'],
+  ['/3d_awesome_cartoon_car.glb', 'assets/models/cars/3d_awesome_cartoon_car.glb'],
+  ['/fennec_-_rocket_league_car.glb', 'assets/models/cars/fennec_-_rocket_league_car.glb'],
+  ['/cyberpunk_car.glb', 'assets/models/cars/cyberpunk_car.glb'],
+  ['/modern_cartoon_sports_car.glb', 'assets/models/cars/modern_cartoon_sports_car.glb'],
+  ['/car.glb', 'assets/models/cars/car.glb'],
+  ['/flintstone_car.glb', 'assets/models/cars/flintstone_car.glb'],
+  ['/steam-powered_car.glb', 'assets/models/cars/steam-powered_car.glb'],
+  // Maps
+  ['/race_track.glb', 'assets/models/maps/race_track.glb'],
+  ['/map_slsg.glb', 'assets/models/maps/map_slsg.glb'],
+  ['/map_xs02.glb', 'assets/models/maps/map_xs02.glb'],
+  ['/map_hd.glb', 'assets/models/maps/map_hd.glb'],
+  ['/map_njxz.glb', 'assets/models/maps/map_njxz.glb'],
+  ['/map_xszy_03_900th_model.glb', 'assets/models/maps/map_xszy_03_900th_model.glb'],
+  // Weapons & props
+  ['/super_mario_box.glb', 'assets/models/weapons/super_mario_box.glb'],
+  ['/ultrakill_rocket_launcher_remake_fixed_fan_art.glb', 'assets/models/weapons/ultrakill_rocket_launcher_remake_fixed_fan_art.glb'],
+  ['/snow_conversor_snowball_launcher.glb', 'assets/models/weapons/snow_conversor_snowball_launcher.glb'],
+  ['/energy_gun.glb', 'assets/models/weapons/energy_gun.glb'],
+  // Characters
+  ['/racer_girl.glb', 'assets/models/characters/racer_girl.glb'],
+  ['/hinata_bikini.glb', 'assets/models/characters/hinata_bikini.glb'],
+  ['/hinata.glb', 'assets/models/characters/hinata.glb'],
+  ['/hooters_ingrid.glb', 'assets/models/characters/hooters_ingrid.glb'],
+  ['/asuka_langley_evangelion_t-pose_3d_model.glb', 'assets/models/characters/asuka_langley_evangelion_t-pose_3d_model.glb'],
+  ['/race_driver.glb', 'assets/models/characters/race_driver.glb']
+];
+
 function serveRootAssets() {
-  // Maps public runtime URLs -> organized assets/ subfolders
+  // Maps public runtime URLs -> organized assets/ subfolders (active assets only, excluding unused dead GLBs)
   const assetMap = new Map([
-    // Cars
-    ['/cartoon_sports_car.glb', 'assets/models/cars/cartoon_sports_car.glb'],
-    ['/3d_awesome_cartoon_car.glb', 'assets/models/cars/3d_awesome_cartoon_car.glb'],
-    ['/fennec_-_rocket_league_car.glb', 'assets/models/cars/fennec_-_rocket_league_car.glb'],
-    ['/cyberpunk_car.glb', 'assets/models/cars/cyberpunk_car.glb'],
-    ['/modern_cartoon_sports_car.glb', 'assets/models/cars/modern_cartoon_sports_car.glb'],
-    ['/car.glb', 'assets/models/cars/car.glb'],
-    ['/flintstone_car.glb', 'assets/models/cars/flintstone_car.glb'],
-    ['/steam-powered_car.glb', 'assets/models/cars/steam-powered_car.glb'],
-    ['/hcr_race_car.glb', 'assets/models/cars/hcr_race_car.glb'],
-    ['/hcr2_rally_car.glb', 'assets/models/cars/hcr2_rally_car.glb'],
-    ['/hcr2_sports_car.glb', 'assets/models/cars/hcr2_sports_car.glb'],
-    ['/hunter_toy_bootlegger.glb', 'assets/models/cars/hunter_toy_bootlegger.glb'],
-    ['/moonlace_-_carriage.glb', 'assets/models/cars/moonlace_-_carriage.glb'],
-    // Maps
-    ['/race_track.glb', 'assets/models/maps/race_track.glb'],
-    ['/map_slsg.glb', 'assets/models/maps/map_slsg.glb'],
-    ['/map_xs02.glb', 'assets/models/maps/map_xs02.glb'],
-    ['/map_hd.glb', 'assets/models/maps/map_hd.glb'],
-    ['/map_njxz.glb', 'assets/models/maps/map_njxz.glb'],
-    ['/map_xszy_03_900th_model.glb', 'assets/models/maps/map_xszy_03_900th_model.glb'],
-    ['/map_cjscc_01.glb', 'assets/models/maps/map_cjscc_01.glb'],
-    // Weapons & props
-    ['/super_mario_box.glb', 'assets/models/weapons/super_mario_box.glb'],
-    ['/ultrakill_rocket_launcher_remake_fixed_fan_art.glb', 'assets/models/weapons/ultrakill_rocket_launcher_remake_fixed_fan_art.glb'],
-    ['/snow_conversor_snowball_launcher.glb', 'assets/models/weapons/snow_conversor_snowball_launcher.glb'],
-    ['/energy_gun.glb', 'assets/models/weapons/energy_gun.glb'],
-    ['/drone.glb', 'assets/models/weapons/drone.glb'],
-    // Characters
-    ['/racer_girl.glb', 'assets/models/characters/racer_girl.glb'],
-    ['/hinata_bikini.glb', 'assets/models/characters/hinata_bikini.glb'],
-    ['/hinata.glb', 'assets/models/characters/hinata.glb'],
-    ['/hooters_ingrid.glb', 'assets/models/characters/hooters_ingrid.glb'],
-    ['/asuka_langley_evangelion_t-pose_3d_model.glb', 'assets/models/characters/asuka_langley_evangelion_t-pose_3d_model.glb'],
-    ['/race_driver.glb', 'assets/models/characters/race_driver.glb'],
+    ...GLB_ASSETS,
     // Loading backgrounds
     ['/boot-bg.jpg', 'assets/images/loading/boot-bg.jpg'],
     ['/boot-bg-coastal.jpg', 'assets/images/loading/boot-bg-coastal.jpg'],
@@ -137,8 +135,22 @@ function serveRootAssets() {
   };
 }
 
+function computeGlbAssetHashes() {
+  const hashes = {};
+  for (const [pubUrl, relSrc] of GLB_ASSETS) {
+    try {
+      const buf = fs.readFileSync(path.resolve(process.cwd(), relSrc));
+      hashes[pubUrl] = crypto.createHash('sha1').update(buf).digest('hex').slice(0, 8);
+    } catch { }
+  }
+  return hashes;
+}
+
 export default defineConfig({
   plugins: [serveRootAssets()],
+  define: {
+    __ASSET_HASHES__: JSON.stringify(computeGlbAssetHashes())
+  },
   server: {
     port: 5173,
     open: false

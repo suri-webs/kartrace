@@ -30,7 +30,8 @@ export class AIRacer {
       name: this.name,
       slotIndex: Number(gridSlot) || 0,
       health: 1,
-      heightOffset: 1.84
+      carModel: this.car,
+      carId: this.carId
     });
     this.car.root.add(this._tag.sprite);
 
@@ -42,7 +43,7 @@ export class AIRacer {
       carProfile: getCarMeta(carId).physics,
       isAI: true
     });
-    this.physics.setCarDimensions(this.car.halfW, this.car.halfL);
+    this.physics.setCarDimensions(this.car.halfW, this.car.halfL, this.car.wheelFootprint);
     this._right = new THREE.Vector3();
     this._blkRight = new THREE.Vector3();
     this._peerList = [];
@@ -67,7 +68,12 @@ export class AIRacer {
     this.parked = false;
     this.finishTimeMs = 0;
     this.stuckTimer = 0;
+    this.barrierTrapTimer = 0;
+    this.noProgressTimer = 0;
+    this._progAnchor = 0;
     this.smoothAiSteer = 0;
+    this.smoothWallSteer = 0;
+    this.smoothCornerSpeed = null;
     this.avoidLatTarget = null;
     this.avoidSide = 1;
     this.avoidHoldTimer = 0;
@@ -181,7 +187,12 @@ export class AIRacer {
     this.parked = false;
     this.finishTimeMs = 0;
     this.stuckTimer = 0;
+    this.barrierTrapTimer = 0;
+    this.noProgressTimer = 0;
+    this._progAnchor = 0;
     this.smoothAiSteer = 0;
+    this.smoothWallSteer = 0;
+    this.smoothCornerSpeed = null;
     this.avoidLatTarget = null;
     this.avoidSide = 1;
     this.avoidHoldTimer = 0;
@@ -208,7 +219,7 @@ export class AIRacer {
     this.progress = proj.progress;
     this.lastProgress = proj.progress;
     this.totalProgress = proj.progress - 1;
-    this.syncVisual(0.016, false);
+    this.syncVisual(0.5, false);
   }
 
   applyImpact(dirX, dirZ, strength, hitSpeed = 10) {
@@ -641,6 +652,7 @@ export class AIRacer {
     let closestBlkLatRel = 0;
     let closestBlk = null;
     let closestBlkHalfSpan = 1.6;
+    let closestBlkSpd = 999;
     const scanBlocker = (other) => {
       if (!other || other === this || !other.position) return;
       if (Math.abs(this.position.y - other.position.y) > 2.4) return;
@@ -671,6 +683,7 @@ export class AIRacer {
         closestBlkLatRel = latRel;
         closestBlk = other;
         closestBlkHalfSpan = Math.max(1.25, halfSpanRight);
+        closestBlkSpd = otherSpd;
       }
     };
 
@@ -794,8 +807,10 @@ export class AIRacer {
       const centerLen = 4.2 + Math.min(3.0, Math.max(0, fwdSpd) * 0.14);
       this._whiskerOrigin.set(this.position.x, this.position.y + 0.52, this.position.z);
 
+      // Update front L/R immediately when near outer walls/corners so avoid steering never lags 3 frames
+      const nearWallOrEdge = proj.distanceFromCenter > 3.2 || this._cachedDistC < 5.5;
       this._whiskerTick = (this._whiskerTick + 1) % 3;
-      if (this._whiskerTick === 0) {
+      if (nearWallOrEdge || this._whiskerTick === 0) {
         const angL = this.physics.yaw + 0.38;
         this._whiskerDir.set(Math.sin(angL), 0, Math.cos(angL));
         const hitL = this.track.probeWall(this._whiskerOrigin, this._whiskerDir, probeLen);
@@ -805,7 +820,8 @@ export class AIRacer {
         this._whiskerDir.set(Math.sin(angR), 0, Math.cos(angR));
         const hitR = this.track.probeWall(this._whiskerOrigin, this._whiskerDir, probeLen);
         this._cachedDistR = hitR ? hitR.distance : Infinity;
-      } else if (this._whiskerTick === 1) {
+      }
+      if (this._whiskerTick === 1) {
         const angWL = this.physics.yaw + 0.88;
         this._whiskerDir.set(Math.sin(angWL), 0, Math.cos(angWL));
         const hitWL = this.track.probeWall(this._whiskerOrigin, this._whiskerDir, wideLen);
@@ -815,7 +831,7 @@ export class AIRacer {
         this._whiskerDir.set(Math.sin(angWR), 0, Math.cos(angWR));
         const hitWR = this.track.probeWall(this._whiskerOrigin, this._whiskerDir, wideLen);
         this._cachedDistWR = hitWR ? hitWR.distance : Infinity;
-      } else {
+      } else if (nearWallOrEdge || this._whiskerTick === 2) {
         this._whiskerDir.set(fx, 0, fz);
         const hitC = this.track.probeWall(this._whiskerOrigin, this._whiskerDir, centerLen);
         this._cachedDistC = hitC ? hitC.distance : Infinity;
@@ -840,15 +856,25 @@ export class AIRacer {
       }
     }
 
-    const rawSteer = THREE.MathUtils.clamp((yawDiff - this.physics.angularVel * 0.14) / 0.38 + wallAvoidSteer, -1, 1);
-    const steerRate = Math.abs(yawDiff) > 0.25 || this.avoidHoldTimer > 0 || centerWallClose ? 16.5 : 10.5;
+    this.smoothWallSteer = THREE.MathUtils.lerp(this.smoothWallSteer || 0, wallAvoidSteer, 1 - Math.exp(-12.5 * dt));
+    const rawSteer = THREE.MathUtils.clamp((yawDiff - this.physics.angularVel * 0.14) / 0.38 + this.smoothWallSteer, -1, 1);
+    const steerRate = Math.abs(yawDiff) > 0.25 || this.avoidHoldTimer > 0 || centerWallClose ? 14.5 : 9.5;
     this.smoothAiSteer = THREE.MathUtils.lerp(this.smoothAiSteer || 0, rawSteer, 1 - Math.exp(-steerRate * dt));
     let steer = this.smoothAiSteer;
 
+    this.smoothCornerSpeed = this.smoothCornerSpeed === null
+      ? cornerSpeed
+      : THREE.MathUtils.lerp(this.smoothCornerSpeed, cornerSpeed, 1 - Math.exp(-6.5 * dt));
     const inBlockerCone = hasBypassTarget && closestBlkD < 5.0 && Math.abs(closestBlkLatRel) < closestBlkHalfSpan + selfHalfW + 0.35;
-    const targetCruiseSpd = inBlockerCone
-      ? Math.min(cornerSpeed, Math.max(16.5 * this.paceFactor * mapSpeedScale, cornerSpeed * 0.85))
-      : cornerSpeed;
+    const gapLimit = closestBlk && inBlockerCone && closestBlkD < 6.2 && Math.abs(closestBlkLatRel) < closestBlkHalfSpan + selfHalfW + 0.10
+      ? Math.max(0, closestBlkSpd + (closestBlkD - 3.9) * 1.8)
+      : Infinity;
+    const targetCruiseSpd = Math.min(
+      inBlockerCone
+        ? Math.min(this.smoothCornerSpeed, Math.max(16.5 * this.paceFactor * mapSpeedScale, this.smoothCornerSpeed * 0.85))
+        : this.smoothCornerSpeed,
+      gapLimit
+    );
     const overspeed = fwdSpd - targetCruiseSpd;
     let throttleAmount = 0;
     let brakeAmount = 0;
@@ -872,16 +898,17 @@ export class AIRacer {
       brakeAmount = 1.0;
       throttleAmount = 0;
       steer = wantNoseRight * 0.92;
-    } else if (overspeed > 1.0 && !hasBypassTarget) {
-      brakeAmount = THREE.MathUtils.clamp((overspeed - 1.0) / 4.8, 0.24, 1.0);
-    } else if (overspeed > 3.5 && inBlockerCone) {
-      // Lift off slightly while steering around instead of slamming full brakes behind player
-      throttleAmount = 0.25;
-      brakeAmount = 0.22;
-    } else if (fwdSpd < targetCruiseSpd) {
-      throttleAmount = THREE.MathUtils.clamp((targetCruiseSpd - fwdSpd) / 3.0 + 0.65, 0.55, 1.0);
+    } else if (overspeed > 2.4 && !hasBypassTarget) {
+      brakeAmount = THREE.MathUtils.clamp((overspeed - 2.4) / 5.8, 0, 1.0);
+    } else if (overspeed > 4.2 && inBlockerCone) {
+      // Gentle progressive slow while steering around instead of abrupt full brake slams
+      throttleAmount = 0.22;
+      brakeAmount = THREE.MathUtils.clamp((overspeed - 4.2) / 5.0, 0, 0.45);
+    } else if (fwdSpd < targetCruiseSpd - 0.2) {
+      throttleAmount = THREE.MathUtils.clamp((targetCruiseSpd - fwdSpd) / 4.2 + 0.14, 0.12, 1.0);
     } else {
-      throttleAmount = hasBypassTarget ? 0.82 : 0.28;
+      // Smooth coast deadband prevents brake-on/brake-off pitch chatter
+      throttleAmount = hasBypassTarget ? 0.55 : 0;
     }
 
     const telem = this.physics.step(
@@ -898,8 +925,60 @@ export class AIRacer {
 
     handleCommonTelem(telem);
 
+    const recoverOntoTrack = () => {
+      this.stuckTimer = 0;
+      this.barrierTrapTimer = 0;
+      this.noProgressTimer = 0;
+      this.reverseAvoidTimer = 0;
+      const rProj = this.trackProgress.project(this.position, this.hintIndex);
+      const recYaw = Math.atan2(rProj.tangent.x, rProj.tangent.z);
+      const rRx = -rProj.tangent.z;
+      const rRz = rProj.tangent.x;
+      const escapeSide = this.avoidLatTarget !== null
+        ? (this.avoidLatTarget >= selfCenterLat ? 1 : -1)
+        : (selfCenterLat >= 0 ? -1 : 1);
+      const escapeLat = THREE.MathUtils.clamp(escapeSide * 3.0, -safeHalf + 0.8, safeHalf - 0.8);
+      const recPos = this._recPos.copy(rProj.point);
+      recPos.x += rRx * escapeLat + rProj.tangent.x * 2.5;
+      recPos.z += rRz * escapeLat + rProj.tangent.z * 2.5;
+      this.physics.resetToPose(recPos, recYaw);
+      this.physics.velocity.set(Math.sin(recYaw) * 8, 0, Math.cos(recYaw) * 8);
+      this._progAnchor = this.totalProgress;
+    };
+
+    // Detect if the bot got bounced/pushed outside a guardrail (wall sits directly between bot & centerline)
+    if (proj.distanceFromCenter > 4.2 && (moveSpd < 4.5 || proj.distanceFromCenter > safeHalf + 1.2) && this.track?.probeWall) {
+      const toCenterX = proj.point.x - this.position.x;
+      const toCenterZ = proj.point.z - this.position.z;
+      const toCenterDist = Math.hypot(toCenterX, toCenterZ);
+      if (toCenterDist > 2.0) {
+        this._whiskerOrigin.set(this.position.x, this.position.y + 0.52, this.position.z);
+        this._whiskerDir.set(toCenterX / toCenterDist, 0, toCenterZ / toCenterDist);
+        const trapHit = this.track.probeWall(this._whiskerOrigin, this._whiskerDir, toCenterDist - 0.5);
+        if (trapHit && trapHit.face && Math.abs(trapHit.face.normal.y) < 0.6) {
+          this.barrierTrapTimer += dt;
+        } else {
+          this.barrierTrapTimer = 0;
+        }
+      } else {
+        this.barrierTrapTimer = 0;
+      }
+    } else {
+      this.barrierTrapTimer = 0;
+    }
+
+    // Track meaningful forward progress so sliding endlessly along an outer fence still rescues cleanly
+    if (Math.abs(this.totalProgress - this._progAnchor) > 0.008) {
+      this._progAnchor = this.totalProgress;
+      this.noProgressTimer = 0;
+    } else if (Math.abs(this.physics.flipRoll) < 0.8 && this.physics.airHeight < 0.4) {
+      this.noProgressTimer += dt;
+    }
+
     // Try reversing briefly if pinned before advancing laterally around roadblock
-    if (moveSpd < 1.5 && Math.abs(this.physics.flipRoll) < 0.8) {
+    if (this.barrierTrapTimer > 0.75 || this.noProgressTimer > 3.6) {
+      recoverOntoTrack();
+    } else if (moveSpd < 1.5 && Math.abs(this.physics.flipRoll) < 0.8) {
       this.stuckTimer += dt;
       if (this.stuckTimer > 0.95 && this.stuckTimer < 1.25 && this.reverseAvoidTimer <= 0) {
         this.reverseAvoidSide = this.avoidLatTarget !== null
@@ -907,21 +986,7 @@ export class AIRacer {
           : (selfCenterLat >= 0 ? -1 : 1);
         this.reverseAvoidTimer = 0.78;
       } else if (this.stuckTimer > 2.55) {
-        this.stuckTimer = 0;
-        this.reverseAvoidTimer = 0;
-        const rProj = this.trackProgress.project(this.position, this.hintIndex);
-        const recYaw = Math.atan2(rProj.tangent.x, rProj.tangent.z);
-        const rRx = -rProj.tangent.z;
-        const rRz = rProj.tangent.x;
-        const escapeSide = this.avoidLatTarget !== null
-          ? (this.avoidLatTarget >= selfCenterLat ? 1 : -1)
-          : (selfCenterLat >= 0 ? -1 : 1);
-        const escapeLat = THREE.MathUtils.clamp(escapeSide * 3.4, -safeHalf + 0.8, safeHalf - 0.8);
-        const recPos = this._recPos.copy(rProj.point);
-        recPos.x += rRx * escapeLat + rProj.tangent.x * 2.5;
-        recPos.z += rRz * escapeLat + rProj.tangent.z * 2.5;
-        this.physics.resetToPose(recPos, recYaw);
-        this.physics.velocity.set(Math.sin(recYaw) * 8, 0, Math.cos(recYaw) * 8);
+        recoverOntoTrack();
       }
     } else {
       this.stuckTimer = 0;

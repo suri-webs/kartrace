@@ -42,6 +42,7 @@ export class WeatherRain {
 
     this._carDropCount = 72;
     this._activeCarPtsRef = null;
+    this._activeCarNrmRef = null;
 
     // 1. Slanted Velocity-Stretched GPU Rain Streaks (1 draw call, zero CPU particle updates)
     const dropCount = 900;
@@ -299,9 +300,9 @@ export class WeatherRain {
 
           float dist = length(xz - uCamPos.xz);
           float roofMask = (uUnderRoof > 0.5) ? smoothstep(5.0, 11.0, dist) : 1.0;
-          float r = (0.06 + cycle * 0.20);
+          float r = (0.035 + cycle * 0.115);
           vec3 worldPos = vec3(xz.x + aCorner.x * r, splashY, xz.y + aCorner.y * r);
-          vAlpha = uRain * waterOk * roofMask * (1.0 - cycle) * (1.0 - smoothstep(10.0, 16.0, dist)) * 0.35;
+          vAlpha = uRain * waterOk * roofMask * (1.0 - cycle) * (1.0 - smoothstep(10.0, 16.0, dist)) * 0.24;
           gl_Position = projectionMatrix * viewMatrix * vec4(worldPos, 1.0);
         }
       `,
@@ -312,10 +313,11 @@ export class WeatherRain {
         void main() {
           if (vAlpha <= 0.004) discard;
           float d = length(vCorner);
-          float ring = smoothstep(0.55, 0.78, d) * (1.0 - smoothstep(0.84, 1.0, d));
-          float a = vAlpha * ring;
+          float ring = smoothstep(0.50, 0.76, d) * (1.0 - smoothstep(0.82, 1.0, d)) * 0.65;
+          float core = (1.0 - smoothstep(0.0, 0.42, d)) * (1.0 - vLife);
+          float a = vAlpha * max(ring, core);
           if (a <= 0.004) discard;
-          gl_FragColor = vec4(0.86, 0.94, 1.0, a);
+          gl_FragColor = vec4(0.82, 0.92, 1.0, a);
         }
       `,
       transparent: true,
@@ -331,10 +333,11 @@ export class WeatherRain {
     this.splashMesh.renderOrder = 5;
     scene.add(this.splashMesh);
 
-    // 3. GPU Raindrop Impact Splashes & Bead Streaks Directly on Car Roof / Hood / Windshield / Trunk
+    // 3. GPU Raindrop Beads & Micro-Splashes Hugging Car Roof / Hood / Windshield / Trunk Normals
     const carDrops = this._carDropCount;
     const cPos = new Float32Array(carDrops * 4 * 3);
     const cLocal = new Float32Array(carDrops * 4 * 3);
+    const cNorm = new Float32Array(carDrops * 4 * 3);
     const cCorners = new Float32Array(carDrops * 4 * 2);
     const cPhase = new Float32Array(carDrops * 4);
     const cIndices = new Uint16Array(carDrops * 6);
@@ -344,6 +347,7 @@ export class WeatherRain {
       const vBase = i * 4;
       for (let c = 0; c < 4; c++) {
         const vi = vBase + c;
+        cNorm[vi * 3 + 1] = 1;
         cCorners[vi * 2] = cQuad[c * 2];
         cCorners[vi * 2 + 1] = cQuad[c * 2 + 1];
         cPhase[vi] = ph;
@@ -359,6 +363,7 @@ export class WeatherRain {
     const cGeo = new THREE.BufferGeometry();
     cGeo.setAttribute('position', new THREE.BufferAttribute(cPos, 3));
     cGeo.setAttribute('aLocalPos', new THREE.BufferAttribute(cLocal, 3));
+    cGeo.setAttribute('aLocalNorm', new THREE.BufferAttribute(cNorm, 3));
     cGeo.setAttribute('aCorner', new THREE.BufferAttribute(cCorners, 2));
     cGeo.setAttribute('aPhase', new THREE.BufferAttribute(cPhase, 1));
     cGeo.setIndex(new THREE.BufferAttribute(cIndices, 1));
@@ -367,6 +372,7 @@ export class WeatherRain {
       uniforms: this.uniforms,
       vertexShader: /* glsl */ `
         attribute vec3 aLocalPos;
+        attribute vec3 aLocalNorm;
         attribute vec2 aCorner;
         attribute float aPhase;
         uniform float uTime;
@@ -388,22 +394,22 @@ export class WeatherRain {
             vLife = 0.0;
             return;
           }
-          float cycle = fract(uTime * 3.8 + aPhase);
+          float cycle = fract(uTime * 4.4 + aPhase);
           vLife = cycle;
-          // Shift spot subtly per drop cycle so beads sparkle naturally across roof & hood
-          float seedIdx = floor(uTime * 3.8 + aPhase);
-          float jx = (fract(sin(seedIdx * 12.9898 + aPhase * 78.233) * 43758.5453) - 0.5) * 0.16;
-          float jz = (fract(sin(seedIdx * 39.3467 + aPhase * 43.112) * 29481.1234) - 0.5) * 0.20;
 
-          float r = 0.022 + cycle * 0.068;
-          float speedStretch = clamp(uCarSpeed * 0.009, 0.0, 0.15) * cycle;
-          float lx = aLocalPos.x + jx + aCorner.x * r;
-          float ly = aLocalPos.y + 0.020 + (1.0 - cycle) * 0.015;
-          float lz = aLocalPos.z + jz - speedStretch * 0.55 + aCorner.y * (r + speedStretch * 0.65);
+          vec3 n = normalize(length(aLocalNorm) > 0.1 ? aLocalNorm : vec3(0.0, 1.0, 0.0));
+          // Align bead tangent strictly onto the local glass/roof surface so quads never hover flat over sloped windows
+          vec3 refFwd = abs(n.z) < 0.92 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0);
+          vec3 tangU = normalize(cross(n, refFwd));
+          vec3 tangV = normalize(cross(tangU, n));
 
-          vec4 worldPos = uCarMatrix * vec4(lx, ly, lz, 1.0);
+          float r = 0.008 + cycle * 0.016;
+          float speedStreak = clamp(uCarSpeed * 0.0038, 0.0, 0.065) * cycle;
+          vec3 localCenter = aLocalPos + n * 0.006 - tangV * (speedStreak * 0.45);
+          vec3 localPt = localCenter + tangU * (aCorner.x * r) + tangV * (aCorner.y * (r + speedStreak * 0.55));
 
-          vAlpha = uRain * (1.0 - cycle * 0.85) * 0.68;
+          vec4 worldPos = uCarMatrix * vec4(localPt, 1.0);
+          vAlpha = uRain * sin(cycle * 3.14159265) * (1.0 - cycle * 0.45) * 0.34;
           gl_Position = projectionMatrix * viewMatrix * worldPos;
         }
       `,
@@ -414,11 +420,11 @@ export class WeatherRain {
         void main() {
           if (vAlpha <= 0.004) discard;
           float d = length(vCorner);
-          float ring = smoothstep(0.45, 0.72, d) * (1.0 - smoothstep(0.80, 1.0, d));
-          float beadCore = (1.0 - smoothstep(0.0, 0.36, d)) * (1.0 - vLife * 0.75);
-          float a = vAlpha * max(ring, beadCore * 1.15);
+          float bead = exp(-d * d * 8.5);
+          float sheen = smoothstep(0.45, 0.72, d) * (1.0 - smoothstep(0.76, 1.0, d)) * 0.22;
+          float a = vAlpha * max(bead, sheen);
           if (a <= 0.004) discard;
-          gl_FragColor = vec4(0.88, 0.96, 1.0, a);
+          gl_FragColor = vec4(0.84, 0.94, 1.0, a);
         }
       `,
       transparent: true,
@@ -435,27 +441,39 @@ export class WeatherRain {
     scene.add(this.carDropMesh);
   }
 
-  setCarSurface(points) {
-    if (!points || points.length < 3 || this._activeCarPtsRef === points) return;
+  setCarSurface(points, normals = null) {
+    if (!points || points.length < 3) return;
+    if (this._activeCarPtsRef === points && this._activeCarNrmRef === normals) return;
     this._activeCarPtsRef = points;
+    this._activeCarNrmRef = normals;
     const attr = this.carDropMesh.geometry.attributes.aLocalPos;
+    const nAttr = this.carDropMesh.geometry.attributes.aLocalNorm;
     const arr = attr.array;
+    const nArr = nAttr.array;
     const count = this._carDropCount;
     const srcCount = Math.floor(points.length / 3);
+    const hasNorms = Boolean(normals && normals.length >= points.length);
     for (let i = 0; i < count; i++) {
       const si = (i % srcCount) * 3;
       const px = points[si];
       const py = points[si + 1];
       const pz = points[si + 2];
+      const nx = hasNorms ? normals[si] : 0;
+      const ny = hasNorms ? normals[si + 1] : 1;
+      const nz = hasNorms ? normals[si + 2] : 0;
       const vBase = i * 4;
       for (let c = 0; c < 4; c++) {
         const vi = (vBase + c) * 3;
         arr[vi] = px;
         arr[vi + 1] = py;
         arr[vi + 2] = pz;
+        nArr[vi] = nx;
+        nArr[vi + 1] = ny;
+        nArr[vi + 2] = nz;
       }
     }
     attr.needsUpdate = true;
+    nAttr.needsUpdate = true;
   }
 
   reset() {
@@ -477,6 +495,7 @@ export class WeatherRain {
     carRollPivot = null,
     carSpeed = 0,
     carRainPoints = null,
+    carRainNormals = null,
     isRacing = false,
     isNight = false,
     track = null
@@ -488,7 +507,7 @@ export class WeatherRain {
     this.uniforms.uCamPos.value.copy(camera.position);
     this.uniforms.uGroundY.value = groundY;
 
-    if (carRainPoints) this.setCarSurface(carRainPoints);
+    if (carRainPoints) this.setCarSurface(carRainPoints, carRainNormals);
     if (carRollPivot && this._activeCarPtsRef && this.rainIntensity > 0.015) {
       carRollPivot.updateMatrixWorld();
       this.uniforms.uCarMatrix.value.copy(carRollPivot.matrixWorld);

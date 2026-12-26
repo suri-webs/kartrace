@@ -119,7 +119,7 @@ export const CITY_SPEEDWAY_MAP = createStandardMapConfig({
       maxYDiff: 4.0
     });
   },
-  hideNodeCleanPrefixes: ['mini_map_road'],
+  hideNodeCleanPrefixes: ['mini_map_road', 'slsg0502'],
   hideMatPatterns: ['minimap', 'sky_slsg'],
   collisionOnlyMats: ['road_slsg_001__0'],
   roadPatterns: ['road_slsg_001__0', 'road_slsg_01', 'road_slsg_02', 'road_slsg_03'],
@@ -144,5 +144,16 @@ export const CITY_SPEEDWAY_MAP = createStandardMapConfig({
     fogNear: 240,
     fogFar: 720,
     sunIntensity: 1.65
-  }
+  },
+  roadLights: [
+    { pos: [-88.07, 4.0, 3.27], isStreetLamp: true },
+    { pos: [-93.5, 4.8, -22.0], isStreetLamp: true },
+    { pos: [-109.34, 9.9, -85.83], isHousePool: true, scale: 1.05 },
+    { pos: [-4.44, 8.5, -79.44], isHousePool: true, scale: 1.05 },
+    { pos: [103.58, 8.7, -78.11], isHousePool: true, scale: 1.05 },
+    { pos: [63.68, 2.9, 1.28], isStreetLamp: true },
+    { pos: [73.77, 6.6, 52.26], isHousePool: true, scale: 1.05 },
+    { pos: [-2.76, 3.8, 79.26], isStreetLamp: true },
+    { pos: [-76.22, 7.1, 102.98], isHousePool: true, scale: 1.05 }
+  ]
 });

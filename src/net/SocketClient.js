@@ -113,7 +113,7 @@ export class SocketClient {
       u.protocol = u.protocol === 'wss:' ? 'https:' : 'http:';
       u.pathname = '/health';
       u.search = '';
-      fetch(u.toString(), { mode: 'cors', cache: 'no-store' }).catch(() => {});
+      fetch(u.toString(), { mode: 'cors', cache: 'no-store' }).catch(() => { });
     } catch {
       // ignore invalid URL
     }

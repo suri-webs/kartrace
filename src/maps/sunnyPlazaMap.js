@@ -390,7 +390,7 @@ export const SUNNY_PLAZA_MAP = createStandardMapConfig({
     const side = (Number(gridSlot) || 0) % 2 === 0 ? -1 : 1;
     return clampOutsideFountain(x, z, side, 18.4);
   },
-  hideNodeCleanPrefixes: ['minimaproad', 'daoju02', 'barrieritem'],
+  hideNodeCleanPrefixes: ['minimaproad', 'daoju02', 'xszy304shui2', 'xszy041shuibo'],
   hideMatPatterns: ['minimap', 'sky_sxzy3', 'map_daoju'],
   collisionOnlyMats: ['road_xszy_001__0'],
   roadPatterns: ['road_xszy_001__0', 'road_xszy3_01', 'road_xszy3_06', 'road_xszy3_06_1', 'road_xszy3_08', 'xszy3_09', 'xszy3_05'],
@@ -436,6 +436,19 @@ export const SUNNY_PLAZA_MAP = createStandardMapConfig({
     fogFar: 720,
     sunIntensity: 1.65
   },
+  roadLights: [
+    { pos: [66.31, 29.86, -127.66], groundY: 22.68, curbY: 23.03, poolOffset: [1.9, -1.7], isStreetLamp: true },
+    { pos: [80.74, 29.86, -141.24], groundY: 22.68, curbY: 23.03, poolOffset: [-1.9, 1.7], isStreetLamp: true },
+    { pos: [118.90, 29.86, -95.98], groundY: 22.68, curbY: 23.03, poolOffset: [-1.9, 1.7], isStreetLamp: true },
+    { pos: [104.55, 29.86, -83.48], groundY: 22.68, curbY: 23.03, poolOffset: [1.9, -1.7], isStreetLamp: true },
+    { pos: [31.34, 29.86, -167.06], groundY: 22.68, curbY: 23.03, poolOffset: [1.9, -1.7], isStreetLamp: true },
+    { pos: [46.28, 29.86, -181.07], groundY: 22.68, curbY: 23.03, poolOffset: [-1.9, 1.7], isStreetLamp: true },
+    { pos: [124.28, 22.7, -32.72], groundY: 22.68, isHousePool: true, scale: 1.05 },
+    { pos: [95.44, 22.7, 47.30], groundY: 22.68, isHousePool: true, scale: 1.05 },
+    { pos: [-21.00, 22.7, 81.36], groundY: 22.68, isHousePool: true, scale: 1.05 },
+    { pos: [-86.97, 22.7, -48.91], groundY: 22.70, isHousePool: true, scale: 1.05 },
+    { pos: [-178.40, 22.7, -127.36], groundY: 22.72, isHousePool: true, scale: 1.05 }
+  ],
   decorateTrack(root) {
     root.add(buildFountainWaterDecor());
   }

@@ -5,6 +5,7 @@ import evilCatLaughSfx from '../audio/evil-cat-laugh.mp3';
 import tehelkaOmletteSfx from '../audio/tehelka-omlette.mp3';
 import chalooSfx from '../audio/chaloo.mp3';
 import freezeHitSfx from '../audio/teri-maa-ka-bosda-fat-jaga.mp3';
+import ammaBehenSfx from '../audio/amma-behen-py-ajaunga.mp3';
 
 const CUSTOM_SFX_URLS = {
   attackHit: cidLeLeSfx,
@@ -13,7 +14,8 @@ const CUSTOM_SFX_URLS = {
   flipRival: evilCatLaughSfx,
   collision: tehelkaOmletteSfx,
   raceStart: chalooSfx,
-  freezeHit: freezeHitSfx
+  freezeHit: freezeHitSfx,
+  repeatHit: ammaBehenSfx
 };
 
 function makeSaturationCurve(amount = 14) {
@@ -205,6 +207,9 @@ export class AudioEngine {
     this.lastImpactAt = 0;
     this._lastUpdateMs = 0;
     this._noiseBufCache = new Map();
+    this._customSfxCache = new Map();
+    this._customSfxLastAt = new Map();
+    this._victimLastHitAt = new Map();
     this._fanfareTimer = null;
     this.carId = 'cartoon_sports';
     this.profile = CAR_SOUND_PROFILES.cartoon_sports;
@@ -251,6 +256,7 @@ export class AudioEngine {
   }
 
   init() {
+    this.preloadCustomSfx();
     if (this.started) {
       if (this.ctx && this.ctx.state === 'suspended' && this.active && !this.muted) {
         this.ctx.resume();
@@ -514,6 +520,7 @@ export class AudioEngine {
 
     if (!this.active) {
       this.silenceDriveLoops();
+      this.stopCustomSfx();
       this._rampGain(this.master?.gain, 0, 0.04);
       this._fanfareTimer = setTimeout(() => {
         if (!this.active && this.ctx && this.ctx.state === 'running') {
@@ -533,6 +540,7 @@ export class AudioEngine {
     if (!this.started || !this.ctx) return;
     if (muted) {
       this.silenceDriveLoops();
+      this.stopCustomSfx();
       this._rampGain(this.master?.gain, 0, 0.04);
       setTimeout(() => {
         if (this.muted && this.ctx && this.ctx.state === 'running') {
@@ -875,6 +883,7 @@ export class AudioEngine {
 
     // Immediately zero out continuous engine & tire screech loops
     this.silenceDriveLoops();
+    this.stopCustomSfx();
     if (this.ctx.state === 'suspended') this.ctx.resume().catch(() => { });
     this._rampGain(this.master?.gain, 0.32, 0.02);
 
@@ -911,19 +920,66 @@ export class AudioEngine {
     }, 1050);
   }
 
-  _playCustomSfx(key, volume = 0.85, cooldownMs = 700, priority = 1, maxDurationMs = 0) {
-    if (this.muted || typeof Audio === 'undefined') return;
-    const url = CUSTOM_SFX_URLS[key];
-    if (!url) return;
+  _getOrCreateCustomAudio(key, url) {
     if (!this._customSfxCache) this._customSfxCache = new Map();
+    let el = this._customSfxCache.get(key);
+    if (!el && url && typeof Audio !== 'undefined') {
+      try {
+        el = new Audio(url);
+        el.preload = 'auto';
+        el.addEventListener?.('ended', () => {
+          if (this._activeCustomEl === el) {
+            this._activeCustomEl = null;
+            this._activeCustomPriority = 0;
+          }
+        });
+        this._customSfxCache.set(key, el);
+      } catch {
+        return null;
+      }
+    }
+    return el || null;
+  }
+
+  preloadCustomSfx() {
+    if (typeof Audio === 'undefined') return;
+    for (const [key, url] of Object.entries(CUSTOM_SFX_URLS)) {
+      if (url) this._getOrCreateCustomAudio(key, url);
+    }
+  }
+
+  stopCustomSfx() {
+    if (this._activeCustomStopTimer) {
+      clearTimeout(this._activeCustomStopTimer);
+      this._activeCustomStopTimer = null;
+    }
+    if (this._activeCustomEl) {
+      try {
+        this._activeCustomEl.pause();
+        this._activeCustomEl.currentTime = 0;
+      } catch {
+        // Ignore pause errors
+      }
+      this._activeCustomEl = null;
+    }
+    this._activeCustomPriority = 0;
+  }
+
+  resetHitTracking() {
+    this._victimLastHitAt?.clear();
+  }
+
+  _playCustomSfx(key, volume = 0.85, cooldownMs = 700, priority = 1, maxDurationMs = 0, nowMs = performance.now()) {
+    if (this.muted || typeof Audio === 'undefined') return false;
+    const url = CUSTOM_SFX_URLS[key];
+    if (!url) return false;
     if (!this._customSfxLastAt) this._customSfxLastAt = new Map();
-    const now = performance.now();
-    const last = this._customSfxLastAt.get(key) || 0;
-    if (now - last < cooldownMs) return;
+    const last = this._customSfxLastAt.get(key);
+    if (last !== undefined && nowMs - last < cooldownMs) return false;
 
     // Single-voice rule: never let two custom SFX clips play over each other.
     if (this._activeCustomEl && !this._activeCustomEl.paused && !this._activeCustomEl.ended) {
-      if (priority < (this._activeCustomPriority || 0)) return;
+      if (priority < (this._activeCustomPriority || 0)) return false;
       try {
         this._activeCustomEl.pause();
         this._activeCustomEl.currentTime = 0;
@@ -936,14 +992,9 @@ export class AudioEngine {
       this._activeCustomStopTimer = null;
     }
 
-    this._customSfxLastAt.set(key, now);
-
-    let el = this._customSfxCache.get(key);
-    if (!el) {
-      el = new Audio(url);
-      el.preload = 'auto';
-      this._customSfxCache.set(key, el);
-    }
+    const el = this._getOrCreateCustomAudio(key, url);
+    if (!el) return false;
+    this._customSfxLastAt.set(key, nowMs);
     this._activeCustomEl = el;
     this._activeCustomPriority = priority;
     try {
@@ -962,41 +1013,76 @@ export class AudioEngine {
             } catch {
               // Ignore pause errors
             }
+            this._activeCustomEl = null;
+            this._activeCustomPriority = 0;
           }
         }, maxDurationMs);
       }
+      return true;
     } catch {
-      // Ignore autoplay errors before user gesture
+      return false;
     }
   }
 
   playAttackHitSfx() {
-    this._playCustomSfx('attackHit', 0.9, 650, 3);
+    return this._playCustomSfx('attackHit', 0.9, 650, 3);
   }
 
-  playCarExplodeSfx() {
+  playCarExplodeSfx(nowMs = performance.now()) {
     // Stop around ~1.35s
-    this._playCustomSfx('carExplode', 0.95, 1550, 5, 1350);
+    return this._playCustomSfx('carExplode', 0.95, 1550, 5, 1350, nowMs);
   }
 
   playEnterCarSfx() {
-    this._playCustomSfx('enterCar', 0.85, 1200, 2);
+    return this._playCustomSfx('enterCar', 0.85, 1200, 2);
   }
 
   playFlipRivalSfx() {
     // Play once for 2 seconds when player flips a rival car
-    this._playCustomSfx('flipRival', 0.95, 2200, 4, 2000);
+    return this._playCustomSfx('flipRival', 0.95, 2200, 4, 2000);
   }
 
   playCollisionSfx() {
-    this._playCustomSfx('collision', 0.9, 1400, 1);
+    return this._playCustomSfx('collision', 0.9, 1400, 1);
   }
 
   playRaceStartSfx() {
-    this._playCustomSfx('raceStart', 0.95, 1500, 2);
+    return this._playCustomSfx('raceStart', 0.95, 1500, 2);
   }
 
-  playFreezeHitSfx() {
-    this._playCustomSfx('freezeHit', 0.95, 1600, 5);
+  playFreezeHitSfx(nowMs = performance.now()) {
+    return this._playCustomSfx('freezeHit', 0.95, 1600, 5, 0, nowMs);
+  }
+
+  playRepeatHitSfx(nowMs = performance.now()) {
+    return this._playCustomSfx('repeatHit', 0.95, 6000, 6, 0, nowMs);
+  }
+
+  /**
+   * Plays `amma-behen-py-ajaunga.mp3` once when an attacker hits a local player
+   * a second time within 5 seconds of a prior hit; otherwise plays normal hit SFX.
+   */
+  playPlayerWeaponHitSfx({ targetId = 'player', shooterId = null, weaponId = 'rocket', nowMs = performance.now(), windowMs = 5000 } = {}) {
+    const victimKey = targetId == null ? 'player' : String(targetId);
+    const isSelfHit = shooterId != null && targetId != null && String(shooterId) === victimKey;
+    if (!isSelfHit) {
+      if (!this._victimLastHitAt) this._victimLastHitAt = new Map();
+      const prevAt = this._victimLastHitAt.get(victimKey);
+      if (prevAt !== undefined) {
+        const elapsedMs = nowMs - prevAt;
+        if (elapsedMs >= 0 && elapsedMs <= windowMs) {
+          this._victimLastHitAt.delete(victimKey);
+          if (this.playRepeatHitSfx(nowMs)) return 'repeatHit';
+        }
+      }
+      this._victimLastHitAt.set(victimKey, nowMs);
+    }
+
+    if (weaponId === 'snowball') {
+      this.playFreezeHitSfx(nowMs);
+      return 'freezeHit';
+    }
+    this.playCarExplodeSfx(nowMs);
+    return 'carExplode';
   }
 }

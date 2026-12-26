@@ -10,6 +10,7 @@ export const GRAND_PRIX_MAP = createStandardMapConfig({
   laneSpread: 2.4,
   gridFirstBack: 10.0,
   gridRowStep: 7.5,
+  bucketCellSize: 260,
   speedScale: 0.42,
   accelScale: 0.50,
   maxCorridorWidth: 20,
@@ -42,5 +43,14 @@ export const GRAND_PRIX_MAP = createStandardMapConfig({
     fogNear: 200,
     fogFar: 620,
     sunIntensity: 1.55
-  }
+  },
+  roadLights: [
+    { pos: [14.0, 0.0, -40.0], isHousePool: true, scale: 1.15 },
+    { pos: [14.0, 0.0, -10.0], isHousePool: true, scale: 1.15 },
+    { pos: [14.0, 0.0, 20.0], isHousePool: true, scale: 1.15 },
+    { pos: [0.63, -0.4, -63.24], isStreetLamp: true },
+    { pos: [104.42, -1.4, -221.72], isHousePool: true, scale: 1.15 },
+    { pos: [178.56, -1.4, -171.54], isHousePool: true, scale: 1.15 },
+    { pos: [63.13, -1.4, 6.88], isHousePool: true, scale: 1.15 }
+  ]
 });

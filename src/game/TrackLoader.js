@@ -9,6 +9,10 @@ import { getTrackMeta } from '../data/trackCatalog.js';
 import { TrackProgress } from './TrackProgress.js';
 import { createWaterMaterial, updateWaterClock } from './WaterMaterial.js';
 import { matchesAny, buildTangentFilteredBoundaryWalls } from '../maps/mapBase.js';
+import { parseGlbFromCache } from './AssetCache.js';
+import { upgradeToClearcoatFlakeMaterial, getMapEnvironmentTexture } from './ClearcoatFlakeShader.js';
+
+export { getMapEnvironmentTexture };
 
 export const SURFACE = {
   ROAD: 0,
@@ -660,46 +664,670 @@ function subdivideWaterGeometry(geo, maxEdgeLen = 4.4, maxTris = 14000) {
   return res;
 }
 
-export function buildOutdoorEnvironment(renderer) {
-  const pmrem = new THREE.PMREMGenerator(renderer);
-  const envScene = new THREE.Scene();
+let sharedLampHaloTex = null;
+let sharedLampPoolTex = null;
+let sharedLampBeamTex = null;
 
-  const skyGeo = new THREE.SphereGeometry(50, 20, 12);
-  const skyMat = new THREE.ShaderMaterial({
-    side: THREE.BackSide,
-    vertexShader: `
-      varying vec3 vDir;
-      void main() {
-        vDir = normalize(position);
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+function getSharedLampHaloTexture() {
+  if (sharedLampHaloTex) return sharedLampHaloTex;
+  if (typeof document === 'undefined') return null;
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 128;
+  const ctx = c.getContext('2d');
+  if (ctx && typeof ctx.createRadialGradient === 'function') {
+    const g = ctx.createRadialGradient(64, 64, 2, 64, 64, 64);
+    g.addColorStop(0.0, 'rgba(255, 248, 214, 1.0)');
+    g.addColorStop(0.18, 'rgba(255, 214, 120, 0.88)');
+    g.addColorStop(0.50, 'rgba(255, 174, 58, 0.38)');
+    g.addColorStop(1.0, 'rgba(255, 140, 28, 0.0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 128, 128);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  sharedLampHaloTex = tex;
+  return tex;
+}
+
+function getSharedLampPoolTexture() {
+  if (sharedLampPoolTex) return sharedLampPoolTex;
+  if (typeof document === 'undefined') return null;
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 128;
+  const ctx = c.getContext('2d');
+  if (ctx && typeof ctx.createRadialGradient === 'function') {
+    const g = ctx.createRadialGradient(64, 64, 2, 64, 64, 64);
+    g.addColorStop(0.0, 'rgba(255, 224, 145, 0.96)');
+    g.addColorStop(0.38, 'rgba(255, 188, 86, 0.50)');
+    g.addColorStop(0.72, 'rgba(255, 152, 46, 0.16)');
+    g.addColorStop(1.0, 'rgba(255, 130, 28, 0.0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 128, 128);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  sharedLampPoolTex = tex;
+  return tex;
+}
+
+function getSharedLampBeamTexture() {
+  if (sharedLampBeamTex) return sharedLampBeamTex;
+  if (typeof document === 'undefined') return null;
+  const w = 128;
+  const h = 128;
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext('2d');
+  if (ctx && typeof ctx.createImageData === 'function') {
+    const img = ctx.createImageData(w, h);
+    const data = img.data;
+    for (let y = 0; y < h; y++) {
+      const ny = y / (h - 1);
+      const halfW = 0.11 + ny * 0.42;
+      const topRamp = Math.min(1, ny / 0.12);
+      const vFade = Math.pow(Math.max(0, 1 - ny), 1.85);
+      for (let x = 0; x < w; x++) {
+        const nx = (x - (w - 1) * 0.5) / ((w - 1) * 0.5);
+        const u = Math.min(1, Math.abs(nx) / halfW);
+        const hEdge = 1 - u * u;
+        const hFade = hEdge * hEdge * hEdge;
+        const a = Math.max(0, Math.min(1, topRamp * vFade * hFade));
+        const idx = (y * w + x) * 4;
+        data[idx] = 255;
+        data[idx + 1] = 196;
+        data[idx + 2] = 94;
+        data[idx + 3] = Math.round(a * 255);
       }
-    `,
-    fragmentShader: `
-      varying vec3 vDir;
-      void main() {
-        float h = clamp(vDir.y, -0.2, 1.0);
-        vec3 zenith = vec3(0.14, 0.40, 0.82);
-        vec3 midSky = vec3(0.42, 0.66, 0.92);
-        vec3 horizon = vec3(0.88, 0.93, 0.98);
-        vec3 ground = vec3(0.22, 0.28, 0.18);
-        vec3 col = h >= 0.0
-          ? mix(horizon, mix(midSky, zenith, pow(h, 0.7)), pow(h, 0.42))
-          : mix(horizon * 0.75, ground, pow(-h, 0.45));
-        vec3 sunDir = normalize(vec3(0.48, 0.62, 0.36));
-        float sunAmt = pow(max(dot(vDir, sunDir), 0.0), 64.0);
-        float sunHalo = pow(max(dot(vDir, sunDir), 0.0), 6.0);
-        col += vec3(1.0, 0.90, 0.72) * sunHalo * 0.24;
-        col += vec3(1.0, 0.95, 0.82) * sunAmt * 2.8;
-        gl_FragColor = vec4(col, 1.0);
+    }
+    ctx.putImageData(img, 0, 0);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  sharedLampBeamTex = tex;
+  return tex;
+}
+
+function splitLampFixtureGeometry(geometry, matrixWorld, mapId, roadLights) {
+  if (!geometry?.attributes?.position || !Array.isArray(roadLights) || !roadLights.length) return null;
+  const posAttr = geometry.attributes.position;
+  const normAttr = geometry.attributes.normal || null;
+  const uvAttr = geometry.attributes.uv || null;
+  const idx = geometry.index;
+  const triCount = idx ? Math.floor(idx.count / 3) : Math.floor(posAttr.count / 3);
+  if (!triCount) return null;
+
+  const isXszy = mapId === 'xszy';
+  const matchedTris = [];
+  const restTris = [];
+  const a = new THREE.Vector3();
+  const b = new THREE.Vector3();
+  const c = new THREE.Vector3();
+
+  for (let t = 0; t < triCount; t++) {
+    const i0 = idx ? idx.getX(t * 3) : t * 3;
+    const i1 = idx ? idx.getX(t * 3 + 1) : t * 3 + 1;
+    const i2 = idx ? idx.getX(t * 3 + 2) : t * 3 + 2;
+    a.fromBufferAttribute(posAttr, i0).applyMatrix4(matrixWorld);
+    b.fromBufferAttribute(posAttr, i1).applyMatrix4(matrixWorld);
+    c.fromBufferAttribute(posAttr, i2).applyMatrix4(matrixWorld);
+    const minY = Math.min(a.y, b.y, c.y);
+    const maxY = Math.max(a.y, b.y, c.y);
+    let isLamp = false;
+
+    for (let f = 0; f < roadLights.length; f++) {
+      const fx = roadLights[f];
+      const [bx, by, bz] = fx.pos;
+      const maxR = Math.max(
+        Math.hypot(a.x - bx, a.z - bz),
+        Math.hypot(b.x - bx, b.z - bz),
+        Math.hypot(c.x - bx, c.z - bz)
+      );
+      if (isXszy) {
+        if (maxR <= 0.54 && minY >= by - 0.36 && maxY <= by + 0.38) {
+          isLamp = true;
+          break;
+        }
+      } else if (fx.isLantern) {
+        if (maxR <= 0.75 && minY >= by - 1.60 && maxY <= by - 0.30) {
+          isLamp = true;
+          break;
+        }
+      } else {
+        if (maxR <= 0.98 && minY >= by - 0.35 && maxY <= by + 2.00) {
+          isLamp = true;
+          break;
+        }
       }
-    `
-  });
-  envScene.add(new THREE.Mesh(skyGeo, skyMat));
-  const rt = pmrem.fromScene(envScene, 0.04);
-  skyGeo.dispose();
-  skyMat.dispose();
-  pmrem.dispose();
-  return rt.texture;
+    }
+    if (isLamp) matchedTris.push(i0, i1, i2);
+    else restTris.push(i0, i1, i2);
+  }
+
+  if (!matchedTris.length) return null;
+
+  const buildSubGeo = (indices) => {
+    const out = new THREE.BufferGeometry();
+    const pArr = new Float32Array(indices.length * 3);
+    const nArr = normAttr ? new Float32Array(indices.length * 3) : null;
+    const uArr = uvAttr ? new Float32Array(indices.length * 2) : null;
+    for (let k = 0; k < indices.length; k++) {
+      const vi = indices[k];
+      pArr[k * 3] = posAttr.getX(vi);
+      pArr[k * 3 + 1] = posAttr.getY(vi);
+      pArr[k * 3 + 2] = posAttr.getZ(vi);
+      if (nArr) {
+        nArr[k * 3] = normAttr.getX(vi);
+        nArr[k * 3 + 1] = normAttr.getY(vi);
+        nArr[k * 3 + 2] = normAttr.getZ(vi);
+      }
+      if (uArr) {
+        uArr[k * 2] = uvAttr.getX(vi);
+        uArr[k * 2 + 1] = uvAttr.getY(vi);
+      }
+    }
+    out.setAttribute('position', new THREE.BufferAttribute(pArr, 3));
+    if (nArr) out.setAttribute('normal', new THREE.BufferAttribute(nArr, 3));
+    if (uArr) out.setAttribute('uv', new THREE.BufferAttribute(uArr, 2));
+    return out;
+  };
+
+  return {
+    lampGeo: buildSubGeo(matchedTris),
+    restGeo: restTris.length ? buildSubGeo(restTris) : null
+  };
+}
+
+function getNodeChainLower(obj) {
+  let out = '';
+  let cur = obj;
+  for (let i = 0; i < 4 && cur; i++) {
+    if (cur.name) out += ' ' + cur.name.toLowerCase();
+    cur = cur.parent;
+  }
+  return out;
+}
+
+function getAnimatedPropKind(mapId, chainLower, objLower) {
+  if (mapId === 'hd' && (objLower.includes('ht_fc') || chainLower.includes('barrier_item_ht_fc'))) return 'windmill';
+  if (mapId === 'city') {
+    if (chainLower.includes('sjfy_06_niao')) return 'bird';
+    if (chainLower.includes('xrht_yu')) return 'fish';
+  }
+  if (mapId === 'xszy') {
+    if (chainLower.includes('xszy3_xiaoniao')) return 'bird';
+    if (chainLower.includes('xszy3_yazi')) return 'duck';
+    if (chainLower.includes('xszy3_huoche')) return 'train';
+  }
+  return null;
+}
+
+function extractAnimatedPropMesh(obj, renderMat, animKind, seedIdx) {
+  const srcGeo = obj.geometry;
+  const posAttr = srcGeo?.attributes?.position;
+  if (!posAttr) return null;
+  const normAttr = srcGeo.attributes.normal || null;
+  const uvAttr = srcGeo.attributes.uv || null;
+  const idx = srcGeo.index;
+  const vertCount = idx ? idx.count : posAttr.count;
+  const posOut = new Float32Array(vertCount * 3);
+  const normOut = normAttr ? new Float32Array(vertCount * 3) : null;
+  const uvOut = uvAttr ? new Float32Array(vertCount * 2) : null;
+  const normalMat = normAttr ? new THREE.Matrix3().getNormalMatrix(obj.matrixWorld) : null;
+  const v = new THREE.Vector3();
+  const n = new THREE.Vector3();
+  const hasSkinned = Boolean(obj.isSkinnedMesh && typeof obj.getVertexPosition === 'function');
+  if (hasSkinned) obj.skeleton?.update?.();
+
+  let minX = Infinity, minY = Infinity, minZ = Infinity;
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  for (let k = 0; k < vertCount; k++) {
+    const vi = idx ? idx.getX(k) : k;
+    if (hasSkinned) obj.getVertexPosition(vi, v);
+    else v.fromBufferAttribute(posAttr, vi);
+    v.applyMatrix4(obj.matrixWorld);
+    posOut[k * 3] = v.x;
+    posOut[k * 3 + 1] = v.y;
+    posOut[k * 3 + 2] = v.z;
+    if (v.x < minX) minX = v.x;
+    if (v.y < minY) minY = v.y;
+    if (v.z < minZ) minZ = v.z;
+    if (v.x > maxX) maxX = v.x;
+    if (v.y > maxY) maxY = v.y;
+    if (v.z > maxZ) maxZ = v.z;
+    if (normOut && normalMat) {
+      n.fromBufferAttribute(normAttr, vi).applyMatrix3(normalMat).normalize();
+      normOut[k * 3] = n.x;
+      normOut[k * 3 + 1] = n.y;
+      normOut[k * 3 + 2] = n.z;
+    }
+    if (uvOut && uvAttr) {
+      uvOut[k * 2] = uvAttr.getX(vi);
+      uvOut[k * 2 + 1] = uvAttr.getY(vi);
+    }
+  }
+
+  const cx = (minX + maxX) * 0.5;
+  const cy = (minY + maxY) * 0.5;
+  const cz = (minZ + maxZ) * 0.5;
+  for (let k = 0; k < vertCount; k++) {
+    posOut[k * 3] -= cx;
+    posOut[k * 3 + 1] -= cy;
+    posOut[k * 3 + 2] -= cz;
+  }
+
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(posOut, 3));
+  if (normOut) g.setAttribute('normal', new THREE.BufferAttribute(normOut, 3));
+  else g.computeVertexNormals();
+  if (uvOut) g.setAttribute('uv', new THREE.BufferAttribute(uvOut, 2));
+
+  const mesh = new THREE.Mesh(g, renderMat);
+  mesh.position.set(cx, cy, cz);
+  mesh.frustumCulled = true;
+  return {
+    mesh,
+    kind: animKind,
+    basePos: new THREE.Vector3(cx, cy, cz),
+    phase: seedIdx * 1.9 + (cx * 0.05 + cz * 0.03),
+    spanX: maxX - minX,
+    spanZ: maxZ - minZ
+  };
+}
+
+// Verified [u0, v0, u1, v1] atlas UV masks per map & material for warm indoor house windows, lanterns, neon signs & track chevrons
+const NIGHT_ATLAS_SPECS = {
+  xszy: {
+    xszy3_10: {
+      warmWindows: [
+        [0.20, 0.74, 0.34, 0.83],
+        [0.50, 0.84, 0.64, 0.94],
+        [0.52, 0.11, 0.65, 0.17],
+        [0.43, 0.03, 0.74, 0.15],
+        [0.52, 0.25, 0.63, 0.32],
+        [0.75, 0.25, 0.86, 0.31],
+        [0.39, 0.61, 0.50, 0.74]
+      ],
+      neonSigns: [
+        [0.21, 0.15, 0.36, 0.35],
+        [0.33, 0.53, 0.50, 0.59],
+        [0.50, 0.54, 0.89, 0.66],
+        [0.26, 0.61, 0.35, 0.74]
+      ]
+    },
+    xszy3_11: {
+      warmWindows: [
+        [0.03, 0.26, 0.38, 0.55],
+        [0.49, 0.50, 0.72, 0.85],
+        [0.03, 0.57, 0.25, 0.77]
+      ],
+      lanterns: [[0.57, 0.29, 0.62, 0.45]],
+      neonSigns: [
+        [0.72, 0.02, 0.81, 0.48],
+        [0.83, 0.49, 0.93, 0.59]
+      ]
+    },
+    xszy3_12: {
+      warmWindows: [
+        [0.00, 0.04, 0.48, 0.27],
+        [0.00, 0.30, 0.31, 0.54]
+      ],
+      lanterns: [[0.65, 0.32, 0.94, 0.64]],
+      neonSigns: [
+        [0.54, 0.33, 0.66, 0.62],
+        [0.85, 0.00, 1.00, 0.69],
+        [0.01, 0.58, 0.31, 0.77],
+        [0.48, 0.03, 0.57, 0.26],
+        [0.38, 0.25, 0.49, 0.35]
+      ]
+    },
+    xszy3_13: {
+      warmWindows: [
+        [0.39, 0.105, 0.65, 0.23],
+        [0.62, 0.44, 0.99, 0.61],
+        [0.56, 0.63, 0.64, 0.74]
+      ],
+      neonSigns: [[0.42, 0.02, 0.85, 0.095]],
+      trafficSignal: true
+    },
+    xszy3_14: {
+      neonSigns: [
+        [0.00, 0.15, 0.36, 0.36],
+        [0.36, 0.25, 0.49, 0.36],
+        [0.71, 0.28, 0.84, 0.40],
+        [0.53, 0.36, 0.70, 0.54],
+        [0.84, 0.39, 0.96, 0.60],
+        [0.42, 0.64, 0.78, 0.87],
+        [0.84, 0.60, 1.00, 0.87]
+      ],
+      chevrons: [[0.00, 0.89, 1.00, 0.96]]
+    }
+  },
+  njxz: {
+    njxz_07: {
+      warmWindows: [
+        [0.55, 0.24, 0.69, 0.48],
+        [0.71, 0.24, 0.97, 0.37],
+        [0.50, 0.74, 0.89, 0.99]
+      ],
+      lanterns: [
+        [0.05, 0.35, 0.16, 0.46],
+        [0.35, 0.84, 0.50, 0.99],
+        [0.50, 0.48, 0.74, 0.73]
+      ],
+      neonSigns: [
+        [0.25, 0.00, 0.50, 0.25],
+        [0.62, 0.00, 0.99, 0.16],
+        [0.15, 0.25, 0.50, 0.48],
+        [0.00, 0.49, 0.25, 0.68],
+        [0.10, 0.78, 0.44, 0.90]
+      ]
+    },
+    njxz_08: {
+      warmWindows: [
+        [0.31, 0.68, 0.41, 0.75],
+        [0.74, 0.55, 0.85, 0.65],
+        [0.86, 0.06, 0.93, 0.17]
+      ],
+      neonSigns: [[0.00, 0.09, 0.44, 0.50]]
+    },
+    njxz_09: {
+      warmWindows: [
+        [0.50, 0.14, 0.64, 0.23],
+        [0.82, 0.21, 0.93, 0.32],
+        [0.50, 0.49, 0.62, 0.70],
+        [0.67, 0.66, 0.77, 0.75],
+        [0.82, 0.53, 0.96, 0.63]
+      ],
+      neonSigns: [
+        [0.17, 0.66, 0.32, 0.81],
+        [0.78, 0.36, 1.00, 0.49],
+        [0.00, 0.76, 0.39, 0.99]
+      ]
+    }
+  },
+  lowpoly: {
+    xs02_02: {
+      warmWindows: [
+        [0.20, 0.23, 0.28, 0.29],
+        [0.49, 0.19, 0.57, 0.30],
+        [0.74, 0.94, 0.79, 0.99]
+      ],
+      neonSigns: [
+        [0.61, 0.32, 0.70, 0.40],
+        [0.74, 0.42, 0.79, 0.49]
+      ]
+    },
+    xs02_03: {
+      warmWindows: [
+        [0.41, 0.56, 0.46, 0.63],
+        [0.50, 0.63, 0.58, 0.72],
+        [0.61, 0.66, 0.68, 0.74]
+      ],
+      chevrons: [[0.30, 0.12, 0.81, 0.21]]
+    },
+    xs02_04: {
+      warmWindows: [
+        [0.24, 0.00, 0.35, 0.11],
+        [0.13, 0.22, 0.22, 0.29],
+        [0.52, 0.34, 0.65, 0.43],
+        [0.34, 0.48, 0.40, 0.54],
+        [0.37, 0.86, 0.47, 0.99]
+      ],
+      neonSigns: [[0.64, 0.34, 1.00, 0.45]]
+    },
+    xs02_05: {
+      warmWindows: [
+        [0.54, 0.93, 0.69, 0.99],
+        [0.79, 0.93, 0.94, 0.99]
+      ],
+      neonSigns: [
+        [0.43, 0.25, 1.00, 0.43],
+        [0.00, 0.04, 0.13, 0.17],
+        [0.76, 0.00, 0.92, 0.12]
+      ],
+      chevrons: [[0.49, 0.66, 1.00, 0.82]]
+    }
+  },
+  hd: {
+    hd_09: {
+      warmWindows: [[0.00, 0.74, 0.41, 0.95]]
+    },
+    hd_10: {
+      warmWindows: [[0.00, 0.04, 0.19, 0.16]],
+      lanterns: [
+        [0.73, 0.45, 0.85, 0.56],
+        [0.40, 0.53, 0.46, 0.61]
+      ],
+      neonSigns: [
+        [0.00, 0.42, 0.44, 0.66],
+        [0.51, 0.00, 0.72, 0.34]
+      ]
+    },
+    hd_15: {
+      neonSigns: [
+        [0.39, 0.01, 0.84, 0.21],
+        [0.18, 0.82, 0.62, 0.99]
+      ],
+      chevrons: [
+        [0.17, 0.55, 0.32, 0.79],
+        [0.00, 0.76, 0.13, 0.89]
+      ]
+    }
+  },
+  city: {
+    slsg_02: {
+      neonSigns: [[0.25, 0.04, 0.51, 0.24]]
+    },
+    slsg_03: {
+      neonSigns: [
+        [0.02, 0.02, 0.44, 0.28],
+        [0.51, 0.02, 0.98, 0.26]
+      ]
+    },
+    slsg_04: {
+      chevrons: [[0.00, 0.00, 1.00, 1.00]]
+    },
+    slsg_06: {
+      warmWindows: [[0.73, 0.59, 0.80, 0.74]],
+      lanterns: [
+        [0.14, 0.28, 0.30, 0.47],
+        [0.53, 0.59, 0.73, 0.79]
+      ],
+      neonSigns: [
+        [0.00, 0.15, 0.49, 0.29],
+        [0.51, 0.15, 1.00, 0.29]
+      ]
+    }
+  }
+};
+
+function buildBoxGlslExpr(rects) {
+  if (!rects || !rects.length) return '0.0';
+  return rects
+    .map(([u0, v0, u1, v1]) => `atlasBoxMask(auv, vec4(${u0.toFixed(3)}, ${v0.toFixed(3)}, ${u1.toFixed(3)}, ${v1.toFixed(3)}))`)
+    .join(' + ');
+}
+
+function applyNightAtlasGlowShader(mat, spec, atlasUniforms, cacheTag = 'atlas') {
+  if (!mat || !spec || mat._hasNightAtlasGlow) return mat;
+  mat._hasNightAtlasGlow = true;
+  const winExpr = buildBoxGlslExpr(spec.warmWindows);
+  const lanExpr = buildBoxGlslExpr(spec.lanterns);
+  const signExpr = buildBoxGlslExpr(spec.neonSigns);
+  const chevExpr = buildBoxGlslExpr(spec.chevrons);
+  const hasTraffic = Boolean(spec.trafficSignal);
+
+  mat.customProgramCacheKey = () => `night_atlas_v1_${cacheTag}_${hasTraffic ? 1 : 0}`;
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uNightMix = atlasUniforms.uNightMix;
+    shader.uniforms.uMapTime = atlasUniforms.uMapTime;
+    shader.uniforms.uGantryState = atlasUniforms.uGantryState;
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <common>',
+      `#include <common>
+      uniform float uNightMix;
+      uniform float uMapTime;
+      uniform float uGantryState;
+      float atlasBoxMask(vec2 p, vec4 r) {
+        vec2 lo = smoothstep(r.xy - 0.006, r.xy + 0.006, p);
+        vec2 hi = 1.0 - smoothstep(r.zw - 0.006, r.zw + 0.006, p);
+        return lo.x * lo.y * hi.x * hi.y;
+      }`
+    );
+
+    const trafficChunk = hasTraffic
+      ? `
+        float gOrg = atlasBoxMask(auv, vec4(0.588, 0.742, 0.648, 0.802));
+        float gRed = atlasBoxMask(auv, vec4(0.620, 0.800, 0.688, 0.868));
+        float gGrn = atlasBoxMask(auv, vec4(0.678, 0.800, 0.746, 0.868));
+        float sR = abs(uGantryState - 1.0) < 0.25 ? 1.0 : 0.14;
+        float sY = abs(uGantryState - 2.0) < 0.25 ? 1.0 : 0.14;
+        float sG = abs(uGantryState - 3.0) < 0.25 ? 1.0 : 0.14;
+        totalEmissiveRadiance += vec3(1.0, 0.14, 0.08) * gRed * sR * (0.85 + uNightMix * 0.45);
+        totalEmissiveRadiance += vec3(1.0, 0.72, 0.06) * gOrg * sY * (0.85 + uNightMix * 0.45);
+        totalEmissiveRadiance += vec3(0.12, 1.0, 0.34) * gGrn * sG * (0.85 + uNightMix * 0.45);
+      `
+      : '';
+
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <emissivemap_fragment>',
+      `#include <emissivemap_fragment>
+      #ifdef USE_MAP
+      {
+        vec2 auv = fract(vMapUv);
+        float nightA = clamp(uNightMix, 0.0, 1.0);
+        if (nightA > 0.01) {
+          float mWin = clamp(${winExpr}, 0.0, 1.0);
+          float mLan = clamp(${lanExpr}, 0.0, 1.0);
+          float mSign = clamp(${signExpr}, 0.0, 1.0);
+          float mChev = clamp(${chevExpr}, 0.0, 1.0);
+          float texLuma = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
+          // Keep window panes rich warm tungsten amber-gold (avoid ACES white blowout!) while frames stay crisp
+          float paneBoost = mix(1.0, 0.62, smoothstep(0.55, 0.92, texLuma));
+          vec3 indoorWarm = vec3(1.0, 0.58, 0.14) * (0.56 + 0.34 * paneBoost);
+          float lanPulse = 0.92 + 0.08 * sin(uMapTime * 2.4);
+          vec3 lanGlow = (vec3(1.0, 0.48, 0.10) * 0.52 + diffuseColor.rgb * 0.55) * lanPulse;
+          vec3 signGlow = diffuseColor.rgb * 0.46;
+          float chevWave = 0.62 + 0.30 * sin(uMapTime * 4.5 - auv.x * 16.0);
+          vec3 chevGlow = diffuseColor.rgb * chevWave;
+          totalEmissiveRadiance += (indoorWarm * mWin + lanGlow * mLan + signGlow * mSign + chevGlow * mChev) * nightA;
+        }
+        ${trafficChunk}
+      }
+      #endif`
+    );
+  };
+  return mat;
+}
+
+function buildNightRoadLightGroup(fixtures = [], sampleGround = null) {
+  const group = new THREE.Group();
+  group.name = 'track_night_road_lights';
+  group.visible = false;
+  group.renderOrder = 1;
+  if (!fixtures.length) return group;
+
+  const poolTex = getSharedLampPoolTexture();
+  const poolMat = poolTex
+    ? new THREE.MeshBasicMaterial({
+        map: poolTex,
+        color: 0xffcc68,
+        transparent: true,
+        opacity: 0.48,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2
+      })
+    : null;
+  const washPoolMat = poolTex
+    ? new THREE.MeshBasicMaterial({
+        map: poolTex,
+        color: 0xff9f32,
+        transparent: true,
+        opacity: 0.24,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1
+      })
+    : null;
+  const housePoolMat = poolTex
+    ? new THREE.MeshBasicMaterial({
+        map: poolTex,
+        color: 0xffb246,
+        transparent: true,
+        opacity: 0.24,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1
+      })
+    : null;
+  const towerPoolMat = poolTex
+    ? new THREE.MeshBasicMaterial({
+        map: poolTex,
+        color: 0xfff0c8,
+        transparent: true,
+        opacity: 0.18,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2
+      })
+    : null;
+
+  const poolGeo = new THREE.PlaneGeometry(11.5, 11.5);
+  poolGeo.rotateX(-Math.PI / 2);
+  const washPoolGeo = new THREE.PlaneGeometry(20.0, 20.0);
+  washPoolGeo.rotateX(-Math.PI / 2);
+
+  for (const fx of fixtures) {
+    const [bx, by, bz] = fx.pos || [fx.x, fx.y, fx.z];
+    const sampledG = typeof sampleGround === 'function' ? sampleGround(bx, by + 4.0, bz) : null;
+    const groundY = Number.isFinite(fx.groundY) ? fx.groundY : (sampledG ? sampledG.y : (by - 7.18));
+    if (fx.isHousePool && housePoolMat) {
+      const pool = new THREE.Mesh(washPoolGeo, housePoolMat);
+      const sc = fx.scale ?? 0.85;
+      pool.scale.set(sc, 1.0, sc);
+      pool.position.set(bx, groundY + 0.04, bz);
+      group.add(pool);
+    } else if (fx.isStreetLamp) {
+      const [ox, oz] = Array.isArray(fx.poolOffset) ? fx.poolOffset : [0, 0];
+      if (Number.isFinite(fx.curbY) && poolMat) {
+        const curbPool = new THREE.Mesh(poolGeo, poolMat);
+        curbPool.position.set(bx, fx.curbY + 0.04, bz);
+        group.add(curbPool);
+      }
+      if (poolMat) {
+        const pool = new THREE.Mesh(poolGeo, poolMat);
+        pool.position.set(bx + ox, groundY + 0.05, bz + oz);
+        group.add(pool);
+      }
+      if (washPoolMat) {
+        const wash = new THREE.Mesh(washPoolGeo, washPoolMat);
+        wash.position.set(bx + ox * 1.15, groundY + 0.04, bz + oz * 1.15);
+        group.add(wash);
+      }
+    } else if (towerPoolMat) {
+      const pool = new THREE.Mesh(poolGeo, towerPoolMat);
+      pool.scale.set(1.65, 1.0, 1.65);
+      pool.position.set(bx, groundY + 0.08, bz);
+      group.add(pool);
+    }
+  }
+  return group;
+}
+
+export function buildOutdoorEnvironment(renderer) {
+  return getMapEnvironmentTexture(renderer, 'gp', false);
 }
 
 export function getCachedTrackEntry(trackId) {
@@ -725,18 +1353,8 @@ export async function loadRaceTrack(scene, renderer, trackIdOrMeta = 'gp', onPro
 
   const buildPromise = (async () => {
     const loader = getSharedTrackLoader();
-    const gltf = await new Promise((resolve, reject) => {
-      loader.load(
-        meta.file,
-        resolve,
-        (xhr) => {
-          if (xhr.lengthComputable && onProgress) {
-            onProgress(xhr.loaded / xhr.total);
-          }
-        },
-        reject
-      );
-    });
+    const gltf = await parseGlbFromCache(loader, meta.file, onProgress);
+    const yieldIfBg = () => (!attachToScene ? new Promise((r) => setTimeout(r, 0)) : Promise.resolve());
 
     const root = gltf.scene;
     root.scale.setScalar(meta.scale);
@@ -749,7 +1367,18 @@ export async function loadRaceTrack(scene, renderer, trackIdOrMeta = 'gp', onPro
     const boundaryEntries = [];
     const waterEntries = [];
     const renderBuckets = new Map();
+    let sharedSeaWaterMat = null;
     const gantryLights = { red: null, yellow: null, green: null };
+    const nightFixtureMats = new Map();
+    const flashingFixtureMats = [];
+    const animatedProps = [];
+    const atlasUniforms = {
+      uNightMix: { value: 0 },
+      uMapTime: { value: 0 },
+      uGantryState: { value: 3 }
+    };
+    const atlasSpecs = NIGHT_ATLAS_SPECS[meta.id] || null;
+    const nightLightFixtures = Array.isArray(meta.roadLights) ? [...meta.roadLights] : [];
 
     root.traverse((obj) => {
       if (shouldHideNodeTree(obj, meta.hideNodeCleanPrefixes)) {
@@ -765,13 +1394,15 @@ export async function loadRaceTrack(scene, renderer, trackIdOrMeta = 'gp', onPro
       const matName = mat.name || '';
       const lowerName = matName.toLowerCase();
       const objLower = (obj.name || '').toLowerCase();
+      const chainLower = getNodeChainLower(obj);
+      const animKind = getAnimatedPropKind(meta.id, chainLower, objLower);
 
       if (matchesAny(lowerName, meta.hideMatPatterns)) {
         obj.visible = false;
         return;
       }
 
-      const kind = classifyTrackObject(obj.name || '', matName, meta);
+      const kind = animKind ? 'visual' : classifyTrackObject(obj.name || '', matName, meta);
 
       if (kind === 'road') {
         surfaceEntries.push({ geometry: obj.geometry, matrixWorld: obj.matrixWorld, surfaceTag: SURFACE.ROAD });
@@ -830,7 +1461,10 @@ export async function loadRaceTrack(scene, renderer, trackIdOrMeta = 'gp', onPro
         mat.map.colorSpace = THREE.SRGBColorSpace;
       }
 
-      if (isWaterMat) {
+      if (isWaterMat && !isWaterfallNode) {
+        if (!sharedSeaWaterMat) sharedSeaWaterMat = createWaterMaterial(mat, meta.waterStyle || {});
+        renderMat = sharedSeaWaterMat;
+      } else if (isWaterMat) {
         if (!mat._waterMat) mat._waterMat = createWaterMaterial(mat, meta.waterStyle || {});
         renderMat = mat._waterMat;
       } else if (meta.hasGantryLights && (lowerName === 'red_light' || lowerName === 'yellow_light' || lowerName === 'green_light')) {
@@ -841,18 +1475,59 @@ export async function loadRaceTrack(scene, renderer, trackIdOrMeta = 'gp', onPro
         if (lowerName === 'red_light') gantryLights.red = renderMat;
         if (lowerName === 'yellow_light') gantryLights.yellow = renderMat;
         if (lowerName === 'green_light') gantryLights.green = renderMat;
-      } else if (lowerName.includes('light') || lowerName.includes('emissive')) {
-        mat.emissiveIntensity = 1.4;
-        if (mat.envMapIntensity !== undefined) mat.envMapIntensity = 0.1;
+      } else if (
+        lowerName.includes('light') ||
+        lowerName.includes('emissive') ||
+        lowerName === 'turn_signal' ||
+        lowerName === 'material.011' ||
+        (meta.id === 'gp' && (lowerName === 'material.001' || lowerName === 'windows'))
+      ) {
+        if (!mat._nightLightMat) {
+          const isFlashRed = lowerName.includes('flashing_light_red');
+          const isFlashOrange = lowerName.includes('flashing_light_orange') || lowerName === 'turn_signal';
+          const isVipGlass = meta.id === 'gp' && lowerName === 'material.001';
+          const isVehicleGlass = meta.id === 'gp' && lowerName === 'windows';
+          mat._nightLightMat = new THREE.MeshLambertMaterial({
+            map: mat.map || null,
+            color: mat.color ? mat.color.clone() : new THREE.Color(0xffffff),
+            emissive: new THREE.Color(0x000000),
+            emissiveIntensity: 1.0,
+            side: mat.side
+          });
+          const flag = {
+            isWhite: lowerName.includes('white') || lowerName === 'headlights',
+            isRed: lowerName.includes('red') || lowerName === 'material.011',
+            isOrange: lowerName.includes('orange') || lowerName.includes('yellow') || lowerName === 'turn_signal',
+            isVipGlass,
+            isVehicleGlass,
+            isFlashRed,
+            isFlashOrange
+          };
+          nightFixtureMats.set(mat._nightLightMat, flag);
+          if (isFlashRed || isFlashOrange) {
+            flashingFixtureMats.push({ mat: mat._nightLightMat, isRed: isFlashRed, isOrange: isFlashOrange });
+          }
+        }
+        renderMat = mat._nightLightMat;
+        if (lowerName.includes('white_light')) {
+          obj.geometry.computeBoundingSphere?.();
+          const c = obj.geometry.boundingSphere ? obj.geometry.boundingSphere.center.clone() : new THREE.Vector3();
+          c.applyMatrix4(obj.matrixWorld);
+          nightLightFixtures.push({
+            pos: [c.x, c.y, c.z],
+            groundY: Math.max(0, c.y - 14.5),
+            isStreetLamp: false
+          });
+        }
       } else if (lowerName === 'sbarre' && !mat.map) {
         if (!mat._wallStyledMat) {
           const wallTex = getSharedWallTexture('sbarre', maxAniso);
           mat._wallStyledMat = new THREE.MeshStandardMaterial({
             map: wallTex,
             color: 0xe6ecf2,
-            roughness: 0.36,
-            metalness: 0.40,
-            envMapIntensity: 0.85,
+            roughness: 0.34,
+            metalness: 0.52,
+            envMapIntensity: 0.88,
             side: mat.side
           });
           mat._wallStyledMat._worldUvKind = 'sbarre';
@@ -872,42 +1547,105 @@ export async function loadRaceTrack(scene, renderer, trackIdOrMeta = 'gp', onPro
       } else if (lowerName.includes('asfalto') && !mat.map) {
         if (!mat._asphaltStyledMat) {
           const asphaltTex = getSharedWallTexture('asfalto', maxAniso);
-          mat._asphaltStyledMat = new THREE.MeshLambertMaterial({
-            map: asphaltTex,
-            color: 0xa4acb8,
-            side: mat.side
-          });
+          mat._asphaltStyledMat = upgradeToClearcoatFlakeMaterial(
+            new THREE.MeshStandardMaterial({
+              map: asphaltTex,
+              color: 0xa4acb8,
+              roughness: 0.78,
+              metalness: 0.05,
+              envMapIntensity: 0.85,
+              side: mat.side
+            }),
+            {
+              clearcoat: 0.06,
+              clearcoatRoughness: 0.34,
+              flakeConfig: {
+                space: 'world',
+                flakeScale: 130.0,
+                flakeIntensity: 0.08,
+                flakeSparkle: 0.0,
+                flopStrength: 0.04,
+                orangePeel: 0.002,
+                isRoadWetCoat: true
+              }
+            }
+          );
           mat._asphaltStyledMat._worldUvKind = 'asfalto';
         }
         renderMat = mat._asphaltStyledMat;
       } else {
-        // Fast MeshLambertMaterial across static track geometry avoids slow per-pixel PBR/IBL cubemaps!
-        if (!mat._lambertCached) {
-          const isGlassOrWater = lowerName.includes('glass') || lowerName.includes('water') || lowerName.includes('hd_04');
-          const useAlphaCutout = mat.transparent && Boolean(mat.map) && !isGlassOrWater && (mat.opacity ?? 1) >= 0.92;
+        const isGlassOrWater = lowerName.includes('glass') || lowerName.includes('water') || lowerName.includes('hd_04');
+        const useAlphaCutout = mat.transparent && Boolean(mat.map) && !isGlassOrWater && (mat.opacity ?? 1) >= 0.92;
+        const isSignOverlay = lowerName === 'material.053';
+        const isRoadDecal = lowerName.includes('linee') || lowerName.includes('decal');
+        const useRoadClearcoat = (kind === 'road' || kind === 'curb') && !isGlassOrWater && !isSignOverlay && !useAlphaCutout && !isRoadDecal;
 
-          const col = mat.color ? mat.color.clone() : new THREE.Color(0xffffff);
-          if (lowerName.includes('asfalto')) col.setHex(0x2b2f36);
-          else if (lowerName === 'travetti') col.setHex(0x4b5563);
+        const col = mat.color ? mat.color.clone() : new THREE.Color(0xffffff);
+        if (lowerName.includes('asfalto')) col.setHex(0x2b2f36);
+        else if (lowerName === 'travetti') col.setHex(0x4b5563);
 
-          const isSignOverlay = lowerName === 'material.053';
-          mat._lambertCached = new THREE.MeshLambertMaterial({
-            map: mat.map || null,
-            color: col,
-            transparent: useAlphaCutout ? false : Boolean(mat.transparent && mat.opacity < 0.99),
-            alphaTest: useAlphaCutout ? 0.35 : 0,
-            opacity: mat.opacity > 0.02 ? mat.opacity : 1,
-            side: useAlphaCutout ? THREE.DoubleSide : mat.side,
-            polygonOffset: lowerName.includes('linee') || lowerName.includes('decal') || isSignOverlay,
-            polygonOffsetFactor: isSignOverlay ? -3 : -1,
-            polygonOffsetUnits: isSignOverlay ? -3 : -1
-          });
+        if (useRoadClearcoat) {
+          if (!mat._roadCoatCached) {
+            mat._roadCoatCached = upgradeToClearcoatFlakeMaterial(
+              new THREE.MeshStandardMaterial({
+                map: mat.map || null,
+                color: col,
+                roughness: kind === 'curb' ? 0.64 : 0.76,
+                metalness: 0.06,
+                envMapIntensity: 0.86,
+                transparent: Boolean(mat.transparent && mat.opacity < 0.99),
+                opacity: mat.opacity > 0.02 ? mat.opacity : 1,
+                side: mat.side
+              }),
+              {
+                clearcoat: kind === 'curb' ? 0.14 : 0.07,
+                clearcoatRoughness: kind === 'curb' ? 0.28 : 0.34,
+                flakeConfig: {
+                  space: 'world',
+                  flakeScale: kind === 'curb' ? 115.0 : 130.0,
+                  flakeIntensity: kind === 'curb' ? 0.06 : 0.08,
+                  flakeSparkle: 0.0,
+                  flopStrength: 0.04,
+                  orangePeel: 0.002,
+                  isRoadWetCoat: true
+                }
+              }
+            );
+          }
+          renderMat = mat._roadCoatCached;
+        } else {
+          // Fast MeshLambertMaterial across static offtrack geometry avoids slow per-pixel PBR/IBL cubemaps!
+          if (!mat._lambertCached) {
+            mat._lambertCached = new THREE.MeshLambertMaterial({
+              map: mat.map || null,
+              color: col,
+              transparent: useAlphaCutout ? false : Boolean(mat.transparent && mat.opacity < 0.99),
+              alphaTest: useAlphaCutout ? 0.35 : 0,
+              opacity: mat.opacity > 0.02 ? mat.opacity : 1,
+                side: useAlphaCutout ? THREE.DoubleSide : mat.side,
+                polygonOffset: isRoadDecal || isSignOverlay,
+                polygonOffsetFactor: isSignOverlay ? -3 : -1,
+                polygonOffsetUnits: isSignOverlay ? -3 : -1
+              });
+          }
+          renderMat = mat._lambertCached;
         }
-        renderMat = mat._lambertCached;
+        const atlasSpec = atlasSpecs?.[lowerName];
+        if (atlasSpec && renderMat && !renderMat._hasNightAtlasGlow) {
+          applyNightAtlasGlowShader(renderMat, atlasSpec, atlasUniforms, `${meta.id}_${lowerName}`);
+        }
+      }
+
+      if (animKind) {
+        const animRec = extractAnimatedPropMesh(obj, renderMat, animKind, animatedProps.length);
+        if (animRec) {
+          animatedProps.push(animRec);
+          return;
+        }
       }
 
       // Spatial bucket by (material + map bucketCellSize); keep water unified per material so wave bounce has zero cell seams!
-      const cellSize = meta.bucketCellSize ?? 115;
+      const cellSize = meta.bucketCellSize ?? 220;
       obj.geometry.computeBoundingSphere?.();
       const center = obj.geometry.boundingSphere ? obj.geometry.boundingSphere.center.clone() : new THREE.Vector3();
       center.applyMatrix4(obj.matrixWorld);
@@ -920,21 +1658,70 @@ export async function loadRaceTrack(scene, renderer, trackIdOrMeta = 'gp', onPro
         const isConcreteWall = lowerName === 'muro';
         const isDenseProp =
           !isWaterMat &&
+          kind !== 'road' &&
+          kind !== 'curb' &&
           (lowerName.includes('cerchione') ||
-            lowerName.includes('tree'));
+            lowerName.includes('tree') ||
+            lowerName.includes('tires') ||
+            lowerName.includes('foglie') ||
+            lowerName.includes('alber'));
+        const isDenseBarrier =
+          !isWaterMat &&
+          kind !== 'road' &&
+          kind !== 'curb' &&
+          (lowerName === 'travetti' || lowerName === 'sbarre');
         bucket = {
           material: renderMat,
           receiveShadow: kind === 'road' || kind === 'curb' || kind === 'offtrack' || isWallRail || isConcreteWall,
-          // Preserve watertight continuous geometry on ALL roads, hills, cliffs, buildings, walls & water (no 20cm seam cracks!)
-          decimateCellWorld: isDenseProp ? 0.14 : 0,
+          // Decimate repeating props/rails visually while preserving watertight roads, terrain, buildings & all physics colliders!
+          decimateCellWorld: isDenseProp ? 0.15 : isDenseBarrier ? 0.10 : 0,
           entries: []
         };
         renderBuckets.set(bucketKey, bucket);
       }
-      bucket.entries.push({ geometry: obj.geometry, matrixWorld: obj.matrixWorld });
+      const isRoadLampCarrier =
+        Array.isArray(meta.roadLights) &&
+        meta.roadLights.length > 0 &&
+        ((meta.id === 'xszy' && objLower.startsWith('xszy3_13_fangzi')) ||
+          (meta.id === 'njxz' && objLower.startsWith('njxz_07')));
+
+      const splitLamp = isRoadLampCarrier
+        ? splitLampFixtureGeometry(obj.geometry, obj.matrixWorld, meta.id, meta.roadLights)
+        : null;
+
+      if (splitLamp?.lampGeo) {
+        if (!renderMat._lampGlowMat) {
+          renderMat._lampGlowMat = new THREE.MeshLambertMaterial({
+            map: renderMat.map || null,
+            color: renderMat.color ? renderMat.color.clone() : new THREE.Color(0xffffff),
+            emissive: new THREE.Color(0x000000),
+            emissiveIntensity: 1.0,
+            side: renderMat.side
+          });
+          nightFixtureMats.set(renderMat._lampGlowMat, { isWarmLamp: true });
+        }
+        const lampBucketKey = `${renderMat._lampGlowMat.uuid}_lamp_${cellX}_${cellZ}`;
+        let lampBucket = renderBuckets.get(lampBucketKey);
+        if (!lampBucket) {
+          lampBucket = {
+            material: renderMat._lampGlowMat,
+            receiveShadow: false,
+            decimateCellWorld: 0,
+            entries: []
+          };
+          renderBuckets.set(lampBucketKey, lampBucket);
+        }
+        lampBucket.entries.push({ geometry: splitLamp.lampGeo, matrixWorld: obj.matrixWorld });
+      }
+
+      if (!splitLamp || splitLamp.restGeo) {
+        bucket.entries.push({ geometry: splitLamp ? splitLamp.restGeo : obj.geometry, matrixWorld: obj.matrixWorld });
+      }
     });
 
+    await yieldIfBg();
     const optimizedTrack = buildMergedVisualGroup(renderBuckets, meta.scale);
+    for (const ap of animatedProps) optimizedTrack.add(ap.mesh);
     if (attachToScene) scene.add(optimizedTrack);
 
     const trackProgress = new TrackProgress(meta.points, {
@@ -953,10 +1740,13 @@ export async function loadRaceTrack(scene, renderer, trackIdOrMeta = 'gp', onPro
       });
     }
 
+    await yieldIfBg();
     const surfaceData = mergeGeometriesForBVH(surfaceEntries);
     const wallData = mergeGeometriesForBVH(wallEntries, extraWallGeo ? [extraWallGeo] : []);
+    await yieldIfBg();
     const worldData = mergeGeometriesForBVH(worldEntries, extraWallGeo ? [extraWallGeo] : [], WORLD_KIND.WALL);
 
+    await yieldIfBg();
     const waterData = waterEntries.length ? mergeGeometriesForBVH(waterEntries) : null;
     const waterRaycaster = new THREE.Raycaster();
     waterRaycaster.firstHitOnly = true;
@@ -1026,7 +1816,7 @@ export async function loadRaceTrack(scene, renderer, trackIdOrMeta = 'gp', onPro
       const waterYSpan = Math.max(2.0, (wb.max.y + 1.0) - minWaterY);
       const maxRaySpan = Math.max(20, (wb.max.y - wb.min.y) + 18);
 
-      const DRES = 192;
+      const DRES = 144;
       const cellCount = DRES * DRES;
       const depthBytes = new Uint8Array(cellCount * 4);
       const hasWaterFlag = new Uint8Array(cellCount);
@@ -1067,12 +1857,14 @@ export async function loadRaceTrack(scene, renderer, trackIdOrMeta = 'gp', onPro
             dRay.intersectObject(surfaceData.mesh, false, dHits);
             if (dHits.length) seabedY = Math.max(seabedY, dHits[0].point.y);
 
-            dOrigin.set(wx, wy + 0.55, wz);
-            dRay.set(dOrigin, dDir);
-            dRay.far = 12.0;
-            dHits.length = 0;
-            dRay.intersectObject(worldData.mesh, false, dHits);
-            if (dHits.length) seabedY = Math.max(seabedY, dHits[0].point.y);
+            if (wy - seabedY > 0.28) {
+              dOrigin.set(wx, wy + 0.55, wz);
+              dRay.set(dOrigin, dDir);
+              dRay.far = 12.0;
+              dHits.length = 0;
+              dRay.intersectObject(worldData.mesh, false, dHits);
+              if (dHits.length) seabedY = Math.max(seabedY, dHits[0].point.y);
+            }
 
             depthVal = THREE.MathUtils.clamp(wy - seabedY, 0.0, 16.0);
           }
@@ -1224,26 +2016,28 @@ export async function loadRaceTrack(scene, renderer, trackIdOrMeta = 'gp', onPro
     const _camMeshes = [wallData.mesh];
     const _camHits = [];
 
-    function resolveCameraPos(carPos, desiredPos) {
-      _camOrigin.set(carPos.x, carPos.y + 0.92, carPos.z);
+    function resolveCameraPos(focusPos, desiredPos) {
+      // CameraRig passes focusPos already raised to roof/head height (~car.y + 1.05m)
+      _camOrigin.copy(focusPos);
       _camVec.subVectors(desiredPos, _camOrigin);
       const fullDist = _camVec.length();
       if (fullDist < 1.2) return desiredPos;
       _camVec.divideScalar(fullDist);
 
       camRaycaster.set(_camOrigin, _camVec);
-      camRaycaster.near = 0.6;
+      camRaycaster.near = 0.85;
       camRaycaster.far = fullDist;
       _camHits.length = 0;
       camRaycaster.intersectObjects(_camMeshes, false, _camHits);
-      if (_camHits.length && _camHits[0].distance < fullDist - 0.15) {
-        const safeDist = Math.max(1.15, _camHits[0].distance - 0.38);
+      if (_camHits.length && _camHits[0].distance < fullDist - 0.30) {
+        const safeDist = Math.max(1.85, _camHits[0].distance - 0.45);
         desiredPos.copy(_camOrigin).addScaledVector(_camVec, safeDist);
       }
       return desiredPos;
     }
 
     function setGantryLights(stage, go = false) {
+      atlasUniforms.uGantryState.value = go ? 3 : (stage >= 3 ? 2 : stage >= 1 ? 1 : 0);
       if (!meta.hasGantryLights) return;
       const offColor = 0x1c1e24;
       if (gantryLights.red) gantryLights.red.color.setHex(!go && stage >= 1 && stage <= 2 ? 0xff1e1e : offColor);
@@ -1252,6 +2046,89 @@ export async function loadRaceTrack(scene, renderer, trackIdOrMeta = 'gp', onPro
     }
 
     setGantryLights(0, true);
+    const nightLightsGroup = buildNightRoadLightGroup(nightLightFixtures, sampleGround);
+    optimizedTrack.add(nightLightsGroup);
+
+    function setNightMode(enabled = false) {
+      const isNight = Boolean(enabled);
+      nightLightsGroup.visible = isNight;
+      atlasUniforms.uNightMix.value = isNight ? 1.0 : 0.0;
+      for (const [lMat, kind] of nightFixtureMats.entries()) {
+        if (!isNight) {
+          lMat.emissive.setHex(0x000000);
+          lMat.emissiveIntensity = 1.0;
+        } else if (kind.isVipGlass) {
+          lMat.emissive.setHex(0xffd482);
+          lMat.emissiveIntensity = 0.72;
+        } else if (kind.isVehicleGlass) {
+          lMat.emissive.setHex(0x16243a);
+          lMat.emissiveIntensity = 0.52;
+        } else if (kind.isRed) {
+          lMat.emissive.setHex(0xff2424);
+          lMat.emissiveIntensity = 2.0;
+        } else if (kind.isOrange) {
+          lMat.emissive.setHex(0xff9a1a);
+          lMat.emissiveIntensity = 2.0;
+        } else if (kind.isWarmLamp) {
+          lMat.emissive.setHex(0xffcf6a);
+          lMat.emissiveIntensity = 3.2;
+        } else {
+          lMat.emissive.setHex(0xfff4d4);
+          lMat.emissiveIntensity = 2.8;
+        }
+      }
+    }
+
+    function updateEffects(timeSec = 0) {
+      atlasUniforms.uMapTime.value = timeSec;
+      if (flashingFixtureMats.length) {
+        const isNight = atlasUniforms.uNightMix.value > 0.5;
+        const p1 = (Math.sin(timeSec * 8.5) > 0.0) ? 1.0 : 0.08;
+        const p2 = (Math.sin(timeSec * 8.5 + Math.PI) > 0.0) ? 1.0 : 0.08;
+        const scale = isNight ? 2.4 : 1.15;
+        for (const f of flashingFixtureMats) {
+          if (f.isRed) {
+            f.mat.emissive.setHex(0xff1e1e);
+            f.mat.emissiveIntensity = p1 * scale;
+          } else {
+            f.mat.emissive.setHex(0xff9414);
+            f.mat.emissiveIntensity = p2 * scale;
+          }
+        }
+      }
+      for (let i = 0; i < animatedProps.length; i++) {
+        const ap = animatedProps[i];
+        const m = ap.mesh;
+        const bp = ap.basePos;
+        const ph = ap.phase;
+        if (ap.kind === 'windmill') {
+          m.rotation.z = timeSec * 0.85;
+        } else if (ap.kind === 'bird') {
+          const ang = timeSec * 0.55 + ph;
+          m.position.set(
+            bp.x + Math.cos(ang) * 5.2,
+            bp.y + Math.sin(timeSec * 1.6 + ph) * 0.9,
+            bp.z + Math.sin(ang) * 5.2
+          );
+          m.rotation.y = -ang;
+          m.rotation.z = Math.sin(timeSec * 3.8 + ph) * 0.14;
+        } else if (ap.kind === 'fish' || ap.kind === 'duck') {
+          const ang = timeSec * 0.36 + ph;
+          const r = ap.kind === 'duck' ? 4.2 : 3.5;
+          m.position.set(
+            bp.x + Math.cos(ang) * r,
+            bp.y + Math.sin(timeSec * 1.9 + ph) * 0.22,
+            bp.z + Math.sin(ang * 2.0) * (r * 0.55)
+          );
+          m.rotation.y = Math.atan2(-Math.sin(ang) * r, Math.cos(ang * 2.0) * r * 1.1);
+        } else if (ap.kind === 'train') {
+          const dirLen = ap.spanX > ap.spanZ ? [1, 0] : [0, 1];
+          const offset = Math.sin(timeSec * 0.35 + ph) * 8.5;
+          m.position.set(bp.x + dirLen[0] * offset, bp.y + Math.abs(Math.sin(timeSec * 4.0 + ph)) * 0.08, bp.z + dirLen[1] * offset);
+        }
+      }
+    }
+
     if (typeof meta.decorateTrack === 'function') {
       meta.decorateTrack(optimizedTrack);
     }
@@ -1266,6 +2143,8 @@ export async function loadRaceTrack(scene, renderer, trackIdOrMeta = 'gp', onPro
       probeWorld,
       resolveCameraPos,
       setGantryLights,
+      setNightMode,
+      updateEffects,
       hasWater: Boolean(waterData),
       sampleWater,
       sampleRoof,

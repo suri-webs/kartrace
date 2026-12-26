@@ -1,14 +1,16 @@
 import * as THREE from 'three';
 import './style.css';
 import uiFlagIconUrl from '../assets/images/ui/ui-flag-icon.png';
-import { loadRaceTrack, buildOutdoorEnvironment, SURFACE } from './game/TrackLoader.js';
+import { loadRaceTrack, getCachedTrackEntry, buildOutdoorEnvironment, getMapEnvironmentTexture, SURFACE } from './game/TrackLoader.js';
 import { setWaterNightMode, WATER_NIGHT, getSharedNoiseTexture } from './game/WaterMaterial.js';
 import { WeatherRain, WEATHER_RAIN } from './game/WeatherRain.js';
 import { preloadCarModel, createCarInstance, setCarTextureAnisotropy, isCarModelLoaded } from './game/CarModel.js';
 import { preloadRacerGirl, createRacerGirlInstance, isRacerGirlLoaded } from './game/RacerGirl.js';
-import { getTrackMeta } from './data/trackCatalog.js';
+import { TRACK_CATALOG, getTrackMeta } from './data/trackCatalog.js';
 import { CAR_CATALOG, getCarMeta } from './data/carCatalog.js';
+import { prefetchGlbAsset } from './game/AssetCache.js';
 import {
+  CHARACTER_CATALOG,
   getCharacterSpec,
   isCharacterUnlocked,
   unlockCharacterWithPassword,
@@ -47,7 +49,7 @@ setCarTextureAnisotropy(renderer.capabilities.getMaxAnisotropy());
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x8bb6e2);
 scene.fog = new THREE.FogExp2(0xa7c4e3, 0.00042);
-scene.environment = buildOutdoorEnvironment(renderer);
+scene.environment = getMapEnvironmentTexture(renderer, 'gp', false) || buildOutdoorEnvironment(renderer);
 
 const camera = new THREE.PerspectiveCamera(64, window.innerWidth / window.innerHeight, 0.14, 700);
 
@@ -315,7 +317,7 @@ const skyMat = new THREE.ShaderMaterial({
       vec3 stormSky = mix(vec3(0.11, 0.145, 0.205), vec3(0.010, 0.018, 0.042), uNight);
       skyCol = mix(skyCol, stormSky, uRain * 0.56 * smoothstep(-0.08, 0.42, rd.y));
 
-      if (rd.y > 0.015) {
+      if (rd.y > 0.024) {
         const float R_E = 7200.0;
         const float H_BOT = 170.0;
         const float H_TOP = 390.0;
@@ -324,7 +326,7 @@ const skyMat = new THREE.ShaderMaterial({
         float t1 = sqrt(b * b + (2.0 * R_E * H_TOP + H_TOP * H_TOP)) - b;
         t1 = min(t1, t0 + 1300.0);
 
-        const int STEPS = 7;
+        const int STEPS = 3;
         float dtStep = (t1 - t0) / float(STEPS);
         float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
 
@@ -454,22 +456,30 @@ let trackProgress = new TrackProgress(initialTrackMeta.points, {
   mapConfig: initialTrackMeta
 });
 
-// Fast zero-recompile headlight PointLight placed ahead of bumper (only intensity toggles in Night Mode -> zero shader hitch!)
-const playerHeadlight = new THREE.PointLight(0xfff4de, 0, 56, 1.35);
-playerHeadlight.position.set(0, 1.0, 5.4);
+// Fast zero-recompile warm halogen SpotLight aimed forward from front bumper (ultra-soft penumbra = 1.0)
+const playerHeadlight = new THREE.SpotLight(0xffcf78, 0, 62, 0.78, 1.0, 1.50);
+playerHeadlight.position.set(0, 0.92, 1.35);
+playerHeadlight.target.position.set(0, -0.25, 22.0);
 playerHeadlight.visible = true;
 
 function attachPlayerHeadlight(carRoot) {
   if (playerHeadlight.parent) playerHeadlight.parent.remove(playerHeadlight);
-  if (carRoot) carRoot.add(playerHeadlight);
-  playerHeadlight.intensity = config.timeOfDay === 'night' ? 14.5 : 0;
+  if (playerHeadlight.target.parent) playerHeadlight.target.parent.remove(playerHeadlight.target);
+  if (carRoot) {
+    carRoot.add(playerHeadlight);
+    carRoot.add(playerHeadlight.target);
+  }
+  playerHeadlight.intensity = config.timeOfDay === 'night' ? 34.0 : 0;
 }
 
 function syncAllCarNightLights() {
   const isNight = config.timeOfDay === 'night';
   playerCar?.setNightLights?.(isNight);
   if (Array.isArray(aiRacers)) {
-    for (const ai of aiRacers) ai?.car?.setNightLights?.(isNight);
+    for (const ai of aiRacers) {
+      if (ai?.setNightLights) ai.setNightLights(isNight);
+      else ai?.car?.setNightLights?.(isNight);
+    }
   }
   if (Array.isArray(splitSlots)) {
     for (const s of splitSlots) s?.car?.setNightLights?.(isNight);
@@ -498,22 +508,28 @@ function updateRainAtmosphereMood(force = false) {
 }
 
 function applyMapEnvironment(meta) {
+  cameraRig?.setMapSpeedScale?.(meta?.speedScale ?? 1.0);
   const isNight = config.timeOfDay === 'night';
   nightMoonGroup.visible = isNight;
   setWaterNightMode(isNight);
+  track?.setNightMode?.(isNight);
+  const mapEnv = getMapEnvironmentTexture(renderer, meta, isNight);
+  if (mapEnv && scene.environment !== mapEnv) {
+    scene.environment = mapEnv;
+  }
   if (isNight) {
     _envBaseNight = true;
     _envBaseFogColor.setHex(0x050d20);
     _envRainFogColor.setHex(0x030815);
     _envBaseFogDensity = 0.00048;
-    _envBaseSunIntensity = 1.35;
-    _envBaseHemiIntensity = 0.92;
+    _envBaseSunIntensity = 1.15;
+    _envBaseHemiIntensity = 0.98;
     scene.background.setHex(0x030816);
     hemiLight.color.setHex(0x7ca2e8);
     hemiLight.groundColor.setHex(0x213250);
     sunLight.color.setHex(0xc8ddff);
     renderer.toneMappingExposure = 1.12;
-    playerHeadlight.intensity = 14.5;
+    playerHeadlight.intensity = 34.0;
     syncAllCarNightLights();
     updateRainAtmosphereMood(true);
     return;
@@ -661,13 +677,21 @@ const PLAYER_REPAIR_DURATION = 5.5;
 let playerRepairTimer = 0;
 
 function tryEnterCarFromFoot() {
-  if (state !== 'racing' || !playerGirl?.isNearCarDoor?.()) return false;
+  if (state !== 'racing' || !playerGirl?.isOnFoot?.()) return false;
   if (playerRepairTimer > 0) {
     const pct = Math.round((1 - playerRepairTimer / PLAYER_REPAIR_DURATION) * 100);
     hud.showBanner(`🔧 CAR REPAIRING (${pct}%) — WAIT UNTIL 100%!`, 1.4);
     return false;
   }
+  if (!playerGirl.isNearCarDoor?.()) {
+    hud.showBanner('WALK CLOSER TO YOUR CAR & PRESS [E] TO DRIVE!', 1.3);
+    return false;
+  }
   if (playerGirl.enterCarFromFoot()) {
+    playerPhysics?.recoverInPlace?.();
+    prevPlayerDamage = 0;
+    playerCar?.setWrecked?.(false);
+    playerCar?.setDamage?.(0);
     audio.playEnterCarSfx?.();
     if (document.pointerLockElement === canvas) document.exitPointerLock?.();
     hud.setOnFootState?.({ isOnFoot: false, nearCarDoor: false, repairPct: 100, canDrive: true });
@@ -789,8 +813,11 @@ function attachOrRefreshPlayerNameTag() {
       health: 1,
       isMicOn: voiceChat.micEnabled,
       isSpeaking: voiceChat.localSpeaking,
-      heightOffset: 1.84
+      carModel: playerCar,
+      carId: config.carId
     });
+  } else {
+    playerNameTag.setCarModel?.(playerCar, config.carId);
   }
   if (playerNameTag.sprite.parent !== playerCar.root) {
     playerCar.root.add(playerNameTag.sprite);
@@ -1364,10 +1391,13 @@ const compiledAssetKeys = new Set();
 async function switchTrack(trackId) {
   if (isSwitchingAsset) return;
   isSwitchingAsset = true;
-  elBtnStart.disabled = true;
-  elBtnStartLabel.textContent = 'LOADING MAP…';
+  const meta = getTrackMeta(trackId);
+  const alreadyCached = Boolean(getCachedTrackEntry(meta.id));
+  if (!alreadyCached) {
+    elBtnStart.disabled = true;
+    elBtnStartLabel.textContent = 'LOADING MAP…';
+  }
   try {
-    const meta = getTrackMeta(trackId);
     if (track && track.root) scene.remove(track.root);
     const nextTrack = await loadRaceTrack(scene, renderer, meta, null, true);
     track = nextTrack;
@@ -1401,8 +1431,10 @@ async function switchTrack(trackId) {
 async function switchCar(carId) {
   if (isSwitchingAsset) return;
   isSwitchingAsset = true;
-  elBtnStart.disabled = true;
-  elBtnStartLabel.textContent = 'LOADING CAR…';
+  if (!isCarModelLoaded(carId)) {
+    elBtnStart.disabled = true;
+    elBtnStartLabel.textContent = 'LOADING CAR…';
+  }
   try {
     await preloadCarModel(carId);
     preloadedCarIds.add(carId);
@@ -1420,16 +1452,20 @@ async function switchCar(carId) {
       halfW: playerCar.halfW,
       halfL: playerCar.halfL,
       halfH: playerCar.halfH,
-      topSpeedScale: getCarMeta(carId).physics?.topSpeedScale ?? 1.0
+      topSpeedScale: getCarMeta(carId).physics?.topSpeedScale ?? 1.0,
+      mapSpeedScale: track?.meta?.speedScale ?? getTrackMeta(config.trackId).speedScale ?? 1.0
     });
     playerCar.setCockpitView?.(cameraRig.modeIdx === 3 && state !== 'menu');
     if (playerPhysics) {
       playerPhysics.setCarProfile(getCarMeta(carId).physics);
-      playerPhysics.setCarDimensions(playerCar.halfW, playerCar.halfL);
+      playerPhysics.setCarDimensions(playerCar.halfW, playerCar.halfL, playerCar.wheelFootprint);
       playerCar.root.position.copy(playerPhysics.position);
       playerCar.root.rotation.set(0, playerPhysics.yaw, 0);
     }
     attachOrRefreshPlayerNameTag();
+    if (state === 'menu' && playerPhysics) {
+      setupGridAndCars();
+    }
     if (netMode === 'multi' && socketClient.room) {
       sendLocalPlayerAppearance();
     } else if (netMode === 'split') {
@@ -1453,14 +1489,19 @@ async function switchCar(carId) {
 async function switchCharacter(characterId) {
   if (isSwitchingAsset) return;
   isSwitchingAsset = true;
-  elBtnStart.disabled = true;
-  elBtnStartLabel.textContent = 'LOADING DRIVER…';
+  if (!isRacerGirlLoaded(characterId)) {
+    elBtnStart.disabled = true;
+    elBtnStartLabel.textContent = 'LOADING DRIVER…';
+  }
   try {
     await preloadRacerGirl(characterId);
     if (playerGirl) playerGirl.destroy();
     playerGirl = createRacerGirlInstance({ carModel: playerCar, characterId, isPlayer: true });
     playerGirl?.setCockpitHidden?.(cameraRig.modeIdx === 3 && state !== 'menu');
     playerGirl?.setState({ dt: 0.016, mode: 'outside', walkProgress: 0, steerAngle: 0 });
+    if (state === 'menu' && playerPhysics) {
+      setupGridAndCars();
+    }
     if (netMode === 'multi' && socketClient.room) {
       sendLocalPlayerAppearance();
     } else if (netMode === 'split') {
@@ -1615,6 +1656,7 @@ function bindSegmented(id, key, parseVal = (v) => v) {
     config[key] = nextVal;
     if (key === 'mode') {
       document.getElementById('laps-group').style.display = config.mode === 'race' ? 'block' : 'none';
+      if (state === 'menu' && playerPhysics) setupGridAndCars();
     } else if (key === 'quality') {
       setQuality(nextVal);
     } else if (key === 'trackId') {
@@ -1670,7 +1712,7 @@ function applyQuality() {
   const dpr = window.devicePixelRatio || 1;
   const splitActive = isSplitRace && splitConfig.layout2P !== 'single' && (state === 'countdown' || state === 'racing' || state === 'finished');
   if (config.quality === 'high') {
-    renderer.setPixelRatio(Math.min(dpr, splitActive ? 1.0 : 1.2));
+    renderer.setPixelRatio(Math.min(dpr, splitActive ? 0.95 : 1.12));
     renderer.shadowMap.enabled = false;
     sunLight.castShadow = false;
     camera.far = splitActive ? 780 : 920;
@@ -2567,13 +2609,16 @@ socketClient.on('weapon_hit', (msg) => {
     if (state !== 'racing') return;
     playerPhysics.applyWeaponHit(msg.dirX, msg.dirZ, msg.weaponId);
     weapons._spawnExplosion?.(playerPhysics.position, def, true);
+    audio.playPlayerWeaponHitSfx?.({
+      targetId: msg.targetId,
+      shooterId: msg.shooterId,
+      weaponId: msg.weaponId
+    });
     if (msg.weaponId === 'snowball') {
       playerCar?.setFrozen?.(true);
-      audio.playFreezeHitSfx?.();
       hud.showBanner(`FROZEN BY ${String(msg.shooterName || 'RIVAL').toUpperCase()}!`, 2.0);
     } else {
       playerCar?.setWrecked?.(true, particles, playerPhysics.velocity, playerPhysics.position.y);
-      audio.playCarExplodeSfx?.();
       hud.showBanner(`HIT BY ${String(msg.shooterName || 'RIVAL').toUpperCase()}!`, 2.2);
     }
     cameraRig.shake = Math.max(cameraRig.shake, 0.12);
@@ -2713,6 +2758,7 @@ function finishRace() {
   const isWinner = !isRace || pos === 1;
 
   // Fade engine hum & play celebratory finish fanfare
+  audio.resetHitTracking?.();
   audio.playFinishFanfare(isWinner);
 
   // Assign each player/bot a unique staggered parking slot past the finish line so cars never stack
@@ -2862,18 +2908,26 @@ function createSplitSlot(slotIdx, gridSlot) {
     cam = new THREE.PerspectiveCamera(64, 1.0, 0.14, camera.far);
     rig = new CameraRig(cam);
     rig.setCockpitConfig(getCarMeta(slotCarId).cockpit);
+    rig.setCarChaseConfig({
+      halfW: car.halfW,
+      halfL: car.halfL,
+      halfH: car.halfH,
+      topSpeedScale: getCarMeta(slotCarId).physics?.topSpeedScale ?? 1.0,
+      mapSpeedScale: track?.meta?.speedScale ?? getTrackMeta(config.trackId).speedScale ?? 1.0
+    });
     phys = new CarPhysics({
       track,
       trackProgress,
       gearbox: config.gearbox,
       carProfile: getCarMeta(slotCarId).physics
     });
-    phys.setCarDimensions(car.halfW, car.halfL);
+    phys.setCarDimensions(car.halfW, car.halfL, car.wheelFootprint);
     nameTag = createCarNameTag({
       name: meta.name,
       slotIndex: gridSlot,
       health: 1,
-      heightOffset: 1.84
+      carModel: car,
+      carId: slotCarId
     });
     car.root.add(nameTag.sprite);
   }
@@ -2888,7 +2942,7 @@ function createSplitSlot(slotIdx, gridSlot) {
   car.setDamage?.(0);
   car.setDoorOpen?.(0);
   car.clearWeapon?.();
-  car.updateVisuals?.({ dt: 0.016, speed: 0, steerAngle: 0, pitch: 0, roll: 0, braking: false, continuousFlame: 0, track });
+  car.updateVisuals?.({ dt: 0.5, speed: 0, steerAngle: 0, pitch: phys.pitch || 0, roll: phys.roll || 0, braking: false, continuousFlame: 0, track });
   girl?.resetEjection?.();
   girl?.setCockpitHidden?.(false);
   girl?.setState({ dt: 0.016, mode: 'outside', walkProgress: 0, steerAngle: 0 });
@@ -2974,9 +3028,28 @@ function emitBumpToPeer(targetId, nx, nz, impulse, hitSpeed) {
   });
 }
 
-function setupGridAndCars({ botsOverride = null } = {}) {
-  clearRivalsAndRemotes();
+const FIXED_RIVAL_CAR_IDS = ['awesome_jdm', 'modern_sports', 'fennec', 'cartoon_sports'];
+const FIXED_RIVAL_CHAR_IDS = ['hinata_bikini', 'asuka', 'race_driver', 'racer_girl'];
 
+function getStableRivalCarPool(excludeIds = null) {
+  // Keep rival lineup locked to a fixed subset so background garage warmup never mutates grid cars
+  const loaded = FIXED_RIVAL_CAR_IDS.filter((id) => preloadedCarIds.has(id) && isCarModelLoaded(id));
+  if (!loaded.length) return [config.carId];
+  const excluded = excludeIds instanceof Set ? excludeIds : new Set([config.carId]);
+  const nonPlayer = loaded.filter((id) => !excluded.has(id));
+  return nonPlayer.length ? nonPlayer : loaded;
+}
+
+function getStableRivalCharPool(excludeIds = null) {
+  const safePlayerChar = isCharacterUnlocked(config.characterId) ? config.characterId : 'racer_girl';
+  const loaded = FIXED_RIVAL_CHAR_IDS.filter((id) => isRacerGirlLoaded(id) && isCharacterUnlocked(id));
+  if (!loaded.length) return [safePlayerChar];
+  const excluded = excludeIds instanceof Set ? excludeIds : new Set([safePlayerChar]);
+  const nonPlayer = loaded.filter((id) => !excluded.has(id));
+  return nonPlayer.length ? nonPlayer : loaded;
+}
+
+function setupGridAndCars({ botsOverride = null, preserveExisting = false } = {}) {
   const useMultiGrid = Boolean(netMode === 'multi' && socketClient.room);
   let playerSlot = netMode === 'split' ? 0 : (config.mode === 'race' ? 3 : 0);
 
@@ -2999,112 +3072,159 @@ function setupGridAndCars({ botsOverride = null } = {}) {
   lastProgress = proj.progress;
   crossedStartLine = Boolean(trackProgress.isPointToPoint);
 
-  if (useMultiGrid) {
-    const room = socketClient.room;
-    const laneScale = (trackProgress.laneSpread || 2.4) / 2.4;
-    const loadedCarList = CAR_CATALOG.filter((c) => preloadedCarIds.has(c.id) || isCarModelLoaded(c.id)).map((c) => c.id);
-    const allCarIds = loadedCarList.length ? loadedCarList : [config.carId];
-    const visibleCharIds = getVisibleCharacterIds().filter((id) => isRacerGirlLoaded(id));
-    const allCharIds = visibleCharIds.length ? visibleCharIds : ['racer_girl'];
-
-    // Add remote human peers in room
-    for (const p of room.players || []) {
-      if (p.id === socketClient.playerId) continue;
-      const remote = new RemoteRacer({
-        id: p.id,
-        name: p.name,
-        carId: p.carId || config.carId,
-        characterId: resolveVisibleCharacterId(p.characterId || 'racer_girl'),
-        liveryColor: p.color ?? 0x2563eb,
-        gridSlot: p.slot,
-        scene,
-        track,
-        trackProgress,
-        onBump: emitBumpToPeer
-      });
-      remoteRacers.set(p.id, remote);
-      aiRacers.push(remote);
+  if (preserveExisting) {
+    // Reuse the exact cars & drivers already visible on the menu/session grid so starting never swaps vehicles
+    for (const ai of aiRacers) {
+      ai.resetToGrid();
     }
+  } else {
+    clearRivalsAndRemotes();
 
-    // Add synchronized AI filler bots (Host simulates them locally; Guests interpolate bot_states)
-    let bots = botsOverride;
-    if (!bots && room.aiFill) {
-      const botNames = ['Horizon #2', 'Scuderia #7', 'Apex #14', 'Veloce #21'];
-      const slotColors = [0x2563eb, 0xdc2626, 0x059669, 0xd97706];
-      bots = [];
-      for (let s = (room.players?.length || 1); s < 4; s++) {
-        bots.push({
-          id: `bot_${s}`,
-          name: botNames[s % botNames.length],
-          slot: s,
-          color: slotColors[s % slotColors.length],
-          pace: Math.max(0.92, 1.04 - s * 0.04)
-        });
+    if (useMultiGrid) {
+      const room = socketClient.room;
+      const laneScale = (trackProgress.laneSpread || 2.4) / 2.4;
+      const humanCarExcludes = new Set([config.carId]);
+      const humanCharExcludes = new Set([isCharacterUnlocked(config.characterId) ? config.characterId : 'racer_girl']);
+      for (const p of room.players || []) {
+        if (p.carId) humanCarExcludes.add(p.carId);
+        if (p.characterId) humanCharExcludes.add(p.characterId);
       }
-    }
+      const allCarIds = getStableRivalCarPool(humanCarExcludes);
+      const allCharIds = getStableRivalCharPool(humanCharExcludes);
 
-    if (Array.isArray(bots)) {
-      const isHost = socketClient.isHost;
-      for (const b of bots) {
-        const bCarId = allCarIds[(b.slot + 1) % allCarIds.length];
-        const bCharId = allCharIds[(b.slot + 1) % allCharIds.length];
-        if (isHost) {
-          const car = createCarInstance({ carId: bCarId, liveryColor: b.color, isPlayer: false });
-          scene.add(car.root);
-          const ai = new AIRacer({
-            id: b.id,
-            name: b.name,
-            carId: bCarId,
-            characterId: bCharId,
-            carModel: car,
-            liveryColor: b.color,
-            track,
-            trackProgress,
-            gridSlot: b.slot,
-            paceFactor: b.pace || 0.98,
-            laneOffset: ((b.slot % 2 === 0 ? -1 : 1) * 2.0) * laneScale
+      // Add remote human peers in room
+      for (const p of room.players || []) {
+        if (p.id === socketClient.playerId) continue;
+        const remote = new RemoteRacer({
+          id: p.id,
+          name: p.name,
+          carId: p.carId || config.carId,
+          characterId: resolveVisibleCharacterId(p.characterId || 'racer_girl'),
+          liveryColor: p.color ?? 0x2563eb,
+          gridSlot: p.slot,
+          scene,
+          track,
+          trackProgress,
+          onBump: emitBumpToPeer
+        });
+        remoteRacers.set(p.id, remote);
+        aiRacers.push(remote);
+      }
+
+      // Add synchronized AI filler bots (Host simulates them locally; Guests interpolate bot_states)
+      let bots = botsOverride;
+      if (!bots && room.aiFill) {
+        const botNames = ['Horizon #2', 'Scuderia #7', 'Apex #14', 'Veloce #21'];
+        const slotColors = [0x2563eb, 0xdc2626, 0x059669, 0xd97706];
+        bots = [];
+        for (let s = (room.players?.length || 1); s < 4; s++) {
+          bots.push({
+            id: `bot_${s}`,
+            name: botNames[s % botNames.length],
+            slot: s,
+            color: slotColors[s % slotColors.length],
+            pace: Math.max(0.92, 1.04 - s * 0.04)
           });
-          aiRacers.push(ai);
-        } else {
-          const remoteBot = new RemoteRacer({
-            id: b.id,
-            name: b.name,
-            carId: bCarId,
-            characterId: bCharId,
-            liveryColor: b.color,
-            gridSlot: b.slot,
-            paceFactor: b.pace || 0.98,
-            laneOffset: ((b.slot % 2 === 0 ? -1 : 1) * 2.0) * laneScale,
-            scene,
-            track,
-            trackProgress
-          });
-          remoteRacers.set(b.id, remoteBot);
-          aiRacers.push(remoteBot);
         }
       }
-    }
-  } else if (netMode === 'split') {
-    const nHumans = Math.min(3, Math.max(2, splitConfig.playerCount));
-    splitSlots = [];
-    for (let i = 0; i < nHumans; i++) {
-      splitSlots.push(createSplitSlot(i, i));
-    }
-    const laneScale = (trackProgress.laneSpread || 2.4) / 2.4;
-    const loadedCarList = CAR_CATALOG.filter((c) => preloadedCarIds.has(c.id)).map((c) => c.id);
-    const aiPool = loadedCarList.length ? loadedCarList : [config.carId];
-    const loadedCharList = getVisibleCharacterIds().filter((id) => isRacerGirlLoaded(id));
-    const aiCharPool = loadedCharList.length ? loadedCharList : ['racer_girl'];
-    const botMeta = [
-      { id: 'bot_sp_1', name: 'Horizon #2', color: 0x2563eb, pace: 1.03 },
-      { id: 'bot_sp_2', name: 'Scuderia #7', color: 0xdc2626, pace: 0.98 },
-      { id: 'bot_sp_3', name: 'Apex #14', color: 0x059669, pace: 0.94 }
-    ];
-    if (splitConfig.aiFill) {
-      for (let slot = nHumans; slot < 4; slot++) {
-        const cfg = botMeta[(slot - nHumans) % botMeta.length];
-        const aiCarId = aiPool[(slot + 1) % aiPool.length];
-        const aiCharId = aiCharPool[(slot + 1) % aiCharPool.length];
+
+      if (Array.isArray(bots)) {
+        const isHost = socketClient.isHost;
+        for (let bIdx = 0; bIdx < bots.length; bIdx++) {
+          const b = bots[bIdx];
+          const bCarId = b.carId && isCarModelLoaded(b.carId) ? b.carId : allCarIds[bIdx % allCarIds.length];
+          const bCharId = b.characterId && isRacerGirlLoaded(b.characterId)
+            ? b.characterId
+            : allCharIds[bIdx % allCharIds.length];
+          if (isHost) {
+            const car = createCarInstance({ carId: bCarId, liveryColor: b.color, isPlayer: false });
+            scene.add(car.root);
+            const ai = new AIRacer({
+              id: b.id,
+              name: b.name,
+              carId: bCarId,
+              characterId: bCharId,
+              carModel: car,
+              liveryColor: b.color,
+              track,
+              trackProgress,
+              gridSlot: b.slot,
+              paceFactor: b.pace || 0.98,
+              laneOffset: ((b.slot % 2 === 0 ? -1 : 1) * 2.0) * laneScale
+            });
+            aiRacers.push(ai);
+          } else {
+            const remoteBot = new RemoteRacer({
+              id: b.id,
+              name: b.name,
+              carId: bCarId,
+              characterId: bCharId,
+              liveryColor: b.color,
+              gridSlot: b.slot,
+              paceFactor: b.pace || 0.98,
+              laneOffset: ((b.slot % 2 === 0 ? -1 : 1) * 2.0) * laneScale,
+              scene,
+              track,
+              trackProgress
+            });
+            remoteRacers.set(b.id, remoteBot);
+            aiRacers.push(remoteBot);
+          }
+        }
+      }
+    } else if (netMode === 'split') {
+      const nHumans = Math.min(3, Math.max(2, splitConfig.playerCount));
+      splitSlots = [];
+      for (let i = 0; i < nHumans; i++) {
+        splitSlots.push(createSplitSlot(i, i));
+      }
+      const laneScale = (trackProgress.laneSpread || 2.4) / 2.4;
+      const splitCarExcludes = new Set(splitSlots.map((s) => s.carId));
+      const splitCharExcludes = new Set(splitSlots.map((s) => s.characterId));
+      const aiPool = getStableRivalCarPool(splitCarExcludes);
+      const aiCharPool = getStableRivalCharPool(splitCharExcludes);
+      const botMeta = [
+        { id: 'bot_sp_1', name: 'Horizon #2', color: 0x2563eb, pace: 1.03 },
+        { id: 'bot_sp_2', name: 'Scuderia #7', color: 0xdc2626, pace: 0.98 },
+        { id: 'bot_sp_3', name: 'Apex #14', color: 0x059669, pace: 0.94 }
+      ];
+      if (splitConfig.aiFill) {
+        for (let slot = nHumans; slot < 4; slot++) {
+          const botIdx = slot - nHumans;
+          const cfg = botMeta[botIdx % botMeta.length];
+          const aiCarId = aiPool[botIdx % aiPool.length];
+          const aiCharId = aiCharPool[botIdx % aiCharPool.length];
+          const car = createCarInstance({ carId: aiCarId, liveryColor: cfg.color, isPlayer: false });
+          scene.add(car.root);
+          const ai = new AIRacer({
+            id: cfg.id,
+            name: cfg.name,
+            carId: aiCarId,
+            characterId: aiCharId,
+            carModel: car,
+            liveryColor: cfg.color,
+            track,
+            trackProgress,
+            gridSlot: slot,
+            paceFactor: cfg.pace,
+            laneOffset: ((slot % 2 === 0 ? -1 : 1) * 2.0) * laneScale
+          });
+          aiRacers.push(ai);
+        }
+      }
+    } else if (config.mode === 'race') {
+      const laneScale = (trackProgress.laneSpread || 2.4) / 2.4;
+      const aiPool = getStableRivalCarPool();
+      const aiCharPool = getStableRivalCharPool();
+      const aiConfigs = [
+        { id: 1, name: 'Horizon #2', color: 0x2563eb, slot: 0, pace: 1.04, lane: -2.2 * laneScale },
+        { id: 2, name: 'Scuderia #7', color: 0xdc2626, slot: 1, pace: 0.99, lane: 2.2 * laneScale },
+        { id: 3, name: 'Apex #14', color: 0x059669, slot: 2, pace: 0.94, lane: -1.4 * laneScale }
+      ];
+      for (let i = 0; i < aiConfigs.length; i++) {
+        const cfg = aiConfigs[i];
+        const aiCarId = aiPool[i % aiPool.length];
+        const aiCharId = aiCharPool[i % aiCharPool.length];
         const car = createCarInstance({ carId: aiCarId, liveryColor: cfg.color, isPlayer: false });
         scene.add(car.root);
         const ai = new AIRacer({
@@ -3116,44 +3236,12 @@ function setupGridAndCars({ botsOverride = null } = {}) {
           liveryColor: cfg.color,
           track,
           trackProgress,
-          gridSlot: slot,
+          gridSlot: cfg.slot,
           paceFactor: cfg.pace,
-          laneOffset: ((slot % 2 === 0 ? -1 : 1) * 2.0) * laneScale
+          laneOffset: cfg.lane
         });
         aiRacers.push(ai);
       }
-    }
-  } else if (config.mode === 'race') {
-    const laneScale = (trackProgress.laneSpread || 2.4) / 2.4;
-    const loadedCarList = CAR_CATALOG.filter((c) => preloadedCarIds.has(c.id)).map((c) => c.id);
-    const aiPool = loadedCarList.length ? loadedCarList : [config.carId];
-    const loadedCharList = getVisibleCharacterIds().filter((id) => isRacerGirlLoaded(id));
-    const aiCharPool = loadedCharList.length ? loadedCharList : ['racer_girl'];
-    const aiConfigs = [
-      { id: 1, name: 'Horizon #2', color: 0x2563eb, slot: 0, pace: 1.04, lane: -2.2 * laneScale },
-      { id: 2, name: 'Scuderia #7', color: 0xdc2626, slot: 1, pace: 0.99, lane: 2.2 * laneScale },
-      { id: 3, name: 'Apex #14', color: 0x059669, slot: 2, pace: 0.94, lane: -1.4 * laneScale }
-    ];
-    for (let i = 0; i < aiConfigs.length; i++) {
-      const cfg = aiConfigs[i];
-      const aiCarId = aiPool[(i + 1) % aiPool.length];
-      const aiCharId = aiCharPool[(i + 1) % aiCharPool.length];
-      const car = createCarInstance({ carId: aiCarId, liveryColor: cfg.color, isPlayer: false });
-      scene.add(car.root);
-      const ai = new AIRacer({
-        id: cfg.id,
-        name: cfg.name,
-        carId: aiCarId,
-        characterId: aiCharId,
-        carModel: car,
-        liveryColor: cfg.color,
-        track,
-        trackProgress,
-        gridSlot: cfg.slot,
-        paceFactor: cfg.pace,
-        laneOffset: cfg.lane
-      });
-      aiRacers.push(ai);
     }
   }
 
@@ -3171,11 +3259,11 @@ function setupGridAndCars({ botsOverride = null } = {}) {
   playerCar?.clearWeapon?.();
   syncAllCarNightLights();
   playerCar?.updateVisuals?.({
-    dt: 0.016,
+    dt: 0.5,
     speed: 0,
     steerAngle: 0,
-    pitch: 0,
-    roll: 0,
+    pitch: playerPhysics.pitch || 0,
+    roll: playerPhysics.roll || 0,
     flipPitch: 0,
     flipRoll: 0,
     airHeight: 0,
@@ -3435,6 +3523,8 @@ function sendHostBotStatesSnapshot() {
 function startSession({ syncedBots = null, syncedStartAt = 0 } = {}) {
   clearCelebrationUI();
   audio.init();
+  audio.stopCustomSfx?.();
+  audio.resetHitTracking?.();
   audio.setCarProfile(config.carId);
   audio.setActive(true);
   elMenuOverlay.classList.add('hidden');
@@ -3447,7 +3537,31 @@ function startSession({ syncedBots = null, syncedStartAt = 0 } = {}) {
   _rosterAccum = 1;
   lastTelem = null;
 
-  setupGridAndCars({ botsOverride: syncedBots });
+  const wantAiCount = config.mode === 'race' ? 3 : 0;
+  const wantSlot = config.mode === 'race' ? 3 : 0;
+  const seenBotChars = new Set([isCharacterUnlocked(config.characterId) ? config.characterId : 'racer_girl']);
+  const seenBotCars = new Set([config.carId]);
+  const gridHasDistinctRivals = aiRacers.every((ai) => {
+    const ch = ai?.characterId || 'racer_girl';
+    const ca = ai?.carId || config.carId;
+    const dupChar = seenBotChars.has(ch) && getStableRivalCharPool().some((id) => !seenBotChars.has(id));
+    const dupCar = seenBotCars.has(ca) && getStableRivalCarPool().some((id) => !seenBotCars.has(id));
+    seenBotChars.add(ch);
+    seenBotCars.add(ca);
+    return !dupChar && !dupCar;
+  });
+  const canReuseSoloGrid =
+    !isMultiplayerRace &&
+    netMode === 'solo' &&
+    !syncedBots &&
+    playerCar &&
+    playerPhysics &&
+    playerSlotIndex === wantSlot &&
+    aiRacers.length === wantAiCount &&
+    gridHasDistinctRivals &&
+    aiRacers.every((ai) => ai && !ai.isRemote && ai.car && ai.car.root && ai.physics && ai.track === track);
+
+  setupGridAndCars({ botsOverride: syncedBots, preserveExisting: canReuseSoloGrid });
   resetWeaponAim();
   pendingWeaponFire = false;
 
@@ -3561,10 +3675,13 @@ function computePlayerStanding() {
 let _bgWarmupStarted = false;
 let _initRunning = false;
 
-async function waitMenuIdle(gapMs = 260) {
+async function waitMenuIdle(gapMs = 280) {
   await new Promise((r) => setTimeout(r, gapMs));
   while (state !== 'menu' || isSwitchingAsset) {
     await new Promise((r) => setTimeout(r, 900));
+  }
+  if (typeof requestIdleCallback === 'function') {
+    await new Promise((r) => requestIdleCallback(r, { timeout: 600 }));
   }
 }
 
@@ -3582,8 +3699,7 @@ async function startBackgroundWarmup() {
     // ignore background weapons error
   }
 
-  // 2. Warm remaining lightweight starter AI cars & drivers in idle menu so races get full variety without stalling boot
-  let refreshedMenuGrid = false;
+  // 2. Warm remaining lightweight starter AI cars & drivers silently in background (never mutate live menu grid)
   const lightStarterCars = ['awesome_jdm', 'modern_sports', 'fennec'];
   for (const carId of lightStarterCars) {
     await waitMenuIdle(120);
@@ -3591,34 +3707,53 @@ async function startBackgroundWarmup() {
       try {
         await preloadCarModel(carId);
         preloadedCarIds.add(carId);
-        refreshedMenuGrid = true;
       } catch { }
     }
   }
-  const lightStarterDrivers = ['hinata_bikini', 'race_driver'];
+  const lightStarterDrivers = ['hinata_bikini', 'asuka', 'race_driver'];
   for (const charId of lightStarterDrivers) {
     await waitMenuIdle(120);
     if (!isRacerGirlLoaded(charId)) {
       try {
         await preloadRacerGirl(charId);
-        refreshedMenuGrid = true;
       } catch { }
     }
-  }
-  if (refreshedMenuGrid && state === 'menu' && playerPhysics) {
-    setupGridAndCars();
   }
 
-  // 3. Extra lightweight sports cars; heavy 16-53 MB optional cars/drivers and unvisited maps load strictly on-demand
-  const lightCarIds = ['cyberpunk', 'cartoon_racer'];
-  for (const carId of lightCarIds) {
-    await waitMenuIdle(350);
-    if (!preloadedCarIds.has(carId) && !isCarModelLoaded(carId)) {
+  // 3. Warm remaining compact cars & drivers in idle menu so garage switching is near-instant
+  for (const carMeta of CAR_CATALOG) {
+    await waitMenuIdle(140);
+    if (!preloadedCarIds.has(carMeta.id) && !isCarModelLoaded(carMeta.id)) {
       try {
-        await preloadCarModel(carId);
-        preloadedCarIds.add(carId);
+        await preloadCarModel(carMeta);
+        preloadedCarIds.add(carMeta.id);
       } catch { }
     }
+  }
+
+  for (const charSpec of Object.values(CHARACTER_CATALOG)) {
+    await waitMenuIdle(140);
+    if (isCharacterUnlocked(charSpec.id)) {
+      if (!isRacerGirlLoaded(charSpec.id)) {
+        try {
+          await preloadRacerGirl(charSpec.id);
+        } catch { }
+      }
+    } else {
+      // Secret locked drivers: warm raw GLB bytes in Cache API only (zero CPU/VRAM until unlocked)
+      try {
+        await prefetchGlbAsset(charSpec.file);
+      } catch { }
+    }
+  }
+
+  // 4. Warm remaining maps as raw GLB bytes in Cache API ONLY (skip eager heavy BVH builds that stall active frames!)
+  for (const tMeta of TRACK_CATALOG) {
+    if (getCachedTrackEntry(tMeta.id)) continue;
+    await waitMenuIdle(260);
+    try {
+      await prefetchGlbAsset(tMeta.file);
+    } catch { }
   }
 }
 
@@ -3683,7 +3818,10 @@ async function init() {
       updateProgressUI(labelMsg || 'Loading selected track, car & driver…', 'LOADING…', pct);
     };
 
-    updateProgressUI('Loading selected track, car & driver…', 'LOADING…', 12);
+    updateProgressUI('Loading selected track, cars & drivers…', 'LOADING…', 12);
+
+    const rivalStarterCars = FIXED_RIVAL_CAR_IDS.filter((id) => id !== config.carId);
+    const rivalStarterChars = FIXED_RIVAL_CHAR_IDS.filter((id) => id !== config.characterId && isCharacterUnlocked(id));
 
     const trackPromise = loadWithRetry(() => loadRaceTrack(scene, renderer, activeTrackMeta, null, true), 3, 250)
       .then((res) => { markDone(`Map ready: ${activeTrackMeta.tag}`); return res; });
@@ -3691,11 +3829,22 @@ async function init() {
       .then(() => { preloadedCarIds.add(config.carId); markDone(`Vehicle ready: ${getCarMeta(config.carId).name}`); });
     const charPromise = loadWithRetry(() => preloadRacerGirl(config.characterId), 2, 220)
       .then(() => { markDone(`Driver ready: ${getCharacterSpec(config.characterId).name}`); });
+    const rivalCarPromises = rivalStarterCars.map((id) =>
+      loadWithRetry(() => preloadCarModel(id), 2, 220)
+        .then(() => { preloadedCarIds.add(id); })
+        .catch(() => null)
+    );
+    const rivalCharPromises = rivalStarterChars.map((id) =>
+      loadWithRetry(() => preloadRacerGirl(id), 2, 220)
+        .catch(() => null)
+    );
 
     const [loadedTrack] = await Promise.all([
       trackPromise,
       carPromise,
-      charPromise
+      charPromise,
+      ...rivalCarPromises,
+      ...rivalCharPromises
     ]);
 
     if (track?.root && track.root !== loadedTrack.root) {
@@ -3726,7 +3875,8 @@ async function init() {
       halfW: playerCar.halfW,
       halfL: playerCar.halfL,
       halfH: playerCar.halfH,
-      topSpeedScale: getCarMeta(config.carId).physics?.topSpeedScale ?? 1.0
+      topSpeedScale: getCarMeta(config.carId).physics?.topSpeedScale ?? 1.0,
+      mapSpeedScale: loadedTrack.meta?.speedScale ?? getTrackMeta(config.trackId).speedScale ?? 1.0
     });
 
     playerPhysics = new CarPhysics({
@@ -3735,7 +3885,7 @@ async function init() {
       gearbox: config.gearbox,
       carProfile: getCarMeta(config.carId).physics
     });
-    playerPhysics.setCarDimensions(playerCar.halfW, playerCar.halfL);
+    playerPhysics.setCarDimensions(playerCar.halfW, playerCar.halfL, playerCar.wheelFootprint);
     setupGridAndCars();
     updateProgressUI('Compiling WebGL shaders…', 'LOADING…', 96);
 
@@ -3763,7 +3913,7 @@ async function init() {
     elMenuOverlay.classList.remove('hidden');
     state = 'menu';
 
-    setTimeout(() => { startBackgroundWarmup(); }, 60);
+    setTimeout(() => { startBackgroundWarmup(); }, 1400);
 
     if (elMpServerUrl) elMpServerUrl.value = socketClient.url;
     if (elMpPlayerName) elMpPlayerName.value = getLocalPlayerName();
@@ -3809,8 +3959,6 @@ window.addEventListener('resize', () => {
 
 // Main Animation Loop
 let prevTime = performance.now();
-let smoothedFrameDt = 1 / 60;
-let smoothDt = 1 / 60;
 let prevGear = 1;
 let prevThrottle = false;
 let prevPlayerFrozen = false;
@@ -4407,8 +4555,8 @@ function stepSplitCountdown(dt, now) {
       splitHud.showBanner(lp.idx, `CAM: ${mName.toUpperCase()}`, 1.1);
     }
     const revRpm = ctrl.throttle || ctrl.boost ? 6200 + Math.sin(now * 0.03 + i) * 450 : 1150;
-    const gridSteer = (ctrl.steer || 0) * 0.56;
-    lp.physics.steerAngle = THREE.MathUtils.lerp(lp.physics.steerAngle, gridSteer, 1 - Math.exp(-16 * dt));
+    const gridSteer = (ctrl.steer || 0) * 0.50;
+    lp.physics.steerAngle = THREE.MathUtils.lerp(lp.physics.steerAngle, gridSteer, 1 - Math.exp(-6.5 * dt));
     lp.car.updateVisuals({
       dt,
       speed: 0,
@@ -4581,8 +4729,10 @@ function stepSplitRacing(dt, now) {
           if (lp.repairTimer > 0) {
             const pct = Math.round((1 - lp.repairTimer / PLAYER_REPAIR_DURATION) * 100);
             splitHud.showBanner(lp.idx, `REPAIRING CAR (${pct}%) — WAIT!`, 1.3);
-          } else {
-            lp.girl.enterCarFromFoot();
+          } else if (lp.girl.enterCarFromFoot()) {
+            lp.physics?.recoverInPlace?.();
+            lp.car?.setWrecked?.(false);
+            lp.car?.setDamage?.(0);
             audio.playEnterCarSfx?.();
           }
         }
@@ -4594,6 +4744,12 @@ function stepSplitRacing(dt, now) {
       const carDriveInput = driverInCar ? lp.carInput : _idleCarInput;
       const telem = lp.physics.step(dt, carDriveInput, peerCars);
       lp.lastTelem = telem;
+      for (let bi = 0; bi < aiRacers.length; bi++) {
+        const ai = aiRacers[bi];
+        if (ai && !ai.isRemote && ai.car?.root && ai.position && ai.car.root.position.distanceToSquared(ai.position) > 1e-6) {
+          ai.car.root.position.copy(ai.position);
+        }
+      }
 
       if (telem.justCrashedBlast) {
         weapons._spawnExplosion?.(lp.physics.position, { id: 'rocket', colorHex: 0xff5a1f }, true);
@@ -4939,7 +5095,7 @@ function stepSplitRacing(dt, now) {
         lp.physics.separateFromCars?.(peerCars);
         lp.car.root.position.copy(lp.physics.position);
         lp.car.root.rotation.set(0, lp.physics.yaw, 0);
-        lp.car.updateVisuals({ dt, speed: curSpd, steerAngle: lp.physics.steerAngle, pitch: 0, roll: 0, braking: true });
+        lp.car.updateVisuals({ dt, speed: curSpd, steerAngle: lp.physics.steerAngle, pitch: lp.physics.pitch || 0, roll: lp.physics.roll || 0, braking: true });
       }
       lp.girl?.setState({ dt, mode: 'seated', walkProgress: 1, steerAngle: lp.physics.steerAngle });
       if (splitConfig.layout2P !== 'single') {
@@ -4978,8 +5134,11 @@ function stepSplitRacing(dt, now) {
     onWeaponImpact: (info) => {
       triggerWeaponImpactHaptic(info?.shooterId);
       if (info?.isLocalVictim) {
-        if (info.weaponId === 'snowball') audio.playFreezeHitSfx?.();
-        else audio.playCarExplodeSfx?.();
+        audio.playPlayerWeaponHitSfx?.({
+          targetId: info.targetId,
+          shooterId: info.shooterId,
+          weaponId: info.weaponId
+        });
       } else {
         audio.playAttackHitSfx?.();
       }
@@ -5120,7 +5279,7 @@ function stepSplitFinished(dt, now) {
       }
       lp.car.root.position.copy(lp.physics.position);
       lp.car.root.rotation.set(0, lp.physics.yaw, 0);
-      lp.car.updateVisuals({ dt, speed: curSpd, steerAngle: 0, pitch: 0, roll: 0, braking: true });
+      lp.car.updateVisuals({ dt, speed: curSpd, steerAngle: 0, pitch: lp.physics.pitch || 0, roll: lp.physics.roll || 0, braking: true });
     }
     lp.girl?.setState({ dt, mode: 'seated', walkProgress: 1, steerAngle: 0 });
     if (splitConfig.layout2P !== 'single') {
@@ -5136,10 +5295,11 @@ function stepSplitFinished(dt, now) {
 
 function animate(now) {
   requestAnimationFrame(animate);
-  const rawDt = Math.min(0.033, Math.max(0.002, (now - prevTime) / 1000));
+  const rawDt = Math.min(0.033, Math.max(0.001, (now - prevTime) / 1000));
   prevTime = now;
   const dt = rawDt;
   track?.updateWater?.(now * 0.001);
+  track?.updateEffects?.(now * 0.001);
   if (skyMat?.uniforms?.uTime) skyMat.uniforms.uTime.value = now * 0.001;
 
   gamepadManager.pollFrame(isSplitRace ? splitConfig.playerCount : 1, !isSplitRace);
@@ -5202,6 +5362,7 @@ function animate(now) {
       carRollPivot: playerCar?.seatParent ?? null,
       carSpeed: 0,
       carRainPoints: playerCar?.rainSurfacePoints,
+      carRainNormals: playerCar?.rainSurfaceNormals,
       isRacing: false,
       isNight: config.timeOfDay === 'night',
       track
@@ -5235,6 +5396,7 @@ function animate(now) {
       carRollPivot: splitSlots[0]?.car?.seatParent ?? null,
       carSpeed: splitVel ? Math.hypot(splitVel.x, splitVel.z) : 0,
       carRainPoints: splitSlots[0]?.car?.rainSurfacePoints ?? null,
+      carRainNormals: splitSlots[0]?.car?.rainSurfaceNormals ?? null,
       isRacing: state === 'racing',
       isNight: config.timeOfDay === 'night',
       track
@@ -5310,14 +5472,14 @@ function animate(now) {
 
     // Rev engine & steer front wheels on the grid before lights out
     const revRpm = _mergedCarInput.throttle || _mergedCarInput.boost ? 6200 + Math.sin(now * 0.03) * 450 : 1150;
-    const gridSteer = (_mergedCarInput.steer || 0) * 0.56;
-    playerPhysics.steerAngle = THREE.MathUtils.lerp(playerPhysics.steerAngle, gridSteer, 1 - Math.exp(-16 * dt));
+    const gridSteer = (_mergedCarInput.steer || 0) * 0.50;
+    playerPhysics.steerAngle = THREE.MathUtils.lerp(playerPhysics.steerAngle, gridSteer, 1 - Math.exp(-6.5 * dt));
     playerCar.updateVisuals({
       dt,
       speed: 0,
       steerAngle: playerPhysics.steerAngle,
-      pitch: 0,
-      roll: 0,
+      pitch: playerPhysics.pitch || 0,
+      roll: playerPhysics.roll || 0,
       braking: _mergedCarInput.brake || _mergedCarInput.handbrake,
       continuousFlame: _mergedCarInput.boost ? 0.9 : _mergedCarInput.throttle ? 0.45 : 0,
       track
@@ -5395,6 +5557,12 @@ function animate(now) {
     const carDriveInput = driverInCar ? _mergedCarInput : _idleCarInput;
     const telem = playerPhysics.step(dt, carDriveInput, aiRacers);
     lastTelem = telem;
+    for (let bi = 0; bi < aiRacers.length; bi++) {
+      const ai = aiRacers[bi];
+      if (ai && !ai.isRemote && ai.car?.root && ai.position && ai.car.root.position.distanceToSquared(ai.position) > 1e-6) {
+        ai.car.root.position.copy(ai.position);
+      }
+    }
     if (telem.justCrashedBlast) {
       weapons._spawnExplosion?.(playerPhysics.position, { id: 'rocket', colorHex: 0xff5a1f }, true);
       playerCar.setWrecked?.(true, particles, playerPhysics.velocity, playerPhysics.position.y);
@@ -5660,14 +5828,17 @@ function animate(now) {
       playerCar.setDamage?.(0);
       hud.showBanner('BACK IN CAR! DRIVE ON!', 1.4);
     }
-    // Stagger seated AI driver rig updates across frames (one per frame) so CPU frame pacing stays uniform
+    // Stagger seated AI driver rig updates across frames + further throttle distant bots
     _aiGirlFrame = (_aiGirlFrame + 1) % 3;
     for (let i = 0; i < aiRacers.length; i++) {
       const ai = aiRacers[i];
       if (!ai.updateGirl) continue;
       ai._girlAccumDt = (ai._girlAccumDt || 0) + dt;
-      if (ai.destroyed || ai.girl?.isEjected?.() || ai.onFootState || (i % 3) === _aiGirlFrame) {
-        const stepDt = Math.min(0.08, ai._girlAccumDt);
+      const distSq = ai.position ? ai.position.distanceToSquared(playerPhysics.position) : 0;
+      const isUrgent = ai.destroyed || ai.girl?.isEjected?.() || ai.onFootState;
+      const farThrottleOk = distSq < 1225 || (ai._girlAccumDt >= 0.11);
+      if (isUrgent || ((i % 3) === _aiGirlFrame && farThrottleOk)) {
+        const stepDt = Math.min(0.12, ai._girlAccumDt);
         ai._girlAccumDt = 0;
         ai.updateGirl({ dt: stepDt, mode: 'seated', walkProgress: 1 });
       }
@@ -5825,8 +5996,11 @@ function animate(now) {
       onWeaponImpact: (info) => {
         triggerWeaponImpactHaptic();
         if (info?.isLocalVictim) {
-          if (info.weaponId === 'snowball') audio.playFreezeHitSfx?.();
-          else audio.playCarExplodeSfx?.();
+          audio.playPlayerWeaponHitSfx?.({
+            targetId: info.targetId,
+            shooterId: info.shooterId,
+            weaponId: info.weaponId
+          });
         } else {
           audio.playAttackHitSfx?.();
         }
@@ -6059,7 +6233,7 @@ function animate(now) {
       playerPhysics.separateFromCars?.(aiRacers);
       playerCar.root.position.copy(playerPhysics.position);
       playerCar.root.rotation.set(0, playerPhysics.yaw, 0);
-      playerCar.updateVisuals({ dt, speed: curSpd, steerAngle: playerPhysics.steerAngle, pitch: 0, roll: 0, braking: true, track });
+      playerCar.updateVisuals({ dt, speed: curSpd, steerAngle: playerPhysics.steerAngle, pitch: playerPhysics.pitch || 0, roll: playerPhysics.roll || 0, braking: true, track });
 
       if (finishElapsed > 0.9) {
         cameraRig.updateVictoryOrbit(dt, playerPhysics.position, playerPhysics.yaw, finishElapsed - 0.9);
@@ -6124,8 +6298,8 @@ function animate(now) {
     }
   }
 
-  // Keep sun shadow frustum & sky dome centered on player
-  if (playerPhysics && sunLight.castShadow) {
+  // Keep directional light & sky dome centered smoothly on player
+  if (playerPhysics) {
     const p = playerPhysics.position;
     sunLight.position.set(p.x + 55, p.y + 85, p.z + 40);
     sunLight.target.position.copy(p);
@@ -6141,6 +6315,7 @@ function animate(now) {
     carRollPivot: playerCar?.seatParent ?? null,
     carSpeed: pVel ? Math.hypot(pVel.x, pVel.z) : 0,
     carRainPoints: playerCar?.rainSurfacePoints ?? null,
+    carRainNormals: playerCar?.rainSurfaceNormals ?? null,
     isRacing: state === 'racing',
     isNight: config.timeOfDay === 'night',
     track

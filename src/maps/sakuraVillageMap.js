@@ -66,5 +66,20 @@ export const SAKURA_GP_MAP = createStandardMapConfig({
     fogNear: 240,
     fogFar: 720,
     sunIntensity: 1.65
-  }
+  },
+  roadLights: [
+    { pos: [167.70, 20.31, 5.72], groundY: 3.43, isStreetLamp: true, isLantern: true },
+    { pos: [167.08, 20.31, 1.00], groundY: 3.43, isStreetLamp: true, isLantern: true },
+    { pos: [6.01, 23.01, -61.50], groundY: 6.45, isStreetLamp: true, isLantern: true },
+    { pos: [7.68, 23.01, -65.94], groundY: 6.45, isStreetLamp: true, isLantern: true },
+    { pos: [-178.47, 40.31, -102.88], groundY: 23.42, isStreetLamp: true, isLantern: true },
+    { pos: [-176.67, 40.31, -107.28], groundY: 23.42, isStreetLamp: true, isLantern: true },
+    { pos: [54.34, 12.60, 110.75], groundY: 2.31, isStreetLamp: true },
+    { pos: [49.83, 12.60, 136.14], groundY: 2.31, isStreetLamp: true },
+    { pos: [125.03, 2.1, 38.78], isHousePool: true, scale: 1.05 },
+    { pos: [84.22, 2.9, -11.89], isHousePool: true, scale: 1.05 },
+    { pos: [-79.48, 9.9, -80.19], isHousePool: true, scale: 1.05 },
+    { pos: [-135.74, 8.4, -55.29], isHousePool: true, scale: 1.05 },
+    { pos: [-35.41, 3.9, 71.18], isHousePool: true, scale: 1.05 }
+  ]
 });

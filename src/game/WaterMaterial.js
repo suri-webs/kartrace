@@ -437,14 +437,14 @@ export function createWaterMaterial(
         float cellularFoam = clamp(foamNoise1 * 0.58 + foamNoise2 * 0.52, 0.0, 1.0);
         float crestFoam = smoothstep(0.42, 0.84, jacobianFold * 0.88 + cellularFoam * 0.44) * jacobianFold;
 
-        // Innermost lacy foam hugging every road border, rock, cliff, pier, and island corner (0..1.4m)
-        float innerRim = 1.0 - smoothstep(0.0, 1.45, dynamicCorner + (foamNoise1 - 0.5) * 0.55);
-        float cornerLace = smoothstep(0.24, 0.72, innerRim * 0.85 + cellularFoam * 0.45) * innerRim;
-        // Expanding animated surf wave rings breaking against corners (0.4..3.6m)
-        float surfBand = 1.0 - smoothstep(0.35, 3.65, dynamicCorner);
-        float surfPulse = 0.5 + 0.5 * sin(dynamicCorner * 4.8 - t * 3.6 + foamNoise1 * 3.8);
-        float surfRings = surfBand * smoothstep(0.44, 0.86, surfPulse * 0.72 + cellularFoam * 0.44);
-        float cornerFoam = clamp(cornerLace * 1.15 + surfRings * 0.85, 0.0, 1.0);
+        // Innermost lacy foam hugging every road border, rock, cliff, pier, and island corner (0..1.25m)
+        float innerRim = 1.0 - smoothstep(0.0, 1.25, dynamicCorner + (foamNoise1 - 0.5) * 0.42);
+        float cornerLace = smoothstep(0.28, 0.72, innerRim * 0.85 + cellularFoam * 0.46) * innerRim;
+        // Broken lacy surf wisps feathering into shallow water (eliminates solid 2nd white stripe look!)
+        float surfBand = 1.0 - smoothstep(0.18, 2.35, dynamicCorner);
+        float surfPulse = 0.5 + 0.5 * sin(dynamicCorner * 5.2 - t * 3.4 + foamNoise1 * 4.4);
+        float surfRings = surfBand * smoothstep(0.56, 0.90, surfPulse * 0.56 + cellularFoam * 0.56);
+        float cornerFoam = clamp(cornerLace * 1.05 + surfRings * 0.72, 0.0, 0.96);
 
         float distFoamFade = 1.0 - smoothstep(140.0, 420.0, viewDist);
         float totalFoam = clamp((crestFoam * 0.92 + cornerFoam) * distFoamFade, 0.0, 1.0);
@@ -499,11 +499,11 @@ export function createWaterMaterial(
         // Composite frothy Jacobian crest & corner surf foam on top
         vec3 col = mix(pbrWater, foamAlbedo, totalFoam * 0.92);
 
-        // Feather shallow edge smoothly so water washes onto beach instead of ending like a hard flat layer
-        float edgeFeather = smoothstep(0.0, 0.40, dynamicDepth + cornerFoam * 0.24);
+        // Feather shallow edge smoothly directly from seabed depth so no hard step or 2-layer band appears
+        float edgeFeather = smoothstep(0.01, 0.34, waterDepth + cornerLace * 0.16);
         float depthAlpha = mix(0.10, 0.94, 1.0 - exp(-dynamicDepth * 0.52));
-        float a = (depthAlpha + fresnelView * 0.22) * edgeFeather + totalFoam * 0.68;
-        a = clamp(a * uOpacity / 0.8, 0.04, 0.97);
+        float a = (depthAlpha + fresnelView * 0.22 + totalFoam * 0.52) * edgeFeather;
+        a = clamp(a * uOpacity / 0.8, 0.0, 0.97);
 
         gl_FragColor = vec4(col, a);
         #include <tonemapping_fragment>
